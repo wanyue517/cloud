@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { accountApi } from '@/api/account'
+import { getAccessToken } from '@repo/session/auth'
+import { Network } from '@capacitor/network'
+import { accountBackupScope, backupRun, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
+import { readBackupStatus, requestBackupPermission, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
@@ -9,37 +14,84 @@ import { MobileShell } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import { networkStatus } from '@/lib/network'
 import {
+  backupLedgerScope,
   buildMediaFingerprint,
   clearBackedUpLedger,
   filterUnbackedMedia,
-  hasNativeBackgroundTransferPlugin,
   loadBackedUpLedger,
   loadPhotoBackupConfig,
   markBackedUpFingerprints,
   savePhotoBackupConfig,
   shouldRunAutoBackup,
 } from '@/native/photo-backup'
-import { enqueueFilesWithGuard } from '@/stores/uploads'
+import { enqueueFilesWithGuard, uploadState } from '@/stores/uploads'
 
 const ALBUM_OPTIONS = ['Camera', 'Screenshots', 'WeChat', 'Download'] as const
 
-const config = ref(loadPhotoBackupConfig())
-const ledgerCount = ref(loadBackedUpLedger().size)
+const scope = ref('')
+const config = ref(loadPhotoBackupConfig('uninitialized'))
+const ledgerCount = ref(0)
+const ledgerScope = computed(() => backupLedgerScope(scope.value, config.value.targetSpaceId, config.value.targetParentId))
 const folderPickerOpen = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const backingUp = ref(false)
-const nativeBgReady = hasNativeBackgroundTransferPlugin()
+const autoSupported = supportsNativeLivePhoto()
+const charging = ref(false)
+const wifi = ref(false)
+const online = ref(networkStatus.online)
+async function refreshStatus() {
+  if (!autoSupported) return
+  try {
+    const [battery, net] = await Promise.all([readBackupStatus(), Network.getStatus()])
+    charging.value = battery.charging
+    wifi.value = net.connectionType === 'wifi'
+    online.value = net.connected
+  } catch { charging.value = false; wifi.value = false }
+}
+onMounted(async () => {
+  try {
+    const token = getAccessToken()
+    const user = await accountApi.me()
+    if (!token || token !== getAccessToken()) return
+    scope.value = accountBackupScope(user.id)
+    config.value = loadPhotoBackupConfig(scope.value)
+    ledgerCount.value = loadBackedUpLedger(ledgerScope.value).size
+    await refreshStatus()
+  } catch { showToast('无法读取备份账号，请重新登录') }
+})
+watch(() => backupRun.revision, () => {
+  if (scope.value) {
+    config.value = loadPhotoBackupConfig(scope.value)
+    ledgerCount.value = loadBackedUpLedger(ledgerScope.value).size
+  }
+  void refreshStatus()
+})
 
 const statusCheck = computed(() =>
   shouldRunAutoBackup(config.value, {
-    online: networkStatus.online,
-    isWifi: networkStatus.kind === 'wifi',
-    isCharging: true,
+    online: online.value,
+    isWifi: wifi.value,
+    isCharging: charging.value,
   }),
 )
 
 function updateConfig(patch: Partial<typeof config.value>) {
-  config.value = savePhotoBackupConfig(patch)
+  if (!scope.value) return
+  config.value = savePhotoBackupConfig(patch, scope.value)
+  ledgerCount.value = loadBackedUpLedger(ledgerScope.value).size
+  if (!config.value.enabled || patch.targetSpaceId !== undefined || patch.selectedAlbums !== undefined) stopPhotoBackup()
+}
+
+async function toggleAutomatic(value: boolean) {
+  if (!scope.value || !autoSupported) return
+  if (value) {
+    try {
+      const permission = await requestBackupPermission()
+      if (!permission.authorized) { showToast('需要相册访问权限才能自动备份'); return }
+    } catch { showToast('无法获取相册权限'); return }
+  }
+  updateConfig({ enabled: value })
+  if (value) void runPhotoBackup()
 }
 
 function toggleAlbum(album: string) {
@@ -59,6 +111,7 @@ function handleFolderPicked(payload: { targetSpaceId: string; targetParentId: st
 }
 
 function triggerManualBackupPick() {
+  if (!scope.value) { showToast('请先登录'); return }
   if (!config.value.targetSpaceId) {
     showToast('请先选择备份目标目录')
     folderPickerOpen.value = true
@@ -71,9 +124,14 @@ async function handleBackupFilesSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const rawFiles = input.files ? Array.from(input.files) : []
   input.value = ''
-  if (!rawFiles.length || !config.value.targetSpaceId) return
+  if (!rawFiles.length || !config.value.targetSpaceId || !scope.value) return
 
-  const ledger = loadBackedUpLedger()
+  const accountScope = scope.value
+  const destination = ledgerScope.value
+  const ledger = loadBackedUpLedger(destination)
+  for (const item of uploadState.items) {
+    if (item.spaceId === config.value.targetSpaceId && item.parentId === (config.value.targetParentId || '0') && ['queued', 'uploading', 'paused', 'error'].includes(item.status)) ledger.add(buildMediaFingerprint(item.file))
+  }
   const freshFiles = filterUnbackedMedia(rawFiles, ledger)
   const skipped = rawFiles.length - freshFiles.length
   if (freshFiles.length === 0) {
@@ -87,10 +145,16 @@ async function handleBackupFilesSelected(event: Event) {
       config.value.targetSpaceId,
       config.value.targetParentId || '0',
       freshFiles,
+      file => {
+        const count = markBackedUpFingerprints([buildMediaFingerprint(file)], destination)
+        savePhotoBackupConfig({ lastRunAt: new Date().toISOString() }, accountScope)
+        if (scope.value === accountScope && ledgerScope.value === destination) {
+          ledgerCount.value = count
+          config.value = loadPhotoBackupConfig(accountScope)
+        }
+      },
     )
     if (enqueued) {
-      ledgerCount.value = markBackedUpFingerprints(freshFiles.map(buildMediaFingerprint))
-      updateConfig({ lastRunAt: new Date().toISOString() })
       showToast(
         skipped > 0
           ? `已增量入队 ${freshFiles.length} 项，跳过已备份 ${skipped} 项`
@@ -113,7 +177,8 @@ async function handleResetLedger() {
   } catch {
     return
   }
-  clearBackedUpLedger()
+  if (!scope.value || backupRun.running) { showToast('请在备份停止后重置'); return }
+  clearBackedUpLedger(ledgerScope.value)
   ledgerCount.value = 0
   showToast('已重置本地增量记录')
 }
@@ -131,19 +196,20 @@ async function handleResetLedger() {
             <div class="min-w-0">
               <p class="text-sm font-semibold text-foreground">相册自动增量备份</p>
               <p class="text-xs text-muted-foreground">
-                {{ nativeBgReady ? '原生后台保活传输引擎已就绪' : '结合分片断点续传与 SHA-256 秒传去重' }}
+                {{ autoSupported ? '在 App 前台自动扫描，后台暂停' : '当前平台仅支持手动增量备份' }}
               </p>
             </div>
           </div>
           <IosSwitch
             :model-value="config.enabled"
             size="22px"
-            @update:model-value="v => updateConfig({ enabled: Boolean(v) })"
+            :disabled="!autoSupported || !scope"
+            @update:model-value="v => toggleAutomatic(Boolean(v))"
           />
         </div>
 
         <div class="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground flex items-center justify-between gap-2">
-          <span>{{ statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason }}</span>
+          <span>{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
           <span class="shrink-0 tabular-nums font-medium text-foreground">已记录 {{ ledgerCount }} 项</span>
         </div>
       </section>
@@ -170,7 +236,7 @@ async function handleResetLedger() {
             <Wifi :size="16" class="text-muted-foreground shrink-0" />
             <div>
               <p class="text-sm font-medium text-foreground">仅 Wi-Fi 下备份</p>
-              <p class="text-xs text-muted-foreground">使用蜂窝流量时自动暂停相册备份</p>
+              <p class="text-xs text-muted-foreground">仅在 Wi-Fi 连接时启动下一项自动备份</p>
             </div>
           </div>
           <IosSwitch
@@ -183,7 +249,7 @@ async function handleResetLedger() {
         <div class="flex items-center justify-between gap-3 border-t border-border pt-3">
           <div>
             <p class="text-sm font-medium text-foreground">仅充电时备份</p>
-            <p class="text-xs text-muted-foreground">保护电池续航，仅在接入电源时后台传输</p>
+            <p class="text-xs text-muted-foreground">仅在确认接入电源时启动自动备份</p>
           </div>
           <IosSwitch
             :model-value="config.chargingOnly"
@@ -212,7 +278,7 @@ async function handleResetLedger() {
             "
             @click="toggleAlbum(album)"
           >
-            {{ album }}
+            {{ ({ Camera: '所有照片与视频', Screenshots: '截屏', WeChat: 'WeChat', Download: 'Download' })[album] }}
           </button>
         </div>
 
@@ -223,6 +289,7 @@ async function handleResetLedger() {
 
       <!-- 立即增量备份操作 -->
       <div class="space-y-2.5">
+        <IosButton v-if="autoSupported" block :loading="backupRun.running" :disabled="!config.enabled" @click="runPhotoBackup">立即扫描并备份</IosButton>
         <input
           ref="fileInputRef"
           type="file"

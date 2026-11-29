@@ -30,9 +30,9 @@ const DEFAULT_CONFIG: PhotoBackupConfig = {
   lastRunAt: null,
 }
 
-export function loadPhotoBackupConfig(): PhotoBackupConfig {
+export function loadPhotoBackupConfig(scope = ''): PhotoBackupConfig {
   try {
-    const raw = globalThis.localStorage?.getItem(CONFIG_KEY)
+    const raw = globalThis.localStorage?.getItem(scope ? `${CONFIG_KEY}.v2:${scope}` : CONFIG_KEY)
     if (!raw) return { ...DEFAULT_CONFIG }
     const parsed = JSON.parse(raw) as Partial<PhotoBackupConfig>
     return {
@@ -45,10 +45,10 @@ export function loadPhotoBackupConfig(): PhotoBackupConfig {
   }
 }
 
-export function savePhotoBackupConfig(next: Partial<PhotoBackupConfig>): PhotoBackupConfig {
-  const merged = { ...loadPhotoBackupConfig(), ...next }
+export function savePhotoBackupConfig(next: Partial<PhotoBackupConfig>, scope = ''): PhotoBackupConfig {
+  const merged = { ...loadPhotoBackupConfig(scope), ...next }
   try {
-    globalThis.localStorage?.setItem(CONFIG_KEY, JSON.stringify(merged))
+    globalThis.localStorage?.setItem(scope ? `${CONFIG_KEY}.v2:${scope}` : CONFIG_KEY, JSON.stringify(merged))
   } catch {
     // ignore storage quota errors
   }
@@ -59,9 +59,13 @@ export function buildMediaFingerprint(item: Pick<BackupMediaFingerprint, 'name' 
   return `${item.name}::${item.size}::${item.lastModified}`
 }
 
-export function loadBackedUpLedger(): Set<string> {
+export function backupLedgerScope(accountScope: string, spaceId: string, parentId: string): string {
+  return JSON.stringify([accountScope, spaceId, parentId || '0'])
+}
+
+export function loadBackedUpLedger(scope = ''): Set<string> {
   try {
-    const raw = globalThis.localStorage?.getItem(LEDGER_KEY)
+    const raw = globalThis.localStorage?.getItem(scope ? `${LEDGER_KEY}.v2:${scope}` : LEDGER_KEY)
     if (!raw) return new Set()
     const arr = JSON.parse(raw)
     return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set()
@@ -70,23 +74,23 @@ export function loadBackedUpLedger(): Set<string> {
   }
 }
 
-export function markBackedUpFingerprints(keys: string[]): number {
-  const set = loadBackedUpLedger()
+export function markBackedUpFingerprints(keys: string[], scope = ''): number {
+  const set = loadBackedUpLedger(scope)
   for (const k of keys) {
     if (k) set.add(k)
   }
-  const capped = Array.from(set).slice(-20_000)
+  const capped = Array.from(set)
   try {
-    globalThis.localStorage?.setItem(LEDGER_KEY, JSON.stringify(capped))
+    globalThis.localStorage?.setItem(scope ? `${LEDGER_KEY}.v2:${scope}` : LEDGER_KEY, JSON.stringify(capped))
   } catch {
-    // ignore
+    throw new Error('备份记录保存失败，请检查本机存储空间')
   }
   return capped.length
 }
 
-export function clearBackedUpLedger(): void {
+export function clearBackedUpLedger(scope = ''): void {
   try {
-    globalThis.localStorage?.removeItem(LEDGER_KEY)
+    globalThis.localStorage?.removeItem(scope ? `${LEDGER_KEY}.v2:${scope}` : LEDGER_KEY)
   } catch {
     // ignore
   }

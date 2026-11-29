@@ -16,6 +16,7 @@ export interface UploadCompleteEvent {
 type CompleteListener = (event: UploadCompleteEvent) => void
 
 const completeListeners = new Set<CompleteListener>()
+const fileCompletion = new WeakMap<File, (file: File) => void>()
 
 export const uploadState = reactive<{
   items: UploadQueueItem[]
@@ -50,6 +51,11 @@ const queue = createUploadQueue(
         signal,
       },
     )
+    const completed = fileCompletion.get(item.file)
+    if (completed) {
+      fileCompletion.delete(item.file)
+      try { completed(item.file) } catch { showToast('文件已上传，但备份记录保存失败') }
+    }
     for (const listener of completeListeners) {
       try {
         listener({ spaceId: item.spaceId, parentId: item.parentId, name: item.name })
@@ -86,6 +92,7 @@ export async function enqueueFilesWithGuard(
   spaceId: string,
   parentId: string,
   files: File[],
+  onCompleted?: (file: File) => void,
 ): Promise<boolean> {
   if (files.length === 0) return false
   if (!networkStatus.online) {
@@ -105,6 +112,7 @@ export async function enqueueFilesWithGuard(
       return false
     }
   }
+  if (onCompleted) for (const file of files) fileCompletion.set(file, onCompleted)
   queue.enqueue(files.map(file => ({ file, name: file.name, spaceId, parentId })))
   return true
 }

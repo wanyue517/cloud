@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>选择实况照片并上传照片与配套视频原件。</string>
+    <string>选择照片、视频和实况原件；仅在你开启相册备份后扫描授权相册并上传至指定目录。</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>将云端实况照片保存到系统相册。</string>
     <key>NSCameraUsageDescription</key>

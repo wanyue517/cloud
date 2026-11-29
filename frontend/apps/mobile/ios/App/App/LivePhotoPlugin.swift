@@ -13,7 +13,11 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "pickMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise)
     ]
     private var exportCall: CAPPluginCall?
     private var pickerCall: CAPPluginCall?
@@ -78,6 +82,107 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0, size <= maxBytes else { throw failure("实况原件须在 64 MB 以内") }
         return file
+    }
+
+    private func backupAuthorized() -> Bool {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        return status == .authorized || status == .limited
+    }
+
+    @objc func backupPermission(_ call: CAPPluginCall) {
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            call.resolve(["authorized": status == .authorized || status == .limited])
+        }
+    }
+
+    @objc func backupStatus(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let state = UIDevice.current.batteryState
+            call.resolve(["authorized": self.backupAuthorized(), "charging": state == .charging || state == .full])
+        }
+    }
+
+    private func backupKey(_ asset: PHAsset) -> String {
+        asset.localIdentifier + "::" + String(asset.modificationDate?.timeIntervalSince1970 ?? 0)
+    }
+
+    @objc func backupList(_ call: CAPPluginCall) {
+        guard backupAuthorized() else { call.reject("请在设置中授权相册访问"); return }
+        let albums = call.getArray("albums", String.self) ?? []
+        let offset = max(0, call.getInt("offset") ?? 0)
+        let limit = max(1, min(100, call.getInt("limit") ?? 100))
+        DispatchQueue.global(qos: .utility).async {
+            var found: [String: PHAsset] = [:]
+            func collect(_ result: PHFetchResult<PHAsset>) {
+                result.enumerateObjects { asset, _, _ in
+                    if asset.mediaType == .image || asset.mediaType == .video { found[asset.localIdentifier] = asset }
+                }
+            }
+            if albums.contains("Camera") {
+                collect(PHAsset.fetchAssets(with: nil))
+            } else {
+                if albums.contains("Screenshots") {
+                    PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumScreenshots, options: nil)
+                        .enumerateObjects { collection, _, _ in collect(PHAsset.fetchAssets(in: collection, options: nil)) }
+                }
+                PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+                    .enumerateObjects { collection, _, _ in
+                        if let title = collection.localizedTitle, albums.contains(title) {
+                            collect(PHAsset.fetchAssets(in: collection, options: nil))
+                        }
+                    }
+            }
+            let sorted = found.values.sorted { $0.localIdentifier < $1.localIdentifier }
+            let page = sorted.dropFirst(offset).prefix(limit).map { ["id": $0.localIdentifier, "key": self.backupKey($0)] }
+            call.resolve(["items": page, "more": offset + page.count < sorted.count])
+        }
+    }
+
+    @objc func backupExport(_ call: CAPPluginCall) {
+        guard backupAuthorized(), let id = call.getString("id"), let key = call.getString("key"),
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              backupKey(asset) == key else { call.reject("照片已变更或无访问权限，请重新扫描"); return }
+        Task {
+            let session = UUID().uuidString
+            do {
+                let directory = try Self.directory(session, create: true)
+                let resources = PHAssetResource.assetResources(for: asset)
+                if asset.mediaSubtypes.contains(.photoLive) {
+                    guard let photo = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
+                          let video = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
+                        throw Self.failure("实况照片缺少原件")
+                    }
+                    let type = UTType(photo.uniformTypeIdentifier)
+                    let photoURL = directory.appendingPathComponent("photo." + (type?.preferredFilenameExtension ?? "heic"))
+                    let videoURL = directory.appendingPathComponent("paired.mov")
+                    let posterURL = directory.appendingPathComponent("poster.jpg")
+                    try await export(photo, to: photoURL)
+                    try await export(video, to: videoURL)
+                    _ = try Self.checkedFile(directory, photoURL.lastPathComponent)
+                    _ = try Self.checkedFile(directory, videoURL.lastPathComponent)
+                    try LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
+                    call.resolve(["kind": "live", "sessionId": session,
+                                  "photo": resource(photoURL, type?.preferredMIMEType ?? "image/heic"),
+                                  "video": resource(videoURL, "video/quicktime"), "poster": resource(posterURL, "image/jpeg")])
+                } else {
+                    guard let original = resources.first(where: { asset.mediaType == .video
+                        ? ($0.type == .video || $0.type == .fullSizeVideo)
+                        : ($0.type == .photo || $0.type == .fullSizePhoto) }) else {
+                        throw Self.failure("找不到照片或视频原件")
+                    }
+                    let type = UTType(original.uniformTypeIdentifier)
+                    let url = directory.appendingPathComponent("media." + (type?.preferredFilenameExtension ?? "bin"))
+                    try await export(original, to: url)
+                    var file = resource(url, type?.preferredMIMEType ?? "application/octet-stream")
+                    file["name"] = (original.originalFilename as NSString).lastPathComponent
+                    call.resolve(["kind": "file", "sessionId": session, "file": file])
+                }
+            } catch {
+                if let directory = try? Self.directory(session) { try? FileManager.default.removeItem(at: directory) }
+                call.reject(error.localizedDescription)
+            }
+        }
     }
 
     @objc func pick(_ call: CAPPluginCall) {

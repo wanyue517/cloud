@@ -16,16 +16,20 @@ import UploadProgressCapsule from '@/components/common/UploadProgressCapsule.vue
 import { startMessagesBridge, stopMessagesBridge } from '@/stores/messages'
 import { initUploadNetworkBridge } from '@/stores/uploads'
 
+import { startPhotoBackupRunner } from '@/native/photo-backup-runner'
+let stopBackupRunner: (() => void) | undefined
 const route = useRoute()
 const hasTabs = computed(() => Boolean(route.meta.tab))
 onMounted(() => {
   initUploadNetworkBridge()
+  stopBackupRunner = startPhotoBackupRunner()
   startMessagesBridge()
   void loadSiteConfig()
 })
 
 onBeforeUnmount(() => {
   stopMessagesBridge()
+  stopBackupRunner?.()
 })
 </script>
 
