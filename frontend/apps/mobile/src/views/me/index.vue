@@ -107,6 +107,7 @@ async function handleLogout() {
   <MobileShell title="我的" :show-back="false">
     <template #right>
       <button
+        v-if="mobileCapabilities.isNative"
         type="button"
         class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary active:bg-primary/20"
         aria-label="扫一扫登录 PC"
