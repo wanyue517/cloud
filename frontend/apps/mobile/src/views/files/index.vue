@@ -1536,12 +1536,13 @@ async function confirmTrashNode(node: DriveNode) {
               </span>
               <div
                 v-if="selecting"
-                class="absolute top-1.5 left-1.5 rounded-full bg-background/90 p-0.5"
+                class="absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center"
                 @click.stop
               >
                 <IosCheckbox
+                  class="file-thumbnail-selection"
+                  :class="{ 'file-thumbnail-selection-checked': selectedNodeIds.has(node.id) }"
                   :model-value="selectedNodeIds.has(node.id)"
-                  icon-size="16"
                   @update:model-value="toggleNodeSelection(node.id)"
                 />
               </div>

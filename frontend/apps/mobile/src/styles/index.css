@@ -407,6 +407,22 @@ html {
   touch-action: pan-y;
 }
 .file-grid-card img, .file-node-row img { -webkit-user-drag: none; pointer-events: none; }
+.file-thumbnail-selection > i {
+  width: 20px;
+  height: 20px;
+  border: 2px solid white;
+  background: #00000059;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+.file-thumbnail-selection.file-thumbnail-selection-checked > i {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.file-thumbnail-selection svg {
+  width: 12px;
+  height: 12px;
+}
 .file-grid-card {
   transform-origin: center;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), filter 240ms ease-out;
