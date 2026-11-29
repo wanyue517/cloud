@@ -250,7 +250,7 @@ async function handleLogout() {
               <User :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
           </IosCell>
-          <IosCell title="账户与安全" label="修改密码与活跃设备管理" is-link to="/settings/security">
+          <IosCell title="账户与安全" is-link to="/settings/security">
             <template #icon>
               <Shield :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>

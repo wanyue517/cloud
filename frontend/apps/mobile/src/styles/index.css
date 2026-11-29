@@ -482,6 +482,15 @@ body,
 }
 
 /* One motion policy for page navigation, sheets and component slide transitions. */
+:is(.mobile-app, .ios-sheet, .mobile-feedback, .media-preview) :where(button, [role='button']) {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 14px;
+  touch-action: manipulation;
+}
+:is(.mobile-app, .ios-sheet) .k-stepper { min-height: 44px; }
+:is(.mobile-app, .ios-sheet) button > svg { min-width: 18px; min-height: 18px; }
+
 .ios-motion-forward,
 .ios-motion-back {
   animation-duration: 320ms;

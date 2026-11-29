@@ -3,7 +3,7 @@ defineProps<{ loading: boolean }>()
 </script>
 <template>
   <div class="relative" :aria-busy="loading">
-    <div class="space-y-4" :class="{ 'opacity-0 pointer-events-none': loading }" :inert="loading">
+    <div class="flex flex-col gap-4" :class="{ 'opacity-0 pointer-events-none': loading }" :inert="loading">
       <slot />
     </div>
     <div
