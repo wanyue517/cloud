@@ -43,7 +43,7 @@ async function selectTab(name: string) {
       </RouterView>
     </div>
     <nav v-show="!mobileUi.tabBarHidden" class="ios-tabbar" aria-label="主导航">
-      <k-tabbar labels icons :outline="false" class="!relative !bg-transparent !p-0">
+      <k-tabbar labels icons :outline="false" inner-class="!h-12 !gap-1" class="!relative !bg-transparent !p-0">
         <k-tabbar-link
           v-for="tab in tabs"
           :key="tab.name"
@@ -57,7 +57,7 @@ async function selectTab(name: string) {
             ><span class="relative"
               ><component
                 :is="tab.icon"
-                :size="23"
+                :size="22"
                 :stroke-width="route.meta.tab === tab.name ? 2.2 : 1.7"
               /><span v-if="tab.name === 'me' && meBadge" class="ios-badge">{{ meBadge }}</span></span
             ></template

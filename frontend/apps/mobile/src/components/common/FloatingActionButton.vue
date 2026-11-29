@@ -29,7 +29,7 @@ const emit = defineEmits<{
     class="fixed right-5 z-30 inline-flex items-center justify-center w-14 h-14 rounded-full bg-primary text-primary-foreground shadow-lg active:opacity-75 disabled:opacity-50"
     :style="{
       bottom: props.aboveTabBar
-        ? 'calc(6.25rem + var(--safe-bottom))'
+        ? 'calc(5.25rem + var(--safe-bottom))'
         : 'calc(1.25rem + var(--safe-bottom))',
     }"
     @click="emit('click')"

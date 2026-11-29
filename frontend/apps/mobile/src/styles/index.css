@@ -78,13 +78,13 @@ html {
   padding-bottom: 0 !important;
 }
 .ios-tab-layout {
-  --floating-bottom: calc(98px + var(--safe-bottom));
+  --floating-bottom: calc(82px + var(--safe-bottom));
 }
 .ios-tab-content {
-  padding-bottom: calc(88px + var(--safe-bottom));
+  padding-bottom: calc(72px + var(--safe-bottom));
 }
 .ios-tab-content .ios-page {
-  min-height: calc(100dvh - 88px - var(--safe-bottom));
+  min-height: calc(100dvh - 72px - var(--safe-bottom));
 }
 .ios-tabs-hidden {
   --floating-bottom: calc(18px + var(--safe-bottom));
@@ -108,7 +108,7 @@ html {
   max-width: 480px;
   margin-inline: auto;
   padding: 4px 8px;
-  border-radius: 36px;
+  border-radius: 30px;
   border: 1px solid #ffffff55;
   background: var(--glass);
   box-shadow:
@@ -118,9 +118,10 @@ html {
   -webkit-backdrop-filter: blur(28px) saturate(180%);
 }
 .ios-tabbar button {
-  min-height: 54px;
+  min-height: 48px;
+  height: 48px;
   flex: 1;
-  border-radius: 28px;
+  border-radius: 24px;
   cursor: pointer;
 }
 .ios-tabbar [aria-current='page'] {
@@ -154,7 +155,7 @@ html {
   color: white;
 }
 .mobile-app.has-tabs {
-  --floating-bottom: calc(100px + var(--safe-bottom));
+  --floating-bottom: calc(84px + var(--safe-bottom));
 }
 .ios-close {
   flex-shrink: 0;
