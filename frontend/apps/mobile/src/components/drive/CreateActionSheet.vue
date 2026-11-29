@@ -47,14 +47,14 @@ function pick(
   >
     <div class="grid grid-cols-3 gap-2.5 pt-1 pb-2">
       <button v-if="supportsNativeLivePhoto()" type="button"
-        class="create-action-card"
+        class="create-action-card text-emerald-600 dark:text-emerald-400"
         @click="pick('upload-live')">
         <ImagePlus :size="34" :stroke-width="1.8" class="text-emerald-600 dark:text-emerald-400" />
         <span class="text-xs font-medium text-foreground">实况照片</span>
       </button>
       <button
         type="button"
-        class="create-action-card"
+        class="create-action-card text-primary"
         @click="pick('create-folder')"
       >
         <FolderPlus :size="34" :stroke-width="1.8" class="text-primary" />
@@ -63,7 +63,7 @@ function pick(
 
       <button
         type="button"
-        class="create-action-card"
+        class="create-action-card text-emerald-600 dark:text-emerald-400"
         @click="pick('upload-media')"
       >
         <ImagePlus :size="34" :stroke-width="1.8" class="text-emerald-600 dark:text-emerald-400" />
@@ -72,7 +72,7 @@ function pick(
 
       <button
         type="button"
-        class="create-action-card"
+        class="create-action-card text-sky-600 dark:text-sky-400"
         @click="pick('upload-files')"
       >
         <Upload :size="34" :stroke-width="1.8" class="text-sky-600 dark:text-sky-400" />
@@ -81,7 +81,7 @@ function pick(
 
       <button
         type="button"
-        class="create-action-card"
+        class="create-action-card text-amber-600 dark:text-amber-400"
         @click="pick('capture-photo')"
       >
         <Camera :size="34" :stroke-width="1.8" class="text-amber-600 dark:text-amber-400" />
@@ -90,7 +90,7 @@ function pick(
 
       <button
         type="button"
-        class="create-action-card"
+        class="create-action-card text-purple-600 dark:text-purple-400"
         @click="pick('capture-video')"
       >
         <Video :size="34" :stroke-width="1.8" class="text-purple-600 dark:text-purple-400" />
@@ -99,7 +99,7 @@ function pick(
 
       <button
         type="button"
-        class="create-action-card"
+        class="create-action-card text-pink-600 dark:text-pink-400"
         @click="pick('record-voice')"
       >
         <Mic :size="34" :stroke-width="1.8" class="text-pink-600 dark:text-pink-400" />
@@ -118,9 +118,9 @@ function pick(
   gap: 10px;
   min-height: 92px;
   padding: 14px 8px;
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  background: color-mix(in srgb, currentColor 9%, var(--card));
   transition: transform 220ms var(--motion-ease), background-color 180ms ease;
 }
 .create-action-card > svg {
@@ -133,6 +133,6 @@ function pick(
 }
 .create-action-card:active {
   transform: scale(0.97);
-  background: var(--accent);
+  background: color-mix(in srgb, currentColor 16%, var(--card));
 }
 </style>
