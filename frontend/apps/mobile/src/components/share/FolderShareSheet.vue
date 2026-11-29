@@ -99,7 +99,7 @@ async function submit() {
             "
             @click="permission = 'VIEWER'"
           >
-            仅查看（VIEWER）
+            仅查看
           </button>
           <button
             type="button"
@@ -111,7 +111,7 @@ async function submit() {
             "
             @click="permission = 'EDITOR'"
           >
-            可编辑（EDITOR）
+            可编辑
           </button>
         </div>
       </div>
