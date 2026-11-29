@@ -1476,7 +1476,7 @@ async function confirmTrashNode(node: DriveNode) {
             v-for="node in nodes"
             :key="node.id"
             class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none"
-            :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent active:opacity-75' : 'border-border/60 bg-card active:bg-accent/40'"
+            :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
             role="button" tabindex="0" :aria-label="node.name" draggable="false"
             @click="openNode(node)"
             @pointerdown="onItemPointerDown($event, node)"
