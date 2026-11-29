@@ -39,6 +39,7 @@ const rendered = computed<{ html: string; toc: TocHeading[] }>(() => {
   if (!source.value) return { html: '', toc: [] }
   return renderSafeMarkdown(source.value)
 })
+const tocRootLevel = computed(() => Math.min(...rendered.value.toc.map(item => item.level), 6))
 
 async function renderMermaidDiagrams() {
   if (mode.value !== 'rendered' || !renderedContainer.value) return
@@ -143,11 +144,12 @@ function jumpToHeading(id: string) {
 <template>
   <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 二级功能栏：渲染/源码切换 + 目录大纲 -->
-    <div class="flex items-center justify-between gap-2 border-b border-border bg-card/80 px-3.5 py-2 shrink-0">
+    <div class="viewer-document-toolbar">
       <div class="inline-flex rounded-lg bg-muted p-0.5 text-xs">
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium"
+          class="viewer-toolbar-control font-medium"
+          :aria-pressed="mode === 'rendered'"
           :class="mode === 'rendered' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="mode = 'rendered'"
         >
@@ -156,7 +158,8 @@ function jumpToHeading(id: string) {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium"
+          class="viewer-toolbar-control font-medium"
+          :aria-pressed="mode === 'source'"
           :class="mode === 'source' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="mode = 'source'"
         >
@@ -168,7 +171,7 @@ function jumpToHeading(id: string) {
       <button
         v-if="mode === 'rendered' && rendered.toc.length > 0"
         type="button"
-        class="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-foreground active:bg-accent"
+        class="viewer-toolbar-control border border-border text-foreground active:bg-accent"
         @click="tocOpen = true"
       >
         <ListTree :size="13" />
@@ -188,7 +191,7 @@ function jumpToHeading(id: string) {
         <article
           v-if="mode === 'rendered'"
           ref="renderedContainer"
-          class="prose prose-sm dark:prose-invert max-w-none break-words [&_pre]:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto"
+          class="viewer-markdown-body max-w-none break-words"
           v-html="rendered.html"
         />
         <pre
@@ -217,11 +220,13 @@ function jumpToHeading(id: string) {
           v-for="item in rendered.toc"
           :key="item.id"
           type="button"
-          class="w-full text-left rounded-lg px-2.5 py-2 text-sm text-foreground active:bg-accent truncate"
-          :style="{ paddingLeft: `${Math.max(0, item.level - 1) * 14 + 10}px` }"
+          class="viewer-toc-entry w-full flex items-center gap-2 text-left rounded-lg py-2 active:bg-accent"
+          :class="item.level === tocRootLevel ? 'font-semibold bg-muted/50 text-foreground' : 'text-muted-foreground'"
+          :style="{ paddingLeft: `${Math.max(0, item.level - tocRootLevel) * 20 + 12}px` }"
           @click="jumpToHeading(item.id)"
         >
-          {{ item.text }}
+          <span class="viewer-toc-level" aria-hidden="true">H{{ item.level }}</span>
+          <span class="min-w-0 line-clamp-2">{{ item.text }}</span>
         </button>
       </div>
     </BottomSheet>

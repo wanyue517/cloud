@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
 import { Loader2, RefreshCw } from '@lucide/vue'
@@ -29,6 +29,10 @@ const pdfBlob = ref<Blob | null>(null)
 const loading = ref(true)
 const retrying = ref(false)
 const errorText = ref('')
+const docxFallback = ref(false)
+const DirectDocxPreview = defineAsyncComponent(() => import('@repo/ui/DocxPreview.vue'))
+const canReadDocx = () => props.node.name.toLowerCase().endsWith('.docx')
+const loadOriginalDocx = () => mobileDriveApi.downloadContent(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let runSeq = 0
@@ -70,18 +74,21 @@ async function pollStatus() {
         void pollStatus()
       }, 2000)
     } else {
+      docxFallback.value = canReadDocx()
       loading.value = false
     }
   } catch (err) {
     if (seq !== runSeq) return
     loading.value = false
     errorText.value = normalizeErrorMessage(err, '获取 Office 预览状态失败')
+    docxFallback.value = canReadDocx()
   }
 }
 
 async function handleRetry() {
   if (retrying.value) return
   retrying.value = true
+  docxFallback.value = false
   try {
     await mobileDriveApi.retryPreviewAsset(
       props.node.spaceId,
@@ -94,6 +101,7 @@ async function handleRetry() {
     loading.value = true
     await pollStatus()
   } catch (err) {
+    docxFallback.value = canReadDocx()
     showToast(normalizeErrorMessage(err, '重试转换失败'))
   } finally {
     retrying.value = false
@@ -104,6 +112,7 @@ watch(
   () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId] as const,
   () => {
     pdfBlob.value = null
+    docxFallback.value = false
     asset.value = null
     loading.value = true
     errorText.value = ''
@@ -119,8 +128,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <DirectDocxPreview
+    v-if="docxFallback"
+    :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
+    :loader="loadOriginalDocx"
+    @retry-pdf="handleRetry"
+  />
   <MobilePdfPreviewer
-    v-if="pdfBlob"
+    v-else-if="pdfBlob"
     :node="props.node"
     :version-id="props.versionId"
     :pdf-blob="pdfBlob"

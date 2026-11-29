@@ -116,14 +116,14 @@ function selectSheet(index: number) {
 <template>
   <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部 Sheet 切换与表格/PDF 模式切换栏 -->
-    <div class="flex items-center justify-between gap-2 border-b border-border bg-card/90 px-3 py-1.5 shrink-0">
+    <div class="viewer-document-toolbar">
       <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
         <template v-if="mode === 'table' && sheets.length > 0">
           <button
             v-for="sheet in sheets"
             :key="sheet.index"
             type="button"
-            class="shrink-0 rounded-full px-2.5 py-1 text-xs transition-colors"
+            class="viewer-toolbar-control shrink-0 rounded-full transition-colors"
             :class="
               activeSheetIndex === sheet.index
                 ? 'bg-primary text-primary-foreground font-medium'
@@ -141,7 +141,7 @@ function selectSheet(index: number) {
 
       <button
         type="button"
-        class="shrink-0 inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-foreground active:bg-accent"
+        class="viewer-toolbar-control shrink-0 border border-border text-foreground active:bg-accent"
         @click="mode = mode === 'table' ? 'pdf' : 'table'"
       >
         <FileText v-if="mode === 'table'" :size="13" />

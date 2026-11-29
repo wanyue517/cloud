@@ -63,6 +63,7 @@ function createMarkdownRenderer(): MarkdownItInstance {
 }
 
 const toc = computed<TocHeading[]>(() => extractMarkdownToc(rawText.value))
+const tocRootLevel = computed(() => Math.min(...toc.value.map(item => item.level), 6))
 
 function renderMathInMarkdown(src: string): string {
   // 块级公式 $$...$$ 与行内公式 $...$（避开围栏代码块）
@@ -212,11 +213,13 @@ onMounted(() => { void loadInitial() })
           <li v-for="h in toc" :key="h.id">
             <button
               type="button"
-              class="block w-full truncate rounded px-2 py-1 text-left text-xs text-foreground/85 hover:bg-muted"
-              :style="{ paddingLeft: `${8 + (h.level - 1) * 10}px` }"
+              class="flex min-h-9 w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted"
+              :class="h.level === tocRootLevel ? 'font-semibold text-foreground bg-muted/50' : 'text-muted-foreground'"
+              :style="{ paddingLeft: `${8 + (h.level - tocRootLevel) * 20}px` }"
               @click="jumpToHeading(h.id)"
             >
-              {{ h.text }}
+              <span class="shrink-0 text-xs text-muted-foreground" aria-hidden="true">H{{ h.level }}</span>
+              <span class="min-w-0 line-clamp-2">{{ h.text }}</span>
             </button>
           </li>
         </ul>

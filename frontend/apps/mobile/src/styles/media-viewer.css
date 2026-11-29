@@ -120,6 +120,55 @@
   outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
+.viewer-document-toolbar {
+  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.media-preview .viewer-toolbar-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 6px;
+  height: 28px;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  transition: background-color 180ms ease, opacity 180ms ease;
+}
+.media-preview .viewer-toolbar-icon { width: 32px; padding: 0; }
+.media-preview .viewer-toolbar-control > svg { width: 16px; height: 16px; }
+.media-preview .viewer-toolbar-control:disabled { opacity: 0.4; }
+.ios-sheet .viewer-toc-entry { min-height: 44px; font-size: 14px; line-height: 20px; padding-right: 12px; }
+.viewer-toc-level { width: 26px; flex-shrink: 0; font-size: 12px; color: var(--muted-foreground); font-weight: 500; }
+.viewer-markdown-body { font-size: 15px; line-height: 1.8; }
+.viewer-markdown-body :is(h1,h2,h3,h4,h5,h6) { font-weight: 650; line-height: 1.4; scroll-margin-top: 16px; }
+.viewer-markdown-body h1 { font-size: 24px; margin: 24px 0 16px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.viewer-markdown-body h2 { font-size: 20px; margin: 22px 0 12px; }
+.viewer-markdown-body h3 { font-size: 17px; margin: 18px 0 10px; }
+.viewer-markdown-body :is(h4,h5,h6) { font-size: 15px; margin: 16px 0 8px; }
+.viewer-markdown-body > :first-child { margin-top: 0; }
+.viewer-markdown-body p { margin: 12px 0; }
+.viewer-markdown-body :is(ul,ol) { list-style: revert; padding-left: 24px; margin: 12px 0; }
+.viewer-markdown-body blockquote { border-left: 3px solid var(--primary); padding: 4px 14px; margin: 14px 0; background: var(--muted); color: var(--muted-foreground); }
+.viewer-markdown-body :is(pre,table) { overflow-x: auto; margin: 14px 0; }
+.viewer-markdown-body table { display: block; border-collapse: collapse; font-size: 13px; }
+.viewer-markdown-body :is(th,td) { border: 1px solid var(--border); padding: 6px 10px; }
+.viewer-markdown-body th { background: var(--muted); }
+.viewer-markdown-body a { color: var(--primary); text-decoration: underline; }
+.viewer-markdown-body :not(pre) > code { background: var(--muted); padding: 2px 5px; border-radius: 4px; }
 @media (orientation: landscape) and (max-height: 500px) {
   .media-preview-image .viewer-footer {
     display: flex;

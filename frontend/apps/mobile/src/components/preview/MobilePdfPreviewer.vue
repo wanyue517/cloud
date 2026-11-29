@@ -388,7 +388,7 @@ function stepMatch(delta: number) {
 <template>
   <div class="flex-1 min-h-0 flex flex-col bg-muted/40 text-foreground">
     <!-- PDF 顶部工具条 -->
-    <div class="flex items-center justify-between gap-2 border-b border-border bg-card/90 px-3 py-1.5 shrink-0 text-xs">
+    <div class="viewer-document-toolbar">
       <div class="flex items-center gap-1.5">
         <span class="font-medium text-foreground tabular-nums">
           {{ totalPages > 0 ? `${currentPage} / ${totalPages}` : '—' }}
@@ -401,7 +401,7 @@ function stepMatch(delta: number) {
       <div class="flex items-center gap-1">
         <button
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground active:bg-accent"
           aria-label="缩小"
           @click="adjustZoom(-0.25)"
         >
@@ -412,7 +412,7 @@ function stepMatch(delta: number) {
         </span>
         <button
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground active:bg-accent"
           aria-label="放大"
           @click="adjustZoom(0.25)"
         >
@@ -422,7 +422,7 @@ function stepMatch(delta: number) {
         <button
           v-if="outline.length > 0"
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground active:bg-accent"
           aria-label="目录大纲"
           @click="outlineOpen = true"
         >
@@ -431,7 +431,7 @@ function stepMatch(delta: number) {
 
         <button
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon active:bg-accent"
           :class="searchOpen ? 'text-primary bg-primary/10' : 'text-muted-foreground'"
           aria-label="全文搜索"
           @click="searchOpen = !searchOpen"
@@ -444,7 +444,7 @@ function stepMatch(delta: number) {
     <!-- 跨页全文搜索条 -->
     <form
       v-if="searchOpen"
-      class="flex items-center gap-1.5 border-b border-border bg-card px-3 py-1.5 shrink-0"
+      class="viewer-document-toolbar"
       @submit.prevent="runSearch"
     >
       <input
@@ -455,7 +455,7 @@ function stepMatch(delta: number) {
       />
       <button
         type="submit"
-        class="rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground shrink-0"
+        class="viewer-toolbar-control bg-primary font-medium text-primary-foreground"
         :disabled="searching"
       >
         {{ searching ? '搜索中' : '搜索' }}
@@ -464,16 +464,16 @@ function stepMatch(delta: number) {
         <span class="text-xs text-muted-foreground shrink-0 tabular-nums">
           {{ activeMatchIdx + 1 }}/{{ matchedPages.length }}
         </span>
-        <button type="button" class="p-1 text-muted-foreground" @click="stepMatch(-1)">
+        <button type="button" class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground" @click="stepMatch(-1)">
           <ChevronUp :size="14" />
         </button>
-        <button type="button" class="p-1 text-muted-foreground" @click="stepMatch(1)">
+        <button type="button" class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground" @click="stepMatch(1)">
           <ChevronDown :size="14" />
         </button>
       </template>
       <button
         type="button"
-        class="p-1 text-muted-foreground"
+        class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground"
         @click="keyword = ''; matchedPages = []; searchOpen = false"
       >
         <X :size="14" />

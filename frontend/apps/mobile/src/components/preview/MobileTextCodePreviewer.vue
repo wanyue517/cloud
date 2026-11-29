@@ -31,7 +31,7 @@ const hasMore = ref(false)
 
 // Viewer controls
 const wordWrap = ref(true)
-const fontSize = ref(13)
+const fontSize = ref(props.isCode ? 13 : 15)
 const searchOpen = ref(false)
 const keyword = ref('')
 
@@ -135,14 +135,15 @@ function increaseFont() {
 <template>
   <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 文本/代码工具条 -->
-    <div class="flex items-center justify-between gap-2 border-b border-border bg-card/80 px-3 py-1.5 shrink-0 text-xs">
+    <div class="viewer-document-toolbar">
       <div class="flex items-center gap-1.5">
         <span class="rounded bg-muted px-2 py-0.5 text-xs font-mono text-muted-foreground">
-          {{ language }}
+          {{ props.isCode ? language : '纯文本' }}
         </span>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-lg px-2 py-1"
+          class="viewer-toolbar-control"
+          :aria-pressed="wordWrap"
           :class="wordWrap ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground'"
           @click="wordWrap = !wordWrap"
         >
@@ -154,7 +155,8 @@ function increaseFont() {
       <div class="flex items-center gap-1">
         <button
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground active:bg-accent"
+          :disabled="fontSize <= 11"
           aria-label="减小字号"
           @click="decreaseFont"
         >
@@ -163,7 +165,8 @@ function increaseFont() {
         <span class="w-6 text-center text-xs text-muted-foreground">{{ fontSize }}</span>
         <button
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground active:bg-accent"
+          :disabled="fontSize >= 18"
           aria-label="增大字号"
           @click="increaseFont"
         >
@@ -171,7 +174,8 @@ function increaseFont() {
         </button>
         <button
           type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg active:bg-accent"
+          class="viewer-toolbar-control viewer-toolbar-icon active:bg-accent"
+          :aria-expanded="searchOpen"
           :class="searchOpen ? 'text-primary bg-primary/10' : 'text-muted-foreground'"
           aria-label="页内搜索"
           @click="searchOpen = !searchOpen"
@@ -184,7 +188,7 @@ function increaseFont() {
     <!-- 页内关键词搜索栏 -->
     <div
       v-if="searchOpen"
-      class="flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 shrink-0"
+      class="viewer-document-toolbar"
     >
       <input
         v-model="keyword"
@@ -197,7 +201,8 @@ function increaseFont() {
       </span>
       <button
         type="button"
-        class="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground"
+        class="viewer-toolbar-control viewer-toolbar-icon text-muted-foreground"
+        aria-label="关闭页内搜索"
         @click="keyword = ''; searchOpen = false"
       >
         <X :size="14" />

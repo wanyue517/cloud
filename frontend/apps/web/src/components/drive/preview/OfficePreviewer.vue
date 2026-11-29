@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, Download, Loader2, RefreshCw } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { drive, type DriveNode, type PreviewAsset, type Version } from '@/api/drive'
@@ -12,6 +12,10 @@ const emit = defineEmits<{ download: [] }>()
 const asset = ref<PreviewAsset | null>(null)
 const error = ref('')
 const retrying = ref(false)
+const docxFallback = ref(false)
+const DirectDocxPreview = defineAsyncComponent(() => import('@repo/ui/DocxPreview.vue'))
+const canReadDocx = () => getExtension(props.node.name) === 'docx'
+const loadOriginalDocx = () => drive.content(props.node, props.version?.id)
 let pollTimer: number | null = null
 let seq = 0
 
@@ -32,6 +36,7 @@ async function pollStatus(currentSeq: number) {
     const res = await drive.previewAsset(props.node, 'OFFICE_PDF', props.version?.id)
     if (currentSeq !== seq) return
     asset.value = res
+    docxFallback.value = res.status === 'FAILED' && canReadDocx()
     error.value = ''
     if (res.status === 'PENDING' || res.status === 'PROCESSING') {
       pollTimer = window.setTimeout(() => { void pollStatus(currentSeq) }, 2000)
@@ -39,20 +44,26 @@ async function pollStatus(currentSeq: number) {
   } catch (e) {
     if (currentSeq !== seq) return
     error.value = e instanceof Error ? e.message : '获取 Office 转换状态失败'
+    docxFallback.value = canReadDocx()
   }
 }
 
 async function retryConvert() {
   retrying.value = true
+  docxFallback.value = false
   error.value = ''
   clearPoll()
   const currentSeq = ++seq
   try {
     asset.value = await drive.retryPreviewAsset(props.node, 'OFFICE_PDF', props.version?.id)
+    if (currentSeq !== seq) return
+    docxFallback.value = asset.value.status === 'FAILED' && canReadDocx()
     if (asset.value.status === 'PENDING' || asset.value.status === 'PROCESSING') {
       pollTimer = window.setTimeout(() => { void pollStatus(currentSeq) }, 1500)
     }
   } catch (e) {
+    if (currentSeq !== seq) return
+    docxFallback.value = canReadDocx()
     error.value = e instanceof Error ? e.message : '重试转换失败'
   } finally {
     retrying.value = false
@@ -67,6 +78,7 @@ function start() {
   clearPoll()
   const currentSeq = ++seq
   asset.value = null
+  docxFallback.value = false
   error.value = ''
   void pollStatus(currentSeq)
 }
@@ -77,8 +89,14 @@ onBeforeUnmount(() => { seq++; clearPoll() })
 </script>
 
 <template>
+  <DirectDocxPreview
+    v-if="docxFallback"
+    :identity="`${node.spaceId}:${node.id}:${version?.id ?? node.currentVersionId}`"
+    :loader="loadOriginalDocx"
+    @retry-pdf="retryConvert"
+  />
   <PdfPreviewer
-    v-if="asset?.status === 'READY'"
+    v-else-if="asset?.status === 'READY'"
     :node="node"
     :version="version"
     :custom-loader="loadDerivedPdf"
