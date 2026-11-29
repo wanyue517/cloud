@@ -6,6 +6,8 @@ final class CloudlaneViewController: CAPBridgeViewController {
         view.backgroundColor = .systemGroupedBackground
         webView?.backgroundColor = .systemGroupedBackground
         webView?.isOpaque = false
+        // Use WebKit's interactive edge swipe for the router's browser history.
+        webView?.allowsBackForwardNavigationGestures = true
         webView?.scrollView.contentInsetAdjustmentBehavior = .never
         // Keep real scrolling and native momentum, without an empty overscroll region.
         webView?.scrollView.alwaysBounceVertical = false
