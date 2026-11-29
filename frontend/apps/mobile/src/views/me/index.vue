@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingSurface from '@/components/ios/LoadingSurface.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import IosCell from '@/components/ios/IosCell.vue'
 import IosCellGroup from '@/components/ios/IosCellGroup.vue'
@@ -37,12 +37,13 @@ import { mobileUi } from '@/stores/mobile-ui'
 import { clearUserProfile, computeQuotaState, fetchUserProfile, userState } from '@/stores/user'
 
 const router = useRouter()
+defineOptions({ name: 'TabMe' })
 const refreshing = ref(false)
 const loggingOut = ref(false)
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
-onMounted(() => {
-  void fetchUserProfile()
+onActivated(() => {
+  void fetchUserProfile(true)
 })
 
 async function onRefresh() {

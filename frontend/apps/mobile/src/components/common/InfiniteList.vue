@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { kPreloader } from 'konsta/vue'
 const props = withDefaults(
   defineProps<{
@@ -18,14 +18,16 @@ let observer: IntersectionObserver | undefined
 let visible = false
 let armed = props.immediateCheck
 let requested = false
+let active = true
 function load(retry = false) {
-  if (props.loading || props.finished || requested || (props.error && !retry)) return
+  if (!active || props.loading || props.finished || requested || (props.error && !retry)) return
   requested = true
   emit('update:error', false)
   emit('update:loading', true)
   emit('load')
 }
 function scroll() {
+  if (!active) return
   armed = true
   if (visible) load()
 }
@@ -58,6 +60,15 @@ onMounted(() => {
 onBeforeUnmount(() => {
   observer?.disconnect()
   window.removeEventListener('scroll', scroll, true)
+})
+onActivated(() => {
+  active = true
+  if (sentinel.value) observer?.observe(sentinel.value)
+})
+onDeactivated(() => {
+  active = false
+  visible = false
+  observer?.disconnect()
 })
 </script>
 <template>

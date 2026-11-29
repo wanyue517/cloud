@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { smoothScrollTo } from '@/lib/motion'
 import { kPage } from 'konsta/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import IosCheckbox from '@/components/ios/IosCheckbox.vue'
 import { showConfirmDialog, showDialog, showToast } from '@/lib/feedback'
@@ -95,6 +95,7 @@ const formSheetOpen = ref(false)
 const editingSpace = ref<Space | null>(null)
 
 // Directory state
+defineOptions({ name: 'TabFiles' })
 const nodes = ref<DriveNode[]>([])
 const ancestors = ref<DriveNode[]>([])
 const stats = ref<DirectoryStats | null>(null)
@@ -106,6 +107,8 @@ const loadMoreError = ref(false)
 const finished = ref(false)
 const refreshing = ref(false)
 const error = ref('')
+const directoryLoading = ref(false)
+let loadedDirectoryKey = ''
 
 // View / filter / sort / hidden state
 const viewMode = ref<FileViewMode>(loadFileViewMode())
@@ -200,8 +203,17 @@ let longPressTimer: ReturnType<typeof setTimeout> | null = null
 let longPressTriggered = false
 let longPressOrigin: { x: number; y: number } | null = null
 
-const routeSpaceId = computed(() => (route.params.spaceId ? String(route.params.spaceId) : ''))
-const routeFolderId = computed(() => (route.params.folderId ? String(route.params.folderId) : '0'))
+const isFilesRoute = computed(() => route.meta.tab === 'files')
+const fileLocation = ref({ spaceId: '', folderId: '0' })
+watch(() => [route.meta.tab, route.params.spaceId, route.params.folderId], ([tab, spaceId, folderId]) => {
+  if (tab === 'files') fileLocation.value = { spaceId: String(spaceId || ''), folderId: String(folderId || '0') }
+}, { immediate: true })
+const routeSpaceId = computed(() => fileLocation.value.spaceId)
+const routeFolderId = computed(() => fileLocation.value.folderId)
+const directoryKey = computed(() => JSON.stringify([
+  currentSpace.value?.id, routeFolderId.value, activeCategory.value,
+  sortConfig.value.field, sortConfig.value.order, showHidden.value,
+]))
 
 const currentSpace = computed<Space | null>(() =>
   resolveActiveSpace(visibleSpaces.value, routeSpaceId.value),
@@ -221,7 +233,7 @@ const pickerExcludeIds = computed(() => {
 })
 
 // M021 Route-synced preview state (?preview=<fileId>)
-const previewNodeId = computed(() => (route.query.preview ? String(route.query.preview) : ''))
+const previewNodeId = computed(() => (isFilesRoute.value && route.query.preview ? String(route.query.preview) : ''))
 const previewNode = computed<DriveNode | null>(() => {
   if (!previewNodeId.value) return null
   return nodes.value.find(n => n.id === previewNodeId.value && n.nodeType === 'FILE') ?? null
@@ -362,6 +374,7 @@ async function loadSpaceFavorites(spaceId: string) {
 }
 
 async function loadDirectory(reset = true) {
+  if (!isFilesRoute.value) return
   const space = currentSpace.value
   if (!space) {
     nodes.value = []
@@ -372,15 +385,18 @@ async function loadDirectory(reset = true) {
     return
   }
 
+  const key = directoryKey.value
+  const silent = reset && loadedDirectoryKey === key
+  const pagesToRefresh = silent ? Math.max(1, page.value - 1) : 1
   if (reset) {
     void loadSpaceFavorites(space.id)
     abortPendingDirectoryRequest()
     directoryAbort = new AbortController()
     directorySeq += 1
-    page.value = 1
-    finished.value = false
+    directoryLoading.value = true
+    if (!silent) finished.value = false
     loadMoreError.value = false
-    if (!refreshing.value) initialLoading.value = true
+    if (!refreshing.value && !silent) initialLoading.value = true
     error.value = ''
   }
 
@@ -392,7 +408,7 @@ async function loadDirectory(reset = true) {
   const folderId = routeFolderId.value
   const params: Record<string, unknown> = {
     parentId: folderId,
-    page: page.value,
+    page: reset ? 1 : page.value,
     pageSize: PAGE_SIZE,
     sort: sortConfig.value.field,
     order: sortConfig.value.order,
@@ -403,7 +419,11 @@ async function loadDirectory(reset = true) {
   }
 
   try {
-    const nodesPromise = mobileDriveApi.nodes(space.id, params, signal)
+    const nodesPromise = reset && pagesToRefresh > 1
+      ? Promise.all(Array.from({ length: pagesToRefresh }, (_, index) =>
+        mobileDriveApi.nodes(space.id, { ...params, page: index + 1 }, signal),
+      )).then(pages => ({ ...pages[0]!, items: pages.flatMap(result => result.items) }))
+      : mobileDriveApi.nodes(space.id, params, signal)
     const statsPromise = reset
       ? mobileDriveApi.stats(space.id, folderId, showHidden.value, signal).catch(() => null)
       : Promise.resolve(stats.value)
@@ -423,6 +443,7 @@ async function loadDirectory(reset = true) {
 
     if (reset) {
       nodes.value = pageRes.items
+      loadedDirectoryKey = key
       stats.value = statsRes
       ancestors.value = ancestorsRes
       await scrollBreadcrumbsToEnd()
@@ -433,8 +454,8 @@ async function loadDirectory(reset = true) {
     }
 
     total.value = pageRes.total
-    finished.value = nodes.value.length >= pageRes.total || pageRes.items.length < PAGE_SIZE
-    page.value += 1
+    finished.value = nodes.value.length >= pageRes.total || pageRes.items.length < PAGE_SIZE * (reset ? pagesToRefresh : 1)
+    page.value = reset ? pagesToRefresh + 1 : page.value + 1
   } catch (err) {
     if (signal.aborted || seq !== directorySeq || isAbortError(err)) return
     if (isLockedError(err)) {
@@ -457,8 +478,10 @@ async function loadDirectory(reset = true) {
       return
     }
     const msg = normalizeErrorMessage(err, '加载目录失败')
-    if (reset) {
+    if (reset && !silent) {
       error.value = msg
+    } else if (silent) {
+      if (refreshing.value) showToast(msg)
     } else {
       loadMoreError.value = true
       showToast(msg)
@@ -466,6 +489,7 @@ async function loadDirectory(reset = true) {
   } finally {
     if (!signal.aborted && seq === directorySeq) {
       initialLoading.value = false
+      directoryLoading.value = false
       loadingMore.value = false
       refreshing.value = false
     }
@@ -473,7 +497,7 @@ async function loadDirectory(reset = true) {
 }
 
 async function onLoadMore() {
-  if (finished.value || initialLoading.value || !currentSpace.value) {
+  if (!isFilesRoute.value || directoryLoading.value || finished.value || initialLoading.value || !currentSpace.value) {
     loadingMore.value = false
     return
   }
@@ -489,7 +513,7 @@ onMounted(async () => {
     }
   })
   await Promise.all([fetchSpaces(), loadQuickAccessPins()])
-  if (!routeSpaceId.value && currentSpace.value) {
+  if (isFilesRoute.value && !routeSpaceId.value && currentSpace.value) {
     await router.replace(`/files/${currentSpace.value.id}`)
   }
   mountedReady.value = true
@@ -503,10 +527,22 @@ onBeforeUnmount(() => {
   clearLongPress()
 })
 
+onActivated(() => {
+  if (mountedReady.value && loadedDirectoryKey === directoryKey.value) {
+    void loadQuickAccessPins()
+    void fetchSpaces(true)
+    void loadDirectory(true)
+  }
+})
+onDeactivated(() => {
+  exitSelectMode()
+  clearLongPress()
+})
+
 watch(
-  () => [mountedReady.value, currentSpace.value?.id, routeFolderId.value] as const,
-  ([ready, spaceId], [, prevSpaceId]) => {
-    if (!ready) return
+  () => [mountedReady.value, isFilesRoute.value, currentSpace.value?.id, routeFolderId.value] as const,
+  ([ready, active, spaceId], [, , prevSpaceId]) => {
+    if (!ready || !active || loadedDirectoryKey === directoryKey.value) return
     exitSelectMode()
     activeCategory.value = 'ALL'
     if (spaceId !== prevSpaceId) {

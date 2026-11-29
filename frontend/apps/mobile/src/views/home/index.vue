@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { kPage } from 'konsta/vue'
-import { onMounted, ref } from 'vue'
+import { onActivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Bell,
@@ -26,6 +26,7 @@ import { mobileUi } from '@/stores/mobile-ui'
 import { fetchSpaces, visibleSpaces } from '@/stores/spaces'
 
 const router = useRouter()
+defineOptions({ name: 'TabHome' })
 
 const loading = ref(true)
 const refreshing = ref(false)
@@ -69,8 +70,8 @@ async function loadHomeData(forceSpaces = false) {
   }
 }
 
-onMounted(() => {
-  void loadHomeData()
+onActivated(() => {
+  void loadHomeData(true)
 })
 
 async function onRefresh() {

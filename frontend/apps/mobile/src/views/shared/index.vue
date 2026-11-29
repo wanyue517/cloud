@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { kPage } from 'konsta/vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
@@ -22,6 +22,7 @@ import { EmptyState, ErrorState, PullRefresh, SkeletonList } from '@/components/
 type SharedTab = 'received' | 'sent' | 'links'
 
 const router = useRouter()
+defineOptions({ name: 'TabShared' })
 
 const activeTab = ref<SharedTab>('received')
 const invitations = ref<InvitationItem[]>([])
@@ -29,18 +30,21 @@ const receivedShares = ref<ResourceShareItem[]>([])
 const sentShares = ref<ResourceShareItem[]>([])
 const shareLinks = ref<ShareLinkItem[]>([])
 const loading = ref(true)
+const loaded = ref(false)
 const refreshing = ref(false)
 const error = ref('')
 const busyId = ref('')
 
 let stopSse: (() => void) | null = null
+let loadSeq = 0
 
 const pendingInvitations = computed(() =>
   invitations.value.filter(i => i.status === 'PENDING' || !i.status),
 )
 
 async function loadAll() {
-  if (!refreshing.value) loading.value = true
+  const seq = ++loadSeq
+  loading.value = !loaded.value
   error.value = ''
   try {
     const [invRes, withMe, byMe, links] = await Promise.all([
@@ -49,19 +53,25 @@ async function loadAll() {
       mobileShareApi.sharedByMe(),
       mobileShareApi.listMyShareLinks(),
     ])
+    if (seq !== loadSeq) return
     invitations.value = invRes
     receivedShares.value = withMe
     sentShares.value = byMe
     shareLinks.value = links
+    loaded.value = true
   } catch (err) {
-    error.value = normalizeErrorMessage(err, '加载共享中心失败')
+    if (seq !== loadSeq) return
+    if (!loaded.value) error.value = normalizeErrorMessage(err, '加载共享中心失败')
+    else if (refreshing.value) showToast(normalizeErrorMessage(err, '刷新共享中心失败'))
   } finally {
-    loading.value = false
-    refreshing.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
-onMounted(() => {
+onActivated(() => {
   void loadAll()
   stopSse = subscribeSseWithBackoff('/api/v1/shares/events', () => {
     void loadAll()
@@ -69,10 +79,12 @@ onMounted(() => {
   })
 })
 
-onBeforeUnmount(() => {
+function stopEvents() {
   stopSse?.()
   stopSse = null
-})
+}
+onDeactivated(stopEvents)
+onBeforeUnmount(stopEvents)
 
 async function onRefresh() {
   refreshing.value = true

@@ -40,8 +40,11 @@ onBeforeUnmount(() => {
     <OfflineBanner />
     <RouterView v-slot="{ Component, route }">
       <Transition :name="navigation.transition"
-        ><component :is="Component" v-if="Component" :key="route.matched[0]?.path" /><PreviewLoading v-else
-      /></Transition>
+        ><KeepAlive :include="route.meta.guestOnly ? [] : ['MobileTabLayout']" :max="1">
+          <component :is="Component" v-if="Component" :key="route.matched[0]?.path" />
+        </KeepAlive>
+      </Transition>
+      <PreviewLoading v-if="!Component" />
     </RouterView>
     <div v-if="navigation.visible" class="ios-route-status" role="status" aria-live="polite">
       <k-preloader class="!h-5 !w-5" /><span>正在打开…</span>

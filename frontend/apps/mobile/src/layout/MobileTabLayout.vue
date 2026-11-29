@@ -6,6 +6,7 @@ import { Folder, Home, Share2, User } from '@lucide/vue'
 import { mobileUi } from '@/stores/mobile-ui'
 import { navigation } from '@/router/navigation'
 const route = useRoute()
+defineOptions({ name: 'MobileTabLayout' })
 const router = useRouter()
 const tabs = [
   { name: 'home', label: '首页', icon: Home },
@@ -15,6 +16,13 @@ const tabs = [
 ]
 const meBadge = computed(() => Math.min(99, mobileUi.unreadMessageCount + mobileUi.activeUploadCount))
 const routeMotion = ref('')
+const lastTabPaths = new Map<string, string>()
+watch(() => route.fullPath, () => {
+  const tab = route.meta.tab
+  if (typeof tab === 'string' && !route.query.preview && (tab === 'files' || route.path === `/${tab}`)) {
+    lastTabPaths.set(tab, route.fullPath)
+  }
+}, { immediate: true })
 watch(() => route.path, (to, from) => {
   // Preserve the file view instance and its current state when animating between folders.
   routeMotion.value = to.startsWith('/files/') && from.startsWith('/files') && navigation.transition
@@ -22,7 +30,7 @@ watch(() => route.path, (to, from) => {
     : ''
 })
 async function selectTab(name: string) {
-  const target = `/${name}`
+  const target = lastTabPaths.get(name) || `/${name}`
   if (route.path === target) return
   navigation.instant = true
   try {
@@ -39,7 +47,11 @@ async function selectTab(name: string) {
   >
     <div class="ios-tab-content relative flex-1 min-h-0 flex flex-col" :class="routeMotion" @animationend="routeMotion = ''">
       <RouterView v-slot="{ Component }">
-        <Transition :name="navigation.transition"><component :is="Component" /></Transition>
+        <Transition :name="navigation.transition">
+          <KeepAlive :include="['TabHome', 'TabFiles', 'TabShared', 'TabMe']" :max="4">
+            <component :is="Component" :key="route.meta.tab === 'files' ? 'files' : route.name" />
+          </KeepAlive>
+        </Transition>
       </RouterView>
     </div>
     <nav v-show="!mobileUi.tabBarHidden" class="ios-tabbar" aria-label="主导航">

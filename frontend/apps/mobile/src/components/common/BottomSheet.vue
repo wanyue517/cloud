@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { kSheet } from 'konsta/vue'
 import { X } from '@lucide/vue'
 import { onKeyStroke } from '@vueuse/core'
@@ -37,6 +37,9 @@ function close() {
   emit('update:open', false)
   emit('close')
 }
+onDeactivated(() => {
+  if (props.open) close()
+})
 onKeyStroke('Escape', () => {
   if (props.open && props.closeOnOverlay) close()
 })
