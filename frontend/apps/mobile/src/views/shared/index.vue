@@ -4,7 +4,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { Ban, Check, Folder, Link2, Mail, Trash2, Users, X } from '@lucide/vue'
+import { Ban, Check, ChevronRight, Folder, Link2, Mail, Trash2, Users, X } from '@lucide/vue'
 import { roleLabel } from '@repo/drive-core/categories'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
@@ -217,13 +217,13 @@ function linkStatusMeta(item: ShareLinkItem) {
       <div
         v-for="inv in pendingInvitations"
         :key="inv.id"
-        class="rounded-xl border border-border bg-card p-3 flex items-center justify-between gap-2"
+        class="shared-card flex items-center justify-between gap-3"
       >
         <div class="min-w-0 flex-1">
-          <p class="text-xs font-medium text-foreground truncate">
+          <p class="text-sm font-medium text-foreground truncate">
             {{ inv.inviterName }} 邀请你加入「{{ inv.targetType === 'SPACE' ? inv.spaceName : inv.nodeName }}」
           </p>
-          <p class="text-[11px] text-muted-foreground mt-0.5">
+          <p class="text-[13px] text-muted-foreground mt-1">
             权限：{{ roleLabel(inv.role) }}
           </p>
         </div>
@@ -264,23 +264,24 @@ function linkStatusMeta(item: ShareLinkItem) {
           title="暂无与我共享的文件"
           description="其他人向你共享的文件夹会显示在这里"
         />
-        <div v-else class="divide-y divide-border rounded-[22px] bg-card px-4">
+        <div v-else class="space-y-2.5 pt-1">
           <button
             v-for="item in receivedShares"
             :key="item.id"
             type="button"
-            class="w-full flex items-center gap-3 py-3 text-left active:bg-accent/50"
+            class="shared-card w-full flex items-center gap-3 text-left active:bg-accent/50"
             @click="router.push(`/shared/received/${item.id}`)"
           >
-            <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
+            <span class="shared-card-icon bg-primary/10 text-primary">
               <Folder :size="20" />
             </span>
             <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">{{ item.nodeName }}</p>
-              <p class="text-xs text-muted-foreground mt-0.5 truncate">
+              <p class="shared-card-title">{{ item.nodeName }}</p>
+              <p class="shared-card-description truncate">
                 来自 {{ item.ownerName }} · {{ roleLabel(item.permission) }}
               </p>
             </div>
+            <ChevronRight :size="18" class="shrink-0 text-muted-foreground/60" />
           </button>
         </div>
       </div>
@@ -292,29 +293,31 @@ function linkStatusMeta(item: ShareLinkItem) {
           title="暂未发起协作共享"
           description="可在文件列表的文件夹操作菜单中选择「共享给成员」"
         />
-        <div v-else class="divide-y divide-border rounded-[22px] bg-card px-4">
+        <div v-else class="space-y-2.5 pt-1">
           <div
             v-for="item in sentShares"
             :key="item.id"
-            class="flex items-center gap-3 py-3"
+            class="shared-card flex items-center gap-3"
           >
-            <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 shrink-0">
-              <Users :size="19" />
+            <span class="shared-card-icon bg-sky-500/10 text-sky-600 dark:text-sky-400">
+              <Users :size="20" />
             </span>
             <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">{{ item.nodeName }}</p>
-              <p class="text-xs text-muted-foreground mt-0.5 truncate">
-                共享给 {{ item.targetName }} · {{ roleLabel(item.permission) }} · {{ formatDateTime(item.createdAt) }}
+              <p class="shared-card-title">{{ item.nodeName }}</p>
+              <p class="shared-card-description truncate">
+                共享给 {{ item.targetName }} · {{ roleLabel(item.permission) }}
               </p>
+              <p class="mt-1 text-xs leading-[18px] text-muted-foreground">{{ formatDateTime(item.createdAt) }}</p>
             </div>
             <button
               type="button"
-              class="inline-flex h-8 w-8 items-center justify-center rounded-full text-destructive active:bg-destructive/10 shrink-0"
+              class="shared-card-action text-destructive active:bg-destructive/10"
               aria-label="撤销共享"
               :disabled="busyId === item.id"
               @click="revokeShare(item)"
             >
-              <Trash2 :size="15" />
+              <Trash2 :size="16" />
+              <span>撤销</span>
             </button>
           </div>
         </div>
@@ -331,46 +334,104 @@ function linkStatusMeta(item: ShareLinkItem) {
           <div
             v-for="link in shareLinks"
             :key="link.id"
-            class="ios-card rounded-2xl border border-border bg-card p-3.5 space-y-2"
+            class="shared-card flex items-center gap-3"
           >
-            <div class="flex items-start justify-between gap-2">
-              <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
-                  <Link2 :size="17" />
+            <span class="shared-card-icon bg-primary/10 text-primary">
+              <Link2 :size="20" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <p class="shared-card-title flex-1">{{ link.nodeName }}</p>
+                <span
+                  class="rounded-md px-1.5 py-0.5 text-xs leading-4 font-medium shrink-0"
+                  :class="linkStatusMeta(link).cls"
+                >
+                  {{ linkStatusMeta(link).text }}
                 </span>
-                <div class="min-w-0 flex-1">
-                  <p class="text-sm font-medium truncate text-foreground">{{ link.nodeName }}</p>
-                  <p class="text-[11px] text-muted-foreground mt-0.5">
-                    前缀 {{ link.tokenPrefix }}… · {{ link.hasPassword ? '需提取码' : '免提取码' }}
-                  </p>
-                </div>
               </div>
-              <span
-                class="rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0"
-                :class="linkStatusMeta(link).cls"
-              >
-                {{ linkStatusMeta(link).text }}
-              </span>
-            </div>
-
-            <div class="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/60">
-              <span>
+              <p class="shared-card-description truncate">
+                {{ link.tokenPrefix }}… · {{ link.hasPassword ? '需提取码' : '免提取码' }}
+              </p>
+              <p class="shared-card-description tabular-nums">
                 浏览 {{ link.viewCount }} · 下载 {{ link.downloadCount }}{{ link.maxDownloads ? `/${link.maxDownloads}` : '' }}
-              </span>
-              <button
-                v-if="linkStatusMeta(link).active"
-                type="button"
-                class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-destructive active:bg-destructive/10"
-                :disabled="busyId === link.id"
-                @click="disableLink(link)"
-              >
-                <Ban :size="12" />
-                <span>停用</span>
-              </button>
+              </p>
             </div>
+            <button
+              v-if="linkStatusMeta(link).active"
+              type="button"
+              class="shared-card-action text-destructive active:bg-destructive/10"
+              :disabled="busyId === link.id"
+              @click="disableLink(link)"
+            >
+              <Ban :size="16" />
+              <span>停用</span>
+            </button>
           </div>
         </div>
       </div>
     </PullRefresh>
   </k-page>
 </template>
+
+<style scoped>
+.shared-card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background-color: var(--card);
+  transition: background-color 180ms ease;
+}
+.shared-card-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.shared-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+}
+.shared-card-description {
+  margin-top: 4px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 18px;
+}
+.shared-card-action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 4px;
+  height: 32px;
+  min-height: 32px;
+  min-width: 44px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  transition: background-color 180ms ease, opacity 180ms ease;
+}
+.shared-card-action::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 44px;
+  transform: translateY(-50%);
+}
+.shared-card-action:disabled {
+  opacity: 0.45;
+}
+</style>
