@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { smoothScrollIntoView } from '@/lib/motion'
 import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
@@ -107,11 +106,6 @@ function handleItemClick(item: TimelineMediaItem) {
     return
   }
   previewNode.value = toDriveNode(item)
-}
-
-function scrollToDateGroup(date: string) {
-  const el = document.getElementById(`timeline-group-${date}`)
-  if (el) smoothScrollIntoView(el)
 }
 
 async function handleBatchDownload() {
@@ -241,7 +235,7 @@ onMounted(() => {
         description="上传的照片与视频会按拍摄时间自动归档在这里（私密空间与隐藏项不会出现）"
       />
 
-      <div v-else class="space-y-5 pr-4">
+      <div v-else class="space-y-5">
         <section
           v-for="group in dateGroups"
           :id="`timeline-group-${group.date}`"
@@ -299,22 +293,6 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 右侧时间轴快速定位条 -->
-      <aside
-        v-if="dateGroups.length > 2"
-        class="fixed right-1 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-1 rounded-full bg-card/85 px-1 py-2 shadow-sm border border-border backdrop-blur max-h-[55vh] overflow-y-auto no-scrollbar"
-        aria-label="时间轴快速定位"
-      >
-        <button
-          v-for="g in dateGroups.slice(0, 14)"
-          :key="g.date"
-          type="button"
-          class="rounded-full px-1 py-0.5 text-[9px] font-medium text-muted-foreground active:text-primary active:bg-primary/10 tabular-nums"
-          @click="scrollToDateGroup(g.date)"
-        >
-          {{ g.date.slice(5, 10) }}
-        </button>
-      </aside>
     </div>
 
     <!-- 多选底部批量操作栏 -->
