@@ -475,16 +475,16 @@ function previewHiddenItem(item: PrivateNodeItem) {
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
 
       <div class="flex-1 overflow-y-auto px-3.5 py-2 pb-16">
-        <SkeletonList v-if="loadingNodes" :count="5" />
+        <SkeletonList v-if="loadingNodes" :count="6" :variant="privateViewMode" />
         <EmptyState v-else-if="spaceNodes.length === 0" title="当前私密目录为空" />
         <Transition v-else name="m-fade" mode="out-in">
           <!-- 列表模式 -->
-          <div v-if="privateViewMode === 'list'" key="private-list" class="divide-y divide-border">
+          <div v-if="privateViewMode === 'list'" key="private-list" class="ios-file-list divide-y divide-border overflow-hidden rounded-[22px] border border-border/60 bg-card">
             <button
               v-for="node in spaceNodes"
               :key="node.id"
               type="button"
-              class="tap-press w-full flex items-center gap-3 py-3 text-left active:bg-accent/50 rounded-xl px-1"
+              class="file-node-row tap-press w-full flex items-center gap-3 min-h-[68px] px-3.5 py-3 text-left active:bg-accent/50"
               @click="openPrivateNode(node)"
             >
               <NodeThumb :node="node" variant="list" ephemeral />
@@ -503,16 +503,17 @@ function previewHiddenItem(item: PrivateNodeItem) {
               v-for="node in spaceNodes"
               :key="node.id"
               type="button"
-              class="tap-press flex flex-col text-left rounded-2xl border border-border/70 bg-card p-1.5 active:bg-accent/40"
+              class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border text-left"
+              :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
               @click="openPrivateNode(node)"
             >
-              <NodeThumb :node="node" variant="grid" ephemeral />
-              <p class="mt-1.5 text-xs font-medium text-foreground line-clamp-2 break-all leading-snug px-0.5">
-                {{ node.name }}
-              </p>
-              <p class="mt-0.5 text-[12px] text-muted-foreground truncate px-0.5">
-                {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
-              </p>
+              <div class="relative w-full">
+                <NodeThumb :node="node" variant="grid" ephemeral class="!rounded-none !aspect-[4/3]" />
+                <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white">{{ formatBytes(node.size) }}</span>
+              </div>
+              <div class="w-full min-w-0 px-2.5 pb-2" :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'">
+                <p class="truncate text-xs font-medium leading-snug text-foreground">{{ node.name }}</p>
+              </div>
             </button>
           </div>
         </Transition>

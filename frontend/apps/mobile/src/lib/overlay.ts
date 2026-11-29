@@ -10,8 +10,12 @@ export function useOverlayLock(open: Ref<boolean>) {
       if (locks++ === 0) {
         previousOverflow = document.body.style.overflow
         document.body.style.overflow = 'hidden'
+        document.documentElement.classList.add('ios-overlay-locked')
       }
-    } else if (--locks === 0) document.body.style.overflow = previousOverflow
+    } else if (--locks === 0) {
+      document.body.style.overflow = previousOverflow
+      document.documentElement.classList.remove('ios-overlay-locked')
+    }
   }
   watch(open, update, { immediate: true })
   onBeforeUnmount(() => update(false))

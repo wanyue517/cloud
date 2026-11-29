@@ -104,13 +104,13 @@ async function handleRestore(ver: FileVersion) {
       <SkeletonList v-if="loading" :count="4" />
       <ErrorState v-else-if="error" :message="error" @retry="loadVersions" />
       <EmptyState v-else-if="versions.length === 0" title="暂无历史版本记录" />
-      <div v-else class="space-y-2.5">
+      <div v-else class="ios-compact-list divide-y divide-border overflow-hidden rounded-2xl border border-border bg-background">
         <div
           v-for="ver in versions"
           :key="ver.id"
-          class="rounded-2xl border border-border bg-background p-3.5 space-y-2"
+          class="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2"
         >
-          <div class="flex items-start justify-between gap-2">
+          <div class="flex flex-1 items-start gap-2 min-w-[110px]">
             <div class="flex items-center gap-2 min-w-0">
               <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
                 <History :size="16" />
@@ -133,7 +133,7 @@ async function handleRestore(ver: FileVersion) {
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-2 pt-1 border-t border-border/60">
+          <div class="flex items-center justify-end gap-1 shrink-0">
             <IosButton size="mini" round plain type="primary" @click="previewVersion(ver)">
               <span class="inline-flex items-center gap-1">
                 <Eye :size="12" />

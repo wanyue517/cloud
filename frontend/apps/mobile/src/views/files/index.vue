@@ -596,11 +596,8 @@ async function onSpaceDeleted(deletedId: string) {
 
 function goBreadcrumb(folderId?: string) {
   if (!currentSpace.value) return
-  if (!folderId) {
-    void router.push(`/files/${currentSpace.value.id}`)
-  } else {
-    void router.push(`/files/${currentSpace.value.id}/folders/${folderId}`)
-  }
+  if ((folderId || '0') === routeFolderId.value) return
+  void router.push(!folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`)
 }
 
 function selectCategory(key: string) {

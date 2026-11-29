@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { kTabbar, kTabbarLink } from 'konsta/vue'
 import { Folder, Home, Share2, User } from '@lucide/vue'
@@ -15,7 +15,6 @@ const tabs = [
   { name: 'me', label: '我的', icon: User },
 ]
 const meBadge = computed(() => Math.min(99, mobileUi.unreadMessageCount + mobileUi.activeUploadCount))
-const routeMotion = ref('')
 const lastTabPaths = new Map<string, string>()
 watch(() => route.fullPath, () => {
   const tab = route.meta.tab
@@ -23,12 +22,6 @@ watch(() => route.fullPath, () => {
     lastTabPaths.set(tab, route.fullPath)
   }
 }, { immediate: true })
-watch(() => route.path, (to, from) => {
-  // Preserve the file view instance and its current state when animating between folders.
-  routeMotion.value = to.startsWith('/files/') && from.startsWith('/files') && navigation.transition
-    ? navigation.transition === 'ios-back' ? 'ios-motion-back' : 'ios-motion-forward'
-    : ''
-})
 async function selectTab(name: string) {
   const target = lastTabPaths.get(name) || `/${name}`
   if (route.path === target) return
@@ -45,13 +38,11 @@ async function selectTab(name: string) {
     class="ios-tab-layout min-h-dvh flex flex-col bg-background text-foreground"
     :class="{ 'ios-tabs-hidden': mobileUi.tabBarHidden }"
   >
-    <div class="ios-tab-content relative flex-1 min-h-0 flex flex-col" :class="routeMotion" @animationend="routeMotion = ''">
+    <div class="ios-tab-content relative flex-1 min-h-0 flex flex-col">
       <RouterView v-slot="{ Component }">
-        <Transition :name="navigation.transition">
           <KeepAlive :include="['TabHome', 'TabFiles', 'TabShared', 'TabMe']" :max="4">
             <component :is="Component" :key="route.meta.tab === 'files' ? 'files' : route.name" />
           </KeepAlive>
-        </Transition>
       </RouterView>
     </div>
     <nav v-show="!mobileUi.tabBarHidden" class="ios-tabbar" aria-label="主导航">

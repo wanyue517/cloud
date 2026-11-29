@@ -123,7 +123,7 @@ public class LivePhotoService {
             var preview = new DriveModels.Content(path, java.nio.file.Files.size(path), "preview.jpg", "image/jpeg");
             return new Part(preview, 0, preview.size(), preview.name(), preview.mimeType());
         }
-        var segment = source.size() <= 64L * 1024 * 1024 ? MotionPhotoReader.find(content.path()) : java.util.Optional.<MotionPhotoReader.Segment>empty();
+        var segment = source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.jpe?g$") ? MotionPhotoReader.find(content.path()) : java.util.Optional.<MotionPhotoReader.Segment>empty();
         return new Part(content, 0, segment.map(MotionPhotoReader.Segment::offset).orElse(content.size()), content.name(), content.mimeType());
     }
 

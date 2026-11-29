@@ -2,7 +2,7 @@
 withDefaults(
   defineProps<{
     count?: number
-    variant?: 'list' | 'grid'
+    variant?: 'list' | 'grid' | 'photos'
   }>(),
   {
     count: 6,
@@ -12,15 +12,23 @@ withDefaults(
 </script>
 
 <template>
-  <div v-if="variant === 'grid'" role="status" aria-label="正在加载" aria-busy="true" class="grid grid-cols-3 gap-2.5 p-3">
-    <div v-for="i in count" :key="i" class="rounded-xl border border-border bg-card p-2 ">
-      <div class="aspect-square rounded-lg ios-skeleton mb-2" />
-      <div class="h-3 rounded ios-skeleton w-4/5" />
+  <div v-if="variant === 'photos'" role="status" aria-label="正在加载" aria-busy="true" class="space-y-5">
+    <section v-for="group in Math.ceil(count / 3)" :key="group" class="space-y-2">
+      <div class="flex justify-between px-1.5"><div class="ios-skeleton h-4 w-24 rounded" /><div class="ios-skeleton h-4 w-8 rounded" /></div>
+      <div class="grid grid-cols-3 gap-1">
+        <div v-for="i in Math.min(3, count - (group - 1) * 3)" :key="i" class="ios-skeleton aspect-square rounded-lg" />
+      </div>
+    </section>
+  </div>
+  <div v-else-if="variant === 'grid'" role="status" aria-label="正在加载" aria-busy="true" class="grid grid-cols-3 gap-2.5 px-3.5 pt-3 pb-24">
+    <div v-for="i in count" :key="i" class="overflow-hidden rounded-2xl border border-border/60 bg-card">
+      <div class="aspect-[4/3] ios-skeleton" />
+      <div class="px-2.5 pt-1.5 pb-2"><div class="h-3.5 rounded ios-skeleton w-4/5" /></div>
     </div>
   </div>
 
-  <div v-else role="status" aria-label="正在加载" aria-busy="true" class="divide-y divide-border px-4 min-h-64">
-    <div v-for="i in count" :key="i" class="flex items-center gap-3 py-3 ">
+  <div v-else role="status" aria-label="正在加载" aria-busy="true" class="divide-y divide-border mx-4 mt-3 overflow-hidden rounded-[22px] border border-border/60 bg-card">
+    <div v-for="i in count" :key="i" class="flex items-center gap-3 min-h-[68px] px-3.5 py-3">
       <div class="w-10 h-10 rounded-xl ios-skeleton shrink-0" />
       <div class="flex-1 min-w-0 space-y-2">
         <div class="h-3.5 rounded ios-skeleton w-3/5" />

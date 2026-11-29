@@ -92,6 +92,12 @@ public class ThumbnailService {
         this.ffmpegBin = ffmpegBin;
     }
 
+    public Optional<Path> findCached(long versionId, int requestedWidth) {
+        int width = requestedWidth == 2048 ? 2048 : requestedWidth <= 240 ? 240 : requestedWidth <= 480 ? 480 : 640;
+        Path cached = thumbDir.resolve(versionId + "_" + width + ".jpg");
+        return Files.isRegularFile(cached) ? Optional.of(cached) : Optional.empty();
+    }
+
     public Optional<Path> getOrGenerate(long versionId, DriveModels.Content source, int requestedWidth) {
         return getOrGenerate(versionId, source.name(), source.path(), source.path().toAbsolutePath().toString(), requestedWidth);
     }

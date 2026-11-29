@@ -210,8 +210,9 @@ export const mobileRoutes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: mobileRoutes,
-  scrollBehavior(_to, _from, savedPosition) {
-    return savedPosition ?? { top: 0 }
+  scrollBehavior() {
+    // The active page owns its scroll position; never reset the entire WebView.
+    return false
   },
 })
 
@@ -232,7 +233,13 @@ router.beforeEach((to, from) => {
   )
 })
 
-router.afterEach(to => {
+router.afterEach((to, from, failure) => {
+  if (!failure && to.path !== from.path && to.meta.tab === 'files' && from.meta.tab === 'files') {
+    // A cached file page is reused across directories; reset only that page.
+    void import('vue').then(({ nextTick }) => nextTick(() => {
+      document.querySelector<HTMLElement>('.ios-tab-content > .ios-page')?.scrollTo({ top: 0, behavior: 'instant' })
+    }))
+  }
   finishNavigation()
   const title = typeof to.meta.title === 'string' ? to.meta.title : 'Cloudlane'
   if (typeof document !== 'undefined') {

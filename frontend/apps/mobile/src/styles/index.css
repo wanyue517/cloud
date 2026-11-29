@@ -72,19 +72,30 @@ html {
 }
 .ios-page {
   position: relative !important;
-  overflow: visible !important;
-  height: auto !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  max-height: 100dvh;
+  overscroll-behavior-y: contain;
   padding-top: 0 !important;
   padding-bottom: 0 !important;
 }
+.ios-page > header { flex-shrink: 0; }
+.ios-page > main { flex: 1 0 auto; overflow: visible; }
+.ios-page > .relative.flex-1 { flex-shrink: 0; }
+html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
 .ios-tab-layout {
   --floating-bottom: calc(82px + var(--safe-bottom));
 }
+.ios-tab-layout { height: 100dvh; overflow: hidden; }
 .ios-tab-content {
   padding-bottom: calc(72px + var(--safe-bottom));
+  overflow: hidden;
 }
-.ios-tab-content .ios-page {
-  min-height: calc(100dvh - 72px - var(--safe-bottom));
+.ios-tab-content > .ios-page {
+  height: 100% !important;
+  max-height: 100%;
 }
 .ios-tabs-hidden {
   --floating-bottom: calc(18px + var(--safe-bottom));
@@ -94,9 +105,9 @@ html {
 }
 .ios-navbar,
 .mobile-app header.sticky {
-  background: var(--glass);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  background: var(--background);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-bottom: 0.5px solid var(--border);
 }
 .ios-tabbar {
@@ -677,3 +688,12 @@ body,
     transition: none !important;
   }
 }
+
+/* Consistent action feedback and visually compact row controls. */
+.ios-sheet .ios-action-item:active { background: var(--muted); opacity: .75; }
+.ios-sheet .ios-button-compact, .mobile-app .ios-button-compact {
+  min-height: 44px;
+  font-size: 13px;
+  background-clip: content-box;
+}
+.ios-compact-list .ios-button-compact { padding-inline: 8px; }

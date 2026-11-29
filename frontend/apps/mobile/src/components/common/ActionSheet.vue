@@ -43,6 +43,7 @@ function select(item: MobileActionItem) {
         v-for="item in actions"
         :key="item.key"
         variant="ghost"
+        class="ios-action-item tap-press"
         :type="item.danger ? 'danger' : 'primary'"
         :disabled="item.disabled"
         :loading="item.loading"

@@ -38,6 +38,7 @@ function navigate() {
     :class="[
       {
         'w-full': block,
+        'ios-button-compact': size === 'mini' || size === 'small' || size === 'sm' || size === 'icon-sm',
         'ios-button-danger': type === 'danger' || variant === 'destructive',
         'ios-button-danger-fill':
           (type === 'danger' || variant === 'destructive') &&

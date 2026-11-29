@@ -196,8 +196,8 @@ onMounted(() => {
       </button>
     </template>
 
-    <!-- 筛选胶囊 -->
-    <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-background/95 backdrop-blur px-4 py-2">
+    <template #subheader>
+    <div class="flex items-center justify-between gap-2 border-b border-border bg-background/95 backdrop-blur px-4 py-2">
       <div class="flex items-center gap-1.5">
         <button
           v-for="tab in ([
@@ -221,8 +221,9 @@ onMounted(() => {
       <span class="text-xs text-muted-foreground tabular-nums">共 {{ total }} 项</span>
     </div>
 
+    </template>
     <div class="relative flex-1 min-h-0 px-2 py-3 pb-24">
-      <SkeletonList v-if="loading" :count="9" variant="grid" />
+      <SkeletonList v-if="loading" :count="9" variant="photos" />
       <ErrorState v-else-if="errorText" :message="errorText" @retry="loadTimeline(true)" />
       <EmptyState
         v-else-if="items.length === 0"

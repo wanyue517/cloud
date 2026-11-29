@@ -281,6 +281,8 @@ public class PreviewController {
         } else if (storage.isRemote(source.profileId()) && isVideo(source)) {
             String input = storage.signedReadUrl(source.profileId(), source.storageKey(), 300, false);
             thumb = thumbnailService.getOrRequestVideo(resolvedVersion, source.name(), input, width);
+        } else if (!isVideo(source) && thumbnailService.findCached(resolvedVersion, width).isPresent()) {
+            thumb = thumbnailService.findCached(resolvedVersion, width);
         } else {
             var poster = source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.hei[cf]$")
                     ? livePhotos.posterSource(uid, space, id, resolvedVersion) : java.util.Optional.<DriveModels.Content>empty();
