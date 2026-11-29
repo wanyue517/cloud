@@ -196,9 +196,10 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="rootEl"
-    class="relative overflow-hidden flex items-center justify-center shrink-0 select-none"
+    class="relative flex items-center justify-center shrink-0 select-none"
     :class="[
-      props.variant === 'grid' ? 'w-full aspect-square rounded-xl' : 'h-10 w-10 rounded-xl',
+      props.variant === 'grid' ? 'w-full aspect-square' : 'h-10 w-10',
+      props.node.nodeType === 'FOLDER' ? 'overflow-visible rounded-none' : props.variant === 'grid' ? 'overflow-hidden rounded-xl' : 'overflow-hidden rounded-md',
       props.node.nodeType === 'FOLDER' ? 'bg-transparent' : thumbUrl ? 'bg-muted' : iconMeta.cls,
     ]"
   >
