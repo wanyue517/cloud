@@ -21,6 +21,7 @@ const router = useRouter()
     :link="Boolean(to || isLink || clickable)"
     link-component="button"
     class="ios-settings-row"
+    media-class="ios-settings-media"
     @click="to && router.push(to)"
   >
     <template v-if="$slots.icon" #media

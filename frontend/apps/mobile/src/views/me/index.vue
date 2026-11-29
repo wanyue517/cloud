@@ -176,10 +176,10 @@ async function handleLogout() {
 
         </LoadingSurface>
         <!-- 常用功能 -->
-        <IosCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
+        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
           <IosCell title="云端相册" label="按拍摄时间浏览照片与视频" is-link to="/photos">
             <template #icon>
-              <ImageIcon :size="18" class="mr-2.5 text-primary self-center" />
+              <ImageIcon :size="22" class="text-violet-600 dark:text-violet-400" />
             </template>
           </IosCell>
           <IosCell
@@ -190,7 +190,7 @@ async function handleLogout() {
             to="/settings/photo-backup"
           >
             <template #icon>
-              <CloudUpload :size="18" class="mr-2.5 text-primary self-center" />
+              <CloudUpload :size="22" class="text-sky-600 dark:text-sky-400" />
             </template>
           </IosCell>
           <IosCell
@@ -201,7 +201,7 @@ async function handleLogout() {
             to="/offline"
           >
             <template #icon>
-              <DownloadCloud :size="18" class="mr-2.5 text-primary self-center" />
+              <DownloadCloud :size="22" class="text-teal-600 dark:text-teal-400" />
             </template>
           </IosCell>
           <IosCell
@@ -212,7 +212,7 @@ async function handleLogout() {
             to="/tools/doc-scan"
           >
             <template #icon>
-              <FileScan :size="18" class="mr-2.5 text-primary self-center" />
+              <FileScan :size="22" class="text-orange-600 dark:text-orange-400" />
             </template>
           </IosCell>
           <IosCell
@@ -222,7 +222,7 @@ async function handleLogout() {
             to="/tasks"
           >
             <template #icon>
-              <UploadCloud :size="18" class="mr-2.5 text-primary self-center" />
+              <UploadCloud :size="22" class="text-blue-600 dark:text-blue-400" />
             </template>
           </IosCell>
           <IosCell
@@ -232,65 +232,65 @@ async function handleLogout() {
             to="/messages"
           >
             <template #icon>
-              <Bell :size="18" class="mr-2.5 text-primary self-center" />
+              <Bell :size="22" class="text-amber-600 dark:text-amber-400" />
             </template>
           </IosCell>
           <IosCell title="私密空间" is-link to="/private">
             <template #icon>
-              <LockKeyhole :size="18" class="mr-2.5 text-amber-500 self-center" />
+              <LockKeyhole :size="22" class="text-indigo-600 dark:text-indigo-400" />
             </template>
           </IosCell>
           <IosCell title="回收站" is-link to="/trash">
             <template #icon>
-              <Trash2 :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <Trash2 :size="22" class="text-slate-500 dark:text-slate-400" />
             </template>
           </IosCell>
         </IosCellGroup>
 
         <!-- 设置分组 -->
-        <IosCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
+        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
           <IosCell title="个人资料" is-link to="/settings/profile">
             <template #icon>
-              <User :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <User :size="22" class="text-blue-600 dark:text-blue-400" />
             </template>
           </IosCell>
           <IosCell title="账户与安全" is-link to="/settings/security">
             <template #icon>
-              <Shield :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <Shield :size="22" class="text-emerald-600 dark:text-emerald-400" />
             </template>
           </IosCell>
           <IosCell title="主题与外观" is-link to="/settings/appearance">
             <template #icon>
-              <Palette :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <Palette :size="22" class="text-fuchsia-600 dark:text-fuchsia-400" />
             </template>
           </IosCell>
           <IosCell title="文件与版本偏好" is-link to="/settings/files">
             <template #icon>
-              <SlidersHorizontal :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <SlidersHorizontal :size="22" class="text-slate-600 dark:text-slate-400" />
             </template>
           </IosCell>
           <IosCell title="网络与流量保护" is-link to="/settings/network">
             <template #icon>
-              <Wifi :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <Wifi :size="22" class="text-cyan-600 dark:text-cyan-400" />
             </template>
           </IosCell>
           <IosCell v-if="userState.profile?.admin" title="系统管理概览" is-link to="/admin-overview">
             <template #icon>
-              <Activity :size="18" class="mr-2.5 text-primary self-center" />
+              <Activity :size="22" class="text-rose-600 dark:text-rose-400" />
             </template>
           </IosCell>
         </IosCellGroup>
 
         <!-- 切换与退出 -->
-        <IosCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
+        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
           <IosCell title="切换到桌面版" is-link @click="switchToDesktop">
             <template #icon>
-              <Monitor :size="18" class="mr-2.5 text-muted-foreground self-center" />
+              <Monitor :size="22" class="text-slate-600 dark:text-slate-400" />
             </template>
           </IosCell>
           <IosCell title="退出登录" clickable @click="handleLogout">
             <template #icon>
-              <LogOut :size="18" class="mr-2.5 text-destructive self-center" />
+              <LogOut :size="22" class="text-destructive" />
             </template>
             <template #title>
               <span class="text-destructive font-medium">{{ loggingOut ? '正在退出…' : '退出登录' }}</span>

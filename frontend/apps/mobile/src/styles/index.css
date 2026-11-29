@@ -309,6 +309,15 @@ html {
 .ios-settings-icon svg {
   margin: 0 !important;
 }
+.me-menu-group .ios-settings-icon {
+  width: 24px;
+  height: 28px;
+  border-radius: 0;
+  background: none;
+}
+.me-menu-group .ios-settings-media {
+  margin-inline-end: 12px;
+}
 .ios-route-status,
 .ios-refresh {
   position: fixed;
