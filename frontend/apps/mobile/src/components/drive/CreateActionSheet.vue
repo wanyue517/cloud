@@ -118,9 +118,9 @@ function pick(
   gap: 10px;
   min-height: 92px;
   padding: 14px 8px;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border: 1px solid var(--border);
   border-radius: 16px;
-  background: color-mix(in srgb, currentColor 9%, var(--card));
+  background: var(--card);
   transition: transform 220ms var(--motion-ease), background-color 180ms ease;
 }
 .create-action-card > svg {
@@ -133,6 +133,6 @@ function pick(
 }
 .create-action-card:active {
   transform: scale(0.97);
-  background: color-mix(in srgb, currentColor 16%, var(--card));
+  background: var(--accent);
 }
 </style>
