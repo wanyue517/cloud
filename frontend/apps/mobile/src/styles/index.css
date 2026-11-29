@@ -53,6 +53,18 @@ body {
 html {
   scroll-padding-top: calc(var(--safe-top) + 80px);
 }
+/* App chrome should not select text on hold; editable and readable content can still be copied. */
+.mobile-app, .ios-sheet, .mobile-feedback, .media-preview {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+:is(.mobile-app, .ios-sheet, .mobile-feedback, .media-preview) :is(input, textarea, [contenteditable]:not([contenteditable='false']), .select-text, .allow-copy, .allow-copy *),
+.media-preview :is(article, pre, code, table), .media-preview :is(article, pre, code, table) * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
 .ios-page,
 .ios-sheet,
 .media-preview {
@@ -482,6 +494,30 @@ body,
 }
 
 /* One motion policy for page navigation, sheets and component slide transitions. */
+.mobile-app button.file-filter-button {
+  min-width: 28px;
+  min-height: 28px;
+  height: 28px;
+  font-size: 13px;
+}
+.mobile-app .file-filter-label {
+  min-width: 56px;
+  min-height: 28px;
+  height: 28px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.mobile-app button.file-filter-button::after {
+  content: '';
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 50%;
+  height: 44px;
+  transform: translateY(-50%);
+}
+.mobile-app button.file-filter-button > svg { min-width: 16px; min-height: 16px; }
+
 :is(.mobile-app, .ios-sheet, .mobile-feedback, .media-preview) :where(button, [role='button']) {
   min-width: 44px;
   min-height: 44px;

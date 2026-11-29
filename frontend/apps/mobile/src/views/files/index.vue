@@ -1265,14 +1265,14 @@ async function confirmTrashNode(node: DriveNode) {
 
       <!-- 目录分类统计胶囊条 -->
       <div
-        class="flex min-h-14 items-center gap-2 overflow-x-auto px-3.5 pb-2 no-scrollbar"
+        class="flex min-h-10 items-center gap-2 overflow-x-auto px-3.5 py-1.5 no-scrollbar"
         :class="{ invisible: !currentSpace }"
       >
         <button
           v-for="pill in categoryPills"
           :key="pill.key"
           type="button"
-          class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full px-4 py-2 text-sm font-medium transition-colors"
+          class="file-filter-button relative inline-flex shrink-0 items-center justify-center rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors"
           :class="
             activeCategory === pill.key
               ? 'bg-primary text-primary-foreground font-medium'
@@ -1285,7 +1285,7 @@ async function confirmTrashNode(node: DriveNode) {
         </button>
         <span
           v-if="stats && stats.folders > 0"
-          class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground"
+          class="file-filter-label inline-flex shrink-0 items-center justify-center rounded-full border border-border px-3 py-1 text-[13px] font-medium text-muted-foreground"
         >
           文件夹 {{ stats.folders }}
         </span>
@@ -1299,33 +1299,33 @@ async function confirmTrashNode(node: DriveNode) {
         <div class="flex items-center gap-2 min-w-0">
           <button
             type="button"
-          class="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm text-muted-foreground active:bg-accent"
+          class="file-filter-button relative inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] text-muted-foreground active:bg-accent"
             @click="sortSheetOpen = true"
           >
-            <ArrowUpDown :size="18" />
+            <ArrowUpDown :size="16" />
             <span>{{ formatSortLabel(sortConfig) }}</span>
           </button>
 
           <button
             type="button"
-            class="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm transition-colors"
+            class="file-filter-button relative inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] transition-colors"
             :class="showHidden ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground active:bg-accent'"
             @click="toggleHidden"
           >
-            <Eye v-if="showHidden" :size="18" />
-            <EyeOff v-else :size="18" />
+            <Eye v-if="showHidden" :size="16" />
+            <EyeOff v-else :size="16" />
             <span>{{ showHidden ? '含隐藏项' : '隐藏项' }}</span>
           </button>
         </div>
 
         <button
           type="button"
-          class="inline-flex h-11 w-11 items-center justify-center rounded-xl text-muted-foreground active:bg-accent"
+          class="file-filter-button relative inline-flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground active:bg-accent"
           :aria-label="viewMode === 'list' ? '切换网格视图' : '切换列表视图'"
           @click="toggleViewMode"
         >
-          <LayoutGrid v-if="viewMode === 'list'" :size="20" />
-          <List v-else :size="20" />
+          <LayoutGrid v-if="viewMode === 'list'" :size="18" />
+          <List v-else :size="18" />
         </button>
       </div>
     </header>
