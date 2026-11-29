@@ -1265,7 +1265,7 @@ async function confirmTrashNode(node: DriveNode) {
 
       <!-- 目录分类统计胶囊条 -->
       <div
-        class="flex min-h-10 items-center gap-2 overflow-x-auto px-3.5 py-1.5 no-scrollbar"
+        class="file-category-strip flex h-10 min-h-10 shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden touch-pan-x px-3.5 py-1.5 no-scrollbar"
         :class="{ invisible: !currentSpace }"
       >
         <button
@@ -1446,7 +1446,7 @@ async function confirmTrashNode(node: DriveNode) {
           <div
             v-for="node in nodes"
             :key="node.id"
-            class="flex flex-col rounded-xl bg-card border border-border/60 p-2 select-none active:bg-accent/40"
+            class="file-grid-card flex flex-col overflow-hidden rounded-2xl bg-card border border-border/60 select-none active:bg-accent/40"
             @click="openNode(node)"
             @touchstart.passive="onItemTouchStart(node)"
             @touchmove.passive="clearLongPress"
@@ -1454,7 +1454,7 @@ async function confirmTrashNode(node: DriveNode) {
             @touchcancel.passive="clearLongPress"
           >
             <div class="relative">
-              <NodeThumb :node="node" variant="grid" />
+              <NodeThumb :node="node" variant="grid" class="!rounded-none !aspect-[4/3]" />
               <div
                 v-if="selecting"
                 class="absolute top-1.5 left-1.5 rounded-full bg-background/90 p-0.5"
@@ -1481,12 +1481,14 @@ async function confirmTrashNode(node: DriveNode) {
                 <MoreVertical :size="14" />
               </button>
             </div>
-            <p class="mt-1.5 text-xs font-medium text-foreground line-clamp-2 break-all leading-snug">
+            <div class="px-2.5 pt-1.5 pb-2">
+            <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
               {{ node.name }}
             </p>
             <p class="mt-0.5 text-[10px] text-muted-foreground truncate">
               {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
             </p>
+            </div>
           </div>
         </div>
       </InfiniteList>

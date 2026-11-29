@@ -9,10 +9,10 @@ import {
   FileSpreadsheet,
   FileText,
   FileVideo,
-  Folder,
   Play,
 } from '@lucide/vue'
 import { mobileDriveApi } from '@/api/drive'
+import folderIllustration from '@/assets/illustrations/folder.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
 import { mobileThumbCache, supportsFileThumbnail } from '@/lib/thumb-cache'
 
@@ -79,7 +79,7 @@ const isVideo = computed(() => {
 
 const iconMeta = computed(() => {
   if (props.node.nodeType === 'FOLDER') {
-    return { icon: Folder, cls: 'bg-primary/10 text-primary', badge: '' }
+    return { icon: File, cls: '', badge: '' }
   }
   const mime = (props.node.mimeType || '').toLowerCase()
   const ext = props.node.name.includes('.') ? props.node.name.split('.').pop()?.toLowerCase() || '' : ''
@@ -199,11 +199,18 @@ onBeforeUnmount(() => {
     class="relative overflow-hidden flex items-center justify-center shrink-0 select-none"
     :class="[
       props.variant === 'grid' ? 'w-full aspect-square rounded-xl' : 'h-10 w-10 rounded-xl',
-      thumbUrl ? 'bg-muted' : iconMeta.cls,
+      props.node.nodeType === 'FOLDER' ? 'bg-transparent' : thumbUrl ? 'bg-muted' : iconMeta.cls,
     ]"
   >
     <img
-      v-if="thumbUrl"
+      v-if="props.node.nodeType === 'FOLDER'"
+      :src="folderIllustration"
+      alt="" aria-hidden="true" draggable="false"
+      class="object-contain pointer-events-none select-none"
+      :class="props.variant === 'grid' ? 'h-[84%] w-[84%]' : 'h-full w-full'"
+    />
+    <img
+      v-else-if="thumbUrl"
       :src="thumbUrl"
       :alt="props.node.name"
       class="h-full w-full object-cover transition-opacity duration-200"

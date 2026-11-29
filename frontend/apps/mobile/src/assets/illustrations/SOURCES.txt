@@ -1,0 +1,6 @@
+folder.svg
+Microsoft Fluent UI Emoji — File folder (Color)
+Copyright (c) Microsoft Corporation. MIT License.
+Source: https://github.com/microsoft/fluentui-emoji/blob/main/assets/File%20folder/Color/file_folder_color.svg
+License: LICENSE.fluent-emoji.txt (unmodified upstream license)
+SVG is bundled locally; the app makes no external image requests.

@@ -516,6 +516,11 @@ body,
   height: 44px;
   transform: translateY(-50%);
 }
+.file-category-strip button.file-filter-button::after {
+  top: 0;
+  height: 100%;
+  transform: none;
+}
 .mobile-app button.file-filter-button > svg { min-width: 16px; min-height: 16px; }
 
 :is(.mobile-app, .ios-sheet, .mobile-feedback, .media-preview) :where(button, [role='button']) {
