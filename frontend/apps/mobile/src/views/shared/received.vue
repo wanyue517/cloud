@@ -11,7 +11,7 @@ import { mobileShareApi, subscribeSseWithBackoff, type ResourceShareItem } from 
 import { truncateSharedBreadcrumbs } from '@/lib/share-helpers'
 import { EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
-import MobilePreviewShell from '@/components/preview/MobilePreviewShell.vue'
+import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -168,7 +168,10 @@ async function onRefresh() {
       </PullRefresh>
     </div>
 
-    <MobilePreviewShell
+    <ManagedMediaPreview
+      :ancestors="safeBreadcrumbs"
+      :allow-public-share="false"
+      :allow-locate="false"
       :open="Boolean(previewNode)"
       :node="previewNode"
       :siblings="nodes"

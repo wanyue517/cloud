@@ -90,6 +90,7 @@ const props = withDefaults(
     siblings?: DriveNode[]
     versionId?: string
     favorite?: boolean
+    favoriteBusy?: boolean
   }>(),
   {
     siblings: () => [],
@@ -388,8 +389,8 @@ async function handleDownload() {
               <span class="text-[11px]">分享</span>
             </button>
 
-            <button type="button" class="viewer-action-button" @click="emit('toggle-favorite', props.node)">
-              <Star :size="22" :class="props.favorite ? 'text-amber-500 fill-amber-500' : ''" />
+            <button type="button" class="viewer-action-button" :disabled="favoriteBusy" :aria-busy="favoriteBusy" @click="emit('toggle-favorite', props.node)">
+              <Loader2 v-if="favoriteBusy" :size="22" class="animate-spin" /><Star v-else :size="22" :class="props.favorite ? 'text-amber-500 fill-amber-500' : ''" />
               <span class="text-[11px]">{{ props.favorite ? '已收藏' : '收藏' }}</span>
             </button>
 

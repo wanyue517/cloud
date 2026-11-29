@@ -9,6 +9,7 @@ from playwright.async_api import async_playwright
 parser = argparse.ArgumentParser()
 parser.add_argument('--base', default='http://127.0.0.1:3102/m')
 parser.add_argument('--out', default='test-results/mobile-viewer-ux')
+parser.add_argument('--album-actions-only', action='store_true')
 args = parser.parse_args()
 out = Path(args.out)
 out.mkdir(parents=True, exist_ok=True)
@@ -33,6 +34,8 @@ async def main():
         }"""))
         base = dict(spaceId='1', parentId='0', nodeType='FILE', size=2048, revision=1, currentVersionId='1', hidden=False, updatedAt='2026-11-28T08:00:00Z')
         nodes = [dict(base,id='20',name='湖边.jpg',mimeType='image/jpeg'),dict(base,id='21',name='山间.jpg',mimeType='image/jpeg'),dict(base,id='22',name='旅行.webm',mimeType='video/webm')]
+        favorite_ids = {'20'}
+        favorite_writes = []
         async def api(route):
             parsed = urlparse(route.request.url)
             if parsed.path == '/fixture.webm':
@@ -56,14 +59,55 @@ async def main():
             elif url == '/v1/me': data=dict(id='1',displayName='林间晚风',avatarUrl=None,admin=False,usedBytes=0,quotaBytes=100000000)
             elif url == '/v1/messages': data=dict(items=[],unreadCount=0)
             elif url.endswith('/stats'): data=dict(folders=0,files=3,categories={'IMAGE':2,'VIDEO':1})
-            elif url.endswith('/nodes'): data=dict(items=[] if parse_qs(parsed.query).get('parentId')==['10'] else nodes,total=3,hasMore=False)
-            elif 'timeline' in url: data=dict(items=[],total=0,hasMore=False)
+            elif url.endswith('/favorite') and route.request.method == 'PUT':
+                node_id = url.split('/')[-2]
+                enabled = parse_qs(parsed.query).get('enabled') == ['true']
+                if enabled: favorite_ids.add(node_id)
+                else: favorite_ids.discard(node_id)
+                favorite_writes.append((node_id, enabled))
+                data = None
+            elif url.endswith('/nodes'):
+                values = [n for n in nodes if n['id'] in favorite_ids] if parse_qs(parsed.query).get('favorite')==['true'] else nodes
+                data=dict(items=[] if parse_qs(parsed.query).get('parentId')==['10'] else values,total=len(values),hasMore=False)
+            elif 'timeline' in url:
+                values = [dict(n,mediaType='VIDEO' if n['mimeType'].startswith('video/') else 'IMAGE',spaceName='个人空间',takenAt='2026-11-28T08:00:00Z',dateGroup='2026-11-28') for n in nodes] if args.album_actions_only else []
+                data=dict(items=values,total=len(values),hasMore=False)
             elif url.endswith('/live-photo'): data=dict(livePhoto=False,status='NONE')
             elif url.endswith('/stream-ticket'): data=dict(streamUrl='/fixture.webm',assetType='ORIGINAL',expiresInSeconds=3600)
             elif url.endswith('/video/probe'): data=dict(status='READY',strategy='DIRECT',videoCodec='vp8',audioCodec='')
             elif url.endswith('/progress'): data=None
             await route.fulfill(content_type='application/json',body=json.dumps(dict(code=0,msg='ok',data=data)))
         await context.route('**/*', api)
+
+        if args.album_actions_only:
+            await page.goto(args.base+'/photos')
+            await page.get_by_role('button',name='湖边.jpg',exact=True).click()
+            dialog = page.get_by_role('dialog',name='湖边.jpg',exact=True)
+            await dialog.get_by_role('button',name='已收藏',exact=True).wait_for()
+            await dialog.get_by_role('button',name='已收藏',exact=True).click()
+            await page.wait_for_function("document.querySelector('.media-preview [aria-label=\"文件操作\"]').textContent.includes('收藏') && !document.querySelector('.media-preview [aria-label=\"文件操作\"]').textContent.includes('已收藏')")
+            assert favorite_writes == [('20',False)], favorite_writes
+            await dialog.get_by_role('button',name='收藏',exact=True).click()
+            await dialog.get_by_role('button',name='已收藏',exact=True).wait_for()
+            assert favorite_writes == [('20',False),('20',True)], favorite_writes
+            await dialog.get_by_role('button',name='详情',exact=True).click()
+            detail = page.locator('.ios-sheet-open').filter(has=page.get_by_role('heading',name='文件详情',exact=True))
+            await detail.wait_for()
+            await detail.get_by_label('关闭',exact=True).click()
+            await dialog.get_by_role('button',name='更多操作',exact=True).click()
+            menu = page.locator('.ios-sheet-open')
+            await menu.get_by_role('button',name='文件详情',exact=True).click()
+            await detail.wait_for()
+            await detail.get_by_label('关闭',exact=True).click()
+            await dialog.get_by_role('button',name='分享',exact=True).click()
+            await page.locator('.ios-sheet-open').wait_for()
+            await page.locator('.ios-sheet-open').get_by_label('关闭',exact=True).click()
+            await dialog.get_by_role('button',name='下一张',exact=True).click()
+            await page.get_by_role('dialog',name='山间.jpg',exact=True).wait_for()
+            report['checks'].append('album favorite persists, detail and more open, share opens, next photo switches')
+            await page.screenshot(path=str(out/'album-actions.png'))
+            await browser.close()
+            return
 
         # Simulate the large 100vh utility that causes Safari short-page overflow.
         for path in ['/files/1/folders/10', '/settings/appearance', '/photos', '/messages', '/shared']:

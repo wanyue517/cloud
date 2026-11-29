@@ -41,7 +41,7 @@ import { enqueueFilesWithGuard, onUploadCompleted } from '@/stores/uploads'
 import { EmptyState, MobileShell, SkeletonList } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
-import MobilePreviewShell from '@/components/preview/MobilePreviewShell.vue'
+import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type VaultTab = 'spaces' | 'hidden'
 
@@ -668,7 +668,10 @@ function previewHiddenItem(item: PrivateNodeItem) {
       </div>
     </div>
 
-    <MobilePreviewShell
+    <ManagedMediaPreview
+      private-mode
+      :allow-public-share="false"
+      :allow-locate="false"
       :open="Boolean(previewNode)"
       :node="previewNode"
       :siblings="spaceNodes"

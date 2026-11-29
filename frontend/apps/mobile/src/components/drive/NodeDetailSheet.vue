@@ -5,6 +5,7 @@ import { formatBytes, formatDateTime } from '@repo/drive-core/format'
 import { BottomSheet } from '@/components/common'
 import type { DriveNode, Space } from '@/api/drive'
 import NodeThumb from './NodeThumb.vue'
+import LoadingSurface from '@/components/ios/LoadingSurface.vue'
 
 const props = defineProps<{
   open: boolean
@@ -12,6 +13,8 @@ const props = defineProps<{
   space: Space | null
   ancestors: DriveNode[]
   favorite?: boolean
+  loading?: boolean
+  ephemeral?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -52,9 +55,10 @@ const rows = computed(() => {
     title="文件详情"
     @update:open="emit('update:open', $event)"
   >
+    <LoadingSurface :loading="Boolean(loading)">
     <div v-if="props.node" class="space-y-4 pb-2">
       <div class="flex items-center gap-3 rounded-2xl bg-muted/50 p-3">
-        <NodeThumb :node="props.node" variant="list" />
+        <NodeThumb :node="props.node" variant="list" :ephemeral="ephemeral" />
         <div class="min-w-0 flex-1">
           <p class="text-sm font-semibold break-all text-foreground">{{ props.node.name }}</p>
           <p class="text-xs text-muted-foreground mt-0.5">
@@ -74,5 +78,6 @@ const rows = computed(() => {
         </div>
       </dl>
     </div>
+    </LoadingSurface>
   </BottomSheet>
 </template>

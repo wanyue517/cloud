@@ -9,7 +9,7 @@ import { formatMediaTime } from '@/lib/archive-tree'
 import { groupTimelineByDate, type TimelineMediaItem } from '@/lib/timeline'
 import { EmptyState, ErrorState, MobileShell, SkeletonList } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
-import MobilePreviewShell from '@/components/preview/MobilePreviewShell.vue'
+import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type FilterKind = 'ALL' | 'IMAGE' | 'VIDEO'
 
@@ -347,13 +347,13 @@ onMounted(() => {
     </div>
 
     <!-- 沉浸式全屏媒体预览 -->
-    <MobilePreviewShell
+    <ManagedMediaPreview
       v-if="previewNode"
       :open="Boolean(previewNode)"
       :node="previewNode"
       :siblings="allPreviewNodes"
       @close="previewNode = null"
-      @update:node="(n: DriveNode) => (previewNode = n)"
+      @select="(n: DriveNode) => (previewNode = n)"
     />
   </MobileShell>
 </template>
