@@ -36,6 +36,19 @@
 .viewer-icon-button:active {
   background-color: #ffffff26;
 }
+.media-preview .viewer-resume-prompt button {
+  position: relative;
+  height: 32px;
+  min-height: 32px;
+  min-width: 44px;
+}
+.viewer-resume-prompt button::after {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  transform: translateY(-50%);
+}
 .viewer-footer {
   padding-top: 8px;
   padding-bottom: calc(8px + var(--safe-bottom));

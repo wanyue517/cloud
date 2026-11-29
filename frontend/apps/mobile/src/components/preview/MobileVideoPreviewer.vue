@@ -3,7 +3,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
 import { smoothScrollTo } from '@/lib/motion'
-import { Loader2, Lock, RefreshCw, Unlock, WifiOff } from '@lucide/vue'
+import { Loader2, Lock, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
 import Player from 'xgplayer'
 import 'xgplayer/dist/index.min.css'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -631,25 +631,25 @@ function onGestureTouchEnd() {
       <!-- 跨端播放进度接力提示 -->
       <div
         v-if="resumePromptSec !== null"
-        class="absolute top-3 right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-2 rounded-2xl bg-black/80 px-3.5 py-2 text-xs text-white shadow-lg backdrop-blur border border-white/15"
+        class="viewer-resume-prompt absolute top-3 right-3 z-20 flex h-9 max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-xl bg-black/60 pl-3 pr-1 text-xs text-white backdrop-blur border border-white/10"
         role="status"
         @click.stop
       >
-        <span>{{ formatResumePrompt('VIDEO', resumePromptSec) }}</span>
+        <span class="min-w-0 truncate">{{ formatResumePrompt('VIDEO', resumePromptSec) }}</span>
         <button
           type="button"
-          class="min-h-11 rounded-full bg-primary px-4 text-xs font-medium text-primary-foreground"
+          class="shrink-0 rounded-lg px-2 text-xs font-medium text-primary active:bg-white/10"
           @click="resumeVideoFromSaved"
         >
           跳转
         </button>
         <button
           type="button"
-          class="viewer-icon-button text-white/70"
+          class="inline-flex shrink-0 items-center justify-center rounded-lg text-white/60 active:bg-white/10"
           aria-label="关闭提示"
           @click="resumePromptSec = null"
         >
-          ×
+          <X :size="16" />
         </button>
       </div>
 
