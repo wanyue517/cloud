@@ -13,18 +13,60 @@ public class LivePhotoService {
     private final JdbcTemplate db;
     private final PreviewAssetService assets;
     private final ThumbnailService thumbnails;
+    private final com.wanyue.cloud.modules.drive.storage.StorageRouterService storage;
+    private final java.util.Map<Long, java.util.Optional<MotionPhotoReader.Segment>> remoteMotionCache = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64, .75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<Long, java.util.Optional<MotionPhotoReader.Segment>> entry) { return size() > 512; }
+    });
     public record State(boolean livePhoto, String status, String errorMessage) {}
 
     public LivePhotoService(DriveService drive, JdbcTemplate db, PreviewAssetService assets) {
         this(drive, db, assets, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public LivePhotoService(DriveService drive, JdbcTemplate db, PreviewAssetService assets, ThumbnailService thumbnails) {
+        this(drive, db, assets, thumbnails, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public LivePhotoService(DriveService drive, JdbcTemplate db, PreviewAssetService assets, ThumbnailService thumbnails,
+                            com.wanyue.cloud.modules.drive.storage.StorageRouterService storage) {
         this.drive = drive;
         this.db = db;
         this.assets = assets;
         this.thumbnails = thumbnails;
+        this.storage = storage;
+    }
+
+    private java.util.Optional<MotionPhotoReader.Segment> motionSegment(DriveModels.MediaSource source) throws IOException {
+        if (storage == null || !storage.isRemote(source.profileId()))
+            return MotionPhotoReader.find(drive.materializeMediaSource(source).path());
+        var cached = remoteMotionCache.get(source.versionId());
+        if (cached != null) return cached;
+        var result = MotionPhotoReader.find(source.size(), (start, end) -> storage.openRange(source, start, end));
+        remoteMotionCache.put(source.versionId(), result);
+        return result;
+    }
+
+    public record StreamImage(DriveModels.MediaSource source, long length) {}
+
+    /** Ordinary remote images need no disk materialization. Linked posters retain their independent authorization. */
+    public java.util.Optional<StreamImage> streamImage(long user, long space, long node, Long version) throws IOException {
+        if (storage == null) return java.util.Optional.empty();
+        var source = drive.mediaSource(user, space, node, version);
+        if (source.size() <= 0 || source.size() > 64L * 1024 * 1024 || !storage.isRemote(source.profileId()))
+            return java.util.Optional.empty();
+        String mime = source.mimeType().toLowerCase(java.util.Locale.ROOT);
+        if (!java.util.Set.of("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif").contains(mime)
+                || !"IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType())))
+            return java.util.Optional.empty();
+        var pairs = db.queryForList("SELECT poster_node_id FROM live_photo_pair WHERE photo_version_id=?", source.versionId());
+        if (!pairs.isEmpty() && pairs.get(0).get("poster_node_id") != null) return java.util.Optional.empty();
+        long length = "image/jpeg".equals(mime) ? motionSegment(source).map(MotionPhotoReader.Segment::offset).orElse(source.size()) : source.size();
+        return java.util.Optional.of(new StreamImage(source, length));
+    }
+
+    public java.io.InputStream openStreamImage(StreamImage image) throws IOException {
+        return storage.openRange(image.source(), 0, image.length() - 1);
     }
 
     public State inspect(long user, long space, long node, Long version, boolean retry) throws IOException {
@@ -40,7 +82,7 @@ public class LivePhotoService {
         var existing = assets.findAsset(photo.versionId(), "LIVE_PHOTO_MP4");
         if (pairs.isEmpty() && existing.isEmpty()) {
             if (photo.size() > 64L * 1024 * 1024 || !photo.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.jpe?g$")) return new State(false, "NONE", null);
-            if (MotionPhotoReader.find(drive.materializeMediaSource(photo).path()).isEmpty()) return new State(false, "NONE", null);
+            if (motionSegment(photo).isEmpty()) return new State(false, "NONE", null);
         }
         var input = source;
         var asset = retry

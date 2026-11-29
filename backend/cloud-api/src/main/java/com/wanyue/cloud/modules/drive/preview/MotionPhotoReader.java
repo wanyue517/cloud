@@ -48,6 +48,47 @@ public final class MotionPhotoReader {
         return Optional.empty();
     }
 
+    /** Inspect JPEG metadata using bounded remote ranges instead of downloading the full photo. */
+    @FunctionalInterface
+    public interface RangeReader { InputStream open(long start, long end) throws IOException; }
+
+    public static Optional<Segment> find(long total, RangeReader ranges) throws IOException {
+        if (total < 4) return Optional.empty();
+        long headerSize = Math.min(total, 1024L * 1024);
+        byte[] prefix = "http://ns.adobe.com/xap/1.0/\0".getBytes(StandardCharsets.US_ASCII);
+        try (var input = new DataInputStream(new BufferedInputStream(ranges.open(0, headerSize - 1), 8192))) {
+            if (input.readUnsignedShort() != 0xffd8) return Optional.empty();
+            long position = 2;
+            while (position < headerSize) {
+                if (input.readUnsignedByte() != 0xff) return Optional.empty();
+                position++;
+                int marker;
+                do { marker = input.readUnsignedByte(); position++; } while (marker == 0xff && position < headerSize);
+                if (marker == 0xda || marker == 0xd9) return Optional.empty();
+                if (marker == 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
+                int length = input.readUnsignedShort() - 2;
+                position += 2;
+                if (length < 0 || position + length > headerSize) return Optional.empty();
+                byte[] payload = input.readNBytes(length);
+                if (payload.length != length) return Optional.empty();
+                position += length;
+                if (marker != 0xe1 || payload.length <= prefix.length
+                        || !java.util.Arrays.equals(prefix, java.util.Arrays.copyOf(payload, prefix.length))) continue;
+                long trailing = videoLength(payload, prefix.length);
+                if (trailing < 16 || trailing > 64L * 1024 * 1024 || trailing > total - position) continue;
+                long offset = total - trailing;
+                try (var tail = new DataInputStream(ranges.open(offset, offset + 7))) {
+                    long boxLength = Integer.toUnsignedLong(tail.readInt());
+                    if (boxLength >= 16 && boxLength <= trailing && tail.readInt() == 0x66747970)
+                        return Optional.of(new Segment(offset, trailing));
+                }
+            }
+        } catch (EOFException ignored) {
+            // Invalid/truncated metadata follows the same ordinary-image fallback as local parsing.
+        }
+        return Optional.empty();
+    }
+
     private static long videoLength(byte[] payload, int start) {
         try {
             var factory = DocumentBuilderFactory.newInstance();

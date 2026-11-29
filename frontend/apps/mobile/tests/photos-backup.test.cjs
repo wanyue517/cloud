@@ -102,3 +102,24 @@ test('M041: groupTimelineByDate groups items by YYYY-MM-DD and formats Today/Yes
   assert.match(routerSource, /path:\s*'\/photos'/)
   assert.match(routerSource, /path:\s*'photo-backup'/)
 })
+
+test('backup ledger and config isolate accounts and destinations; only explicit completion records an asset', async () => {
+  const api = await import(pathToFileURL(path.join(mobileRoot, 'src/native/photo-backup.ts')).href)
+  const previous = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) }
+  try {
+    const one = api.backupLedgerScope('account-a', 'space-a', '0')
+    const other = api.backupLedgerScope('account-a', 'space-a', '5')
+    const differentUser = api.backupLedgerScope('account-b', 'space-a', '0')
+    api.savePhotoBackupConfig({ enabled: true }, 'account-a')
+    assert.equal(api.loadPhotoBackupConfig('account-b').enabled, false)
+    assert.equal(api.loadBackedUpLedger(one).has('asset'), false)
+    api.markBackedUpFingerprints(['asset'], one)
+    assert.equal(api.loadBackedUpLedger(one).has('asset'), true)
+    assert.equal(api.loadBackedUpLedger(other).has('asset'), false)
+    assert.equal(api.loadBackedUpLedger(differentUser).has('asset'), false)
+    api.clearBackedUpLedger(other)
+    assert.equal(api.loadBackedUpLedger(one).has('asset'), true)
+  } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
+})

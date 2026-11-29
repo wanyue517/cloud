@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { nextTick } from 'vue'
 import { getAccessToken } from '@repo/session/auth'
 import { resolveMobileRouteGuard } from './guard'
 import { navigation, beginNavigation, finishNavigation, failNavigation } from './navigation'
@@ -236,9 +237,9 @@ router.beforeEach((to, from) => {
 router.afterEach((to, from, failure) => {
   if (!failure && to.path !== from.path && to.meta.tab === 'files' && from.meta.tab === 'files') {
     // A cached file page is reused across directories; reset only that page.
-    void import('vue').then(({ nextTick }) => nextTick(() => {
+    void nextTick(() => {
       document.querySelector<HTMLElement>('.ios-tab-content > .ios-page')?.scrollTo({ top: 0, behavior: 'instant' })
-    }))
+    })
   }
   finishNavigation()
   const title = typeof to.meta.title === 'string' ? to.meta.title : 'Cloudlane'

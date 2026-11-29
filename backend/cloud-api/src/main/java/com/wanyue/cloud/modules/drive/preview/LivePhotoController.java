@@ -40,7 +40,28 @@ public class LivePhotoController {
     @GetMapping("/image")
     public ResponseEntity<StreamingResponseBody> imagePreview(Authentication auth, @PathVariable long space, @PathVariable long id,
             @RequestParam(required = false) Long versionId) throws IOException {
-        return partResponse(service.imagePreview(((UserIdPrincipal) auth.getPrincipal()).userId(), space, id, versionId), true);
+        long user = ((UserIdPrincipal) auth.getPrincipal()).userId();
+        var stream = service.streamImage(user, space, id, versionId);
+        if (stream.isEmpty()) return partResponse(service.imagePreview(user, space, id, versionId), true);
+        var image = stream.get();
+        var source = image.source();
+        StreamingResponseBody body = output -> {
+            try (var input = service.openStreamImage(image)) {
+                byte[] buffer = new byte[64 * 1024];
+                long remaining = image.length();
+                while (remaining > 0) {
+                    int n = input.read(buffer, 0, (int)Math.min(buffer.length, remaining));
+                    if (n < 0) throw new java.io.EOFException("图片资源不完整");
+                    output.write(buffer, 0, n);
+                    remaining -= n;
+                }
+            }
+        };
+        return ResponseEntity.ok().cacheControl(CacheControl.noCache().cachePrivate()).contentLength(image.length())
+                .contentType(MediaType.parseMediaType(source.mimeType()))
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename(source.name(), StandardCharsets.UTF_8).build().toString())
+                .body(body);
     }
 
     private ResponseEntity<StreamingResponseBody> partResponse(LivePhotoService.Part part, boolean inline) {

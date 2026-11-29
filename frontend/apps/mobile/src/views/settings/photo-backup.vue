@@ -135,7 +135,7 @@ async function handleBackupFilesSelected(event: Event) {
   const freshFiles = filterUnbackedMedia(rawFiles, ledger)
   const skipped = rawFiles.length - freshFiles.length
   if (freshFiles.length === 0) {
-    showToast(`所选 ${rawFiles.length} 个媒体均已备份，无需重复上传`)
+    showToast(`所选 ${rawFiles.length} 个媒体已备份或存在待处理任务`)
     return
   }
 
@@ -157,7 +157,7 @@ async function handleBackupFilesSelected(event: Event) {
     if (enqueued) {
       showToast(
         skipped > 0
-          ? `已增量入队 ${freshFiles.length} 项，跳过已备份 ${skipped} 项`
+          ? `已增量入队 ${freshFiles.length} 项，跳过已备份或已入队 ${skipped} 项`
           : `已增量入队 ${freshFiles.length} 项媒体备份`,
       )
     }

@@ -86,6 +86,21 @@ class ThumbnailServiceTest {
         assertValidThumb(svc.getOrGenerate(108L, content(zip, "bundle.zip", "application/zip"), 320));
     }
 
+    @Test
+    void cachedThumbnailDoesNotReadOriginalAgain() throws Exception {
+        try (var ignored = new java.io.ByteArrayOutputStream()) {
+            var service = new ThumbnailService(tempDir.resolve("previews").toString(), "ffmpeg");
+            try {
+                var png = tempDir.resolve("image.png");
+                ImageIO.write(new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB), "png", png.toFile());
+                var first = service.getOrGenerate(120L, content(png, "image.png", "image/png"), 320);
+                assertTrue(first.isPresent());
+                Files.delete(png);
+                assertEquals(first, service.getOrGenerateLazy(120L, () -> { throw new AssertionError("cache hit read original"); }, 320));
+            } finally { service.close(); }
+        }
+    }
+
     private static DriveModels.Content content(Path path, String name, String mime) throws Exception {
         return new DriveModels.Content(path, Files.size(path), name, mime, "etag");
     }

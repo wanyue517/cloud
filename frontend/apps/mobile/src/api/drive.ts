@@ -213,8 +213,8 @@ export interface ArchiveListing {
 }
 
 export const mobileDriveApi = {
-  imagePreview: (node: DriveNode, versionId?: string) =>
-    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/image`, { versionId }, { silent: true, timeout: 300_000 }),
+  imagePreview: (node: DriveNode, versionId?: string, signal?: AbortSignal) =>
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/image`, { versionId }, { silent: true, timeout: 300_000, signal }),
   livePhotoOriginals: (node: DriveNode, versionId?: string) =>
     request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/originals`, { versionId }, { timeout: 300_000, silent: true }),
   motionPhoto: (node: DriveNode, versionId?: string) =>

@@ -29,6 +29,24 @@ const loading = ref(true)
 const errorText = ref('')
 const imageUrl = ref<string | null>(null)
 const retiredUrls = new Map<string, ReturnType<typeof setTimeout>>()
+// Viewer-scoped only: private photos must never enter a persistent cache.
+const previewBlobs = new Map<string, Blob>()
+let previewBytes = 0
+let imageAbort: AbortController | undefined
+function rememberPreview(key: string, blob: Blob) {
+  if (blob.size > 16 * 1024 * 1024) return
+  const previous = previewBlobs.get(key)
+  if (previous) previewBytes -= previous.size
+  previewBlobs.delete(key)
+  previewBlobs.set(key, blob)
+  previewBytes += blob.size
+  while (previewBlobs.size > 8 || previewBytes > 16 * 1024 * 1024) {
+    const oldest = previewBlobs.keys().next().value
+    if (oldest === undefined) break
+    previewBytes -= previewBlobs.get(oldest)!.size
+    previewBlobs.delete(oldest)
+  }
+}
 
 // Transform state
 const scale = ref(1)
@@ -98,13 +116,20 @@ function clampOffsets(nextScale: number, rawX: number, rawY: number): [number, n
 
 async function loadImage() {
   const seq = ++loadSeq
+  imageAbort?.abort()
+  const abort = new AbortController()
+  imageAbort = abort
   loading.value = true
   errorText.value = ''
   clearSingleTapTimer()
   resetTransform()
   try {
-    const blob = await mobileDriveApi.imagePreview(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)
+    const node = props.node
+    const version = props.versionId ?? node.currentVersionId ?? undefined
+    const key = `${node.spaceId}:${node.id}:${version ?? node.revision}`
+    const blob = previewBlobs.get(key) ?? await mobileDriveApi.imagePreview(node, version, abort.signal)
     if (seq !== loadSeq) return
+    rememberPreview(key, blob)
     const url = URL.createObjectURL(blob)
     try {
       const decoded = new Image()
@@ -146,6 +171,9 @@ watch(
 
 onBeforeUnmount(() => {
   loadSeq += 1
+  imageAbort?.abort()
+  previewBlobs.clear()
+  previewBytes = 0
   clearSingleTapTimer()
   revokeCurrentUrl()
 })

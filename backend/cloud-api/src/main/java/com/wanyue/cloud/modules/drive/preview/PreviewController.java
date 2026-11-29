@@ -281,12 +281,12 @@ public class PreviewController {
         } else if (storage.isRemote(source.profileId()) && isVideo(source)) {
             String input = storage.signedReadUrl(source.profileId(), source.storageKey(), 300, false);
             thumb = thumbnailService.getOrRequestVideo(resolvedVersion, source.name(), input, width);
-        } else if (!isVideo(source) && thumbnailService.findCached(resolvedVersion, width).isPresent()) {
-            thumb = thumbnailService.findCached(resolvedVersion, width);
+        } else if (source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.hei[cf]$")) {
+            // A linked poster requires its own access check, even on a cache hit.
+            var poster = livePhotos.posterSource(uid, space, id, resolvedVersion);
+            thumb = thumbnailService.getOrGenerateLazy(resolvedVersion, () -> poster.orElseGet(() -> drive.materializeMediaSource(source)), width);
         } else {
-            var poster = source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.hei[cf]$")
-                    ? livePhotos.posterSource(uid, space, id, resolvedVersion) : java.util.Optional.<DriveModels.Content>empty();
-            thumb = thumbnailService.getOrGenerate(resolvedVersion, poster.orElseGet(() -> drive.materializeMediaSource(source)), width);
+            thumb = thumbnailService.getOrGenerateLazy(resolvedVersion, () -> drive.materializeMediaSource(source), width);
         }
         if (thumb.isEmpty()) {
             if (isVideo(source)) return ResponseEntity.accepted().cacheControl(CacheControl.noStore())

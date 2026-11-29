@@ -102,6 +102,13 @@ public class ThumbnailService {
         return getOrGenerate(versionId, source.name(), source.path(), source.path().toAbsolutePath().toString(), requestedWidth);
     }
 
+    public Optional<Path> getOrGenerateLazy(long versionId, java.util.function.Supplier<DriveModels.Content> loader, int requestedWidth) {
+        return generateCached(versionId, requestedWidth, (target, width) -> {
+            var source = loader.get();
+            return generate(source.name(), source.path(), source.path().toAbsolutePath().toString(), target, width);
+        });
+    }
+
     public Optional<Path> getOrGenerateVideo(long versionId, String fileName, String input, int requestedWidth) {
         return getOrGenerate(versionId, "video.mp4", null, input, requestedWidth);
     }
@@ -131,6 +138,10 @@ public class ThumbnailService {
     @PreDestroy public void close() { videoWorkers.shutdownNow(); }
 
     private Optional<Path> getOrGenerate(long versionId, String fileName, Path localPath, String input, int requestedWidth) {
+        return generateCached(versionId, requestedWidth, (target, width) -> generate(fileName, localPath, input, target, width));
+    }
+
+    private Optional<Path> generateCached(long versionId, int requestedWidth, java.util.function.BiFunction<Path, Integer, Optional<Path>> generator) {
         int width = requestedWidth == 2048 ? 2048 : requestedWidth <= 240 ? 240 : (requestedWidth <= 480 ? 480 : 640);
         Path cached = thumbDir.resolve(versionId + "_" + width + ".jpg").normalize();
         if (Files.isRegularFile(cached)) {
@@ -146,7 +157,7 @@ public class ThumbnailService {
             if (!acquired) throw busy();
             // Another generation may have completed between the first cache check and admission.
             Optional<Path> result = Files.isRegularFile(cached)
-                    ? Optional.of(cached) : generate(fileName, localPath, input, cached, width);
+                    ? Optional.of(cached) : generator.apply(cached, width);
             task.complete(result);
             return result;
         } catch (InterruptedException e) {
