@@ -295,7 +295,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               type="text"
               maxlength="32"
               placeholder="请输入提取码"
-              class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-center text-base tracking-widest text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-center text-base tracking-widest text-foreground focus:outline-none"
             />
             <p v-if="verifyError" class="text-xs text-destructive text-center mt-1.5">{{ verifyError }}</p>
           </div>

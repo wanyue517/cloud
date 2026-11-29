@@ -451,7 +451,7 @@ function stepMatch(delta: number) {
         v-model="keyword"
         type="text"
         placeholder="搜索 PDF 全文关键词…"
-        class="flex-1 min-w-0 rounded-lg border border-input bg-background px-2.5 py-1 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+        class="flex-1 min-w-0 rounded-lg border border-input bg-background px-2.5 py-1 text-xs text-foreground focus:outline-none"
       />
       <button
         type="submit"

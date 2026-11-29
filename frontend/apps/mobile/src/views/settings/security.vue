@@ -204,21 +204,21 @@ function clientBadge(clientType: string): string {
           :type="showPwd ? 'text' : 'password'"
           autocomplete="current-password"
           placeholder="当前密码"
-          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
         />
         <input
           v-model="pwdForm.newPassword"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="new-password"
           placeholder="新密码（8–32 位）"
-          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
         />
         <input
           v-model="pwdForm.confirmPassword"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="new-password"
           placeholder="确认新密码"
-          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
         />
 
         <IosButton

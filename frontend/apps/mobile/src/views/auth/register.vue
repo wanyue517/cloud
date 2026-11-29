@@ -123,7 +123,7 @@ async function handleSubmit() {
       <div class="space-y-1.5">
         <label for="reg-email" class="block text-xs font-medium text-foreground">邮箱地址</label>
         <div
-          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors"
           :class="fieldErrors.email ? 'border-destructive' : 'border-input'"
         >
           <Mail :size="16" class="text-muted-foreground shrink-0" />
@@ -146,7 +146,7 @@ async function handleSubmit() {
         <label for="reg-code" class="block text-xs font-medium text-foreground">邮箱验证码</label>
         <div class="flex items-center gap-2">
           <div
-            class="flex flex-1 min-w-0 items-center gap-2 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
+            class="flex flex-1 min-w-0 items-center gap-2 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors"
             :class="fieldErrors.code ? 'border-destructive' : 'border-input'"
           >
             <KeyRound :size="16" class="text-muted-foreground shrink-0" />
@@ -180,7 +180,7 @@ async function handleSubmit() {
       <div class="space-y-1.5">
         <label for="reg-password" class="block text-xs font-medium text-foreground">设置密码</label>
         <div
-          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors"
           :class="fieldErrors.password ? 'border-destructive' : 'border-input'"
         >
           <Lock :size="16" class="text-muted-foreground shrink-0" />

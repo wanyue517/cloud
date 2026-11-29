@@ -257,7 +257,7 @@ function handleConfirm() {
           type="text"
           maxlength="255"
           placeholder="输入新文件夹名称"
-          class="flex-1 min-w-0 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+          class="flex-1 min-w-0 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none"
         />
         <IosButton size="small" type="primary" native-type="submit" :loading="creatingBusy">
           创建

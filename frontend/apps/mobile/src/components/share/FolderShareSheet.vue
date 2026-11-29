@@ -82,7 +82,7 @@ async function submit() {
           v-model="target"
           type="text"
           placeholder="例如 user@example.com"
-          class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+          class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none"
         />
       </div>
 

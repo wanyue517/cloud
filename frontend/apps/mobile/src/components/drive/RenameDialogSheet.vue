@@ -78,7 +78,7 @@ function handleSubmit() {
           type="text"
           maxlength="255"
           :placeholder="props.mode === 'create-folder' ? '输入新文件夹名称' : '输入新名称'"
-          class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+          class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none"
         />
         <p v-if="localError" class="text-xs text-destructive mt-1.5">{{ localError }}</p>
       </div>

@@ -136,7 +136,7 @@ async function cancelPendingInvite(id: string) {
             v-model="inviteTarget"
             type="text"
             placeholder="输入邮箱或用户 ID"
-            class="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            class="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-2 text-xs text-foreground focus:outline-none"
           />
           <select
             v-model="inviteRole"

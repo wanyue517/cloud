@@ -88,7 +88,7 @@ async function handleSubmit() {
       <div class="space-y-1.5">
         <label for="login-email" class="block text-xs font-medium text-foreground">邮箱地址</label>
         <div
-          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors"
           :class="fieldErrors.email ? 'border-destructive' : 'border-input'"
         >
           <Mail :size="16" class="text-muted-foreground shrink-0" />
@@ -113,7 +113,7 @@ async function handleSubmit() {
           <RouterLink to="/auth/forgot-password" class="text-xs text-primary">忘记密码？</RouterLink>
         </div>
         <div
-          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors"
           :class="fieldErrors.password ? 'border-destructive' : 'border-input'"
         >
           <Lock :size="16" class="text-muted-foreground shrink-0" />

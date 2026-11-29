@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
           <input
             v-model="pdfName"
             type="text"
-            class="w-full h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+            class="w-full h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none"
           />
         </div>
 

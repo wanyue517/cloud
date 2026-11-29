@@ -141,7 +141,7 @@ onBeforeUnmount(() => {
           type="password"
           autocomplete="current-password"
           placeholder="输入登录密码解锁"
-          class="w-full h-11 rounded-xl border border-input bg-card px-3.5 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-11 rounded-xl border border-input bg-card px-3.5 text-sm text-foreground outline-none"
         />
         <IosButton
           block

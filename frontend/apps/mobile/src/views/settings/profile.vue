@@ -137,7 +137,7 @@ async function saveProfile() {
             type="text"
             maxlength="64"
             placeholder="请输入昵称"
-            class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
+            class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
           />
         </div>
 

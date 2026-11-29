@@ -146,7 +146,7 @@ async function saveVersionPolicy() {
           <select
             id="default-space"
             v-model="prefs.defaultSpaceId"
-            class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
+            class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
           >
             <option value="">自动选择首个空间</option>
             <option v-for="sp in selectableSpaces" :key="sp.id" :value="sp.id">

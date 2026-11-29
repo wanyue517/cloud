@@ -168,7 +168,7 @@ async function handleDelete() {
           type="text"
           maxlength="64"
           placeholder="例如：工作资料、项目协作"
-          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none"
         />
       </div>
 
@@ -218,7 +218,7 @@ async function handleDelete() {
           type="text"
           maxlength="200"
           placeholder="简短说明用途"
-          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none"
         />
       </div>
 
@@ -227,7 +227,7 @@ async function handleDelete() {
         <input
           v-model.number="form.sortOrder"
           type="number"
-          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none"
         />
       </div>
 

@@ -224,7 +224,7 @@ function copyWechatCode() {
             type="text"
             maxlength="16"
             placeholder="留空则无需提取码"
-            class="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            class="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none"
           />
           <button
             type="button"
@@ -252,7 +252,7 @@ function copyWechatCode() {
           type="number"
           min="1"
           placeholder="留空表示不限次数"
-          class="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+          class="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none"
         />
       </div>
 

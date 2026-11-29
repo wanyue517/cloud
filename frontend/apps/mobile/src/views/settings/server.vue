@@ -114,7 +114,7 @@ async function handleReset() {
               inputmode="url"
               autocomplete="url"
               placeholder="例如：https://cloud.example.com 或 http://192.168.1.10:8000"
-              class="w-full h-12 rounded-2xl border border-input bg-muted/40 pl-9 pr-3 text-sm text-foreground outline-none focus:border-primary"
+              class="w-full h-12 rounded-2xl border border-input bg-muted/40 pl-9 pr-3 text-sm text-foreground outline-none"
             />
           </div>
         </div>
