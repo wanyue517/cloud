@@ -277,14 +277,12 @@ function linkStatusMeta(item: ShareLinkItem) {
             </span>
             <div class="flex-1 min-w-0">
               <p class="shared-card-title">{{ item.nodeName }}</p>
-              <p class="shared-card-description truncate">
-                来自 {{ item.ownerName }}
-              </p>
+              <div class="shared-card-description flex items-center gap-1.5">
+                <span class="min-w-0 truncate">来自 {{ item.ownerName }}</span>
+                <span class="shrink-0 rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{{ roleLabel(item.permission) }}</span>
+              </div>
             </div>
-            <div class="shared-card-side">
-              <span class="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{{ roleLabel(item.permission) }}</span>
-              <ChevronRight :size="18" class="text-muted-foreground/60" />
-            </div>
+            <ChevronRight :size="18" class="shrink-0 self-end text-muted-foreground/60" />
           </button>
         </div>
       </div>
@@ -307,14 +305,13 @@ function linkStatusMeta(item: ShareLinkItem) {
             </span>
             <div class="flex-1 min-w-0">
               <p class="shared-card-title">{{ item.nodeName }}</p>
-              <p class="shared-card-description truncate">
-                共享给 {{ item.targetName }}
-              </p>
+              <div class="shared-card-description flex items-center gap-1.5">
+                <span class="min-w-0 truncate">共享给 {{ item.targetName }}</span>
+                <span class="shrink-0 rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{{ roleLabel(item.permission) }}</span>
+              </div>
               <p class="mt-1 text-xs leading-[18px] text-muted-foreground">{{ formatDateTime(item.createdAt) }}</p>
             </div>
-            <div class="shared-card-side">
-              <span class="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{{ roleLabel(item.permission) }}</span>
-              <button
+            <button
                 type="button"
                 class="shared-card-action text-destructive active:bg-destructive/10"
                 aria-label="撤销共享"
@@ -323,8 +320,7 @@ function linkStatusMeta(item: ShareLinkItem) {
               >
                 <Trash2 :size="16" />
                 <span>撤销</span>
-              </button>
-            </div>
+            </button>
           </div>
         </div>
       </div>
@@ -347,21 +343,20 @@ function linkStatusMeta(item: ShareLinkItem) {
             </span>
             <div class="min-w-0 flex-1">
               <p class="shared-card-title">{{ link.nodeName }}</p>
-              <p class="shared-card-description truncate">
-                {{ link.tokenPrefix }}… · {{ link.hasPassword ? '需提取码' : '免提取码' }}
-              </p>
+              <div class="shared-card-description flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                <span>{{ link.tokenPrefix }}… · {{ link.hasPassword ? '需提取码' : '免提取码' }}</span>
+                <span
+                  class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+                  :class="linkStatusMeta(link).cls"
+                >
+                  {{ linkStatusMeta(link).text }}
+                </span>
+              </div>
               <p class="shared-card-description tabular-nums">
                 浏览 {{ link.viewCount }} · 下载 {{ link.downloadCount }}{{ link.maxDownloads ? `/${link.maxDownloads}` : '' }}
               </p>
             </div>
-            <div class="shared-card-side">
-              <span
-                class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                :class="linkStatusMeta(link).cls"
-              >
-                {{ linkStatusMeta(link).text }}
-              </span>
-              <button
+            <button
                 v-if="linkStatusMeta(link).active"
                 type="button"
                 class="shared-card-action text-destructive active:bg-destructive/10"
@@ -370,8 +365,7 @@ function linkStatusMeta(item: ShareLinkItem) {
               >
                 <Ban :size="16" />
                 <span>停用</span>
-              </button>
-            </div>
+            </button>
           </div>
         </div>
       </div>
@@ -414,6 +408,7 @@ function linkStatusMeta(item: ShareLinkItem) {
 }
 .shared-card-action {
   position: relative;
+  align-self: flex-end;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -427,15 +422,6 @@ function linkStatusMeta(item: ShareLinkItem) {
   font-size: 13px;
   line-height: 18px;
   transition: background-color 180ms ease, opacity 180ms ease;
-}
-.shared-card-side {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  gap: 4px;
-  min-width: 60px;
 }
 .shared-card-action::after {
   content: '';
