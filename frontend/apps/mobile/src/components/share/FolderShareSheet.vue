@@ -91,7 +91,7 @@ async function submit() {
         <div class="grid grid-cols-2 gap-2">
           <button
             type="button"
-            class="rounded-xl border py-2.5 text-xs font-medium"
+            class="mobile-option-control rounded-lg border text-xs font-medium"
             :class="
               permission === 'VIEWER'
                 ? 'border-primary bg-primary/10 text-primary'
@@ -103,7 +103,7 @@ async function submit() {
           </button>
           <button
             type="button"
-            class="rounded-xl border py-2.5 text-xs font-medium"
+            class="mobile-option-control rounded-lg border text-xs font-medium"
             :class="
               permission === 'EDITOR'
                 ? 'border-primary bg-primary/10 text-primary'

@@ -104,7 +104,7 @@ async function saveVersionPolicy() {
               ]"
               :key="opt.value"
               type="button"
-              class="h-10 rounded-xl border text-xs font-medium transition-colors"
+              class="mobile-option-control rounded-lg border text-xs font-medium transition-colors"
               :class="
                 prefs.fileView === opt.value
                   ? 'border-primary bg-primary/10 text-primary'
@@ -128,7 +128,7 @@ async function saveVersionPolicy() {
               ]"
               :key="opt.value"
               type="button"
-              class="h-10 rounded-xl border text-xs font-medium transition-colors"
+              class="mobile-option-control rounded-lg border text-xs font-medium transition-colors"
               :class="
                 prefs.fileSort === opt.value
                   ? 'border-primary bg-primary/10 text-primary'

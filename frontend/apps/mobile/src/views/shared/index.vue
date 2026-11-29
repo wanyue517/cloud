@@ -180,7 +180,7 @@ function linkStatusMeta(item: ShareLinkItem) {
       <div class="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1">
         <button
           type="button"
-          class="rounded-lg py-1.5 text-xs font-medium transition-colors"
+          class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
           :class="activeTab === 'received' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="activeTab = 'received'"
         >
@@ -188,7 +188,7 @@ function linkStatusMeta(item: ShareLinkItem) {
         </button>
         <button
           type="button"
-          class="rounded-lg py-1.5 text-xs font-medium transition-colors"
+          class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
           :class="activeTab === 'sent' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="activeTab = 'sent'"
         >
@@ -196,7 +196,7 @@ function linkStatusMeta(item: ShareLinkItem) {
         </button>
         <button
           type="button"
-          class="rounded-lg py-1.5 text-xs font-medium transition-colors"
+          class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
           :class="activeTab === 'links' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="activeTab = 'links'"
         >

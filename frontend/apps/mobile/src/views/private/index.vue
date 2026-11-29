@@ -532,7 +532,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
         <div class="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1">
           <button
             type="button"
-            class="rounded-lg py-1.5 text-xs font-medium"
+            class="mobile-option-control rounded-lg text-xs font-medium"
             :class="activeTab === 'spaces' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
             @click="activeTab = 'spaces'"
           >
@@ -540,7 +540,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
           </button>
           <button
             type="button"
-            class="rounded-lg py-1.5 text-xs font-medium"
+            class="mobile-option-control rounded-lg text-xs font-medium"
             :class="activeTab === 'hidden' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
             @click="activeTab = 'hidden'"
           >

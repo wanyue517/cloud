@@ -9,7 +9,6 @@ import {
   FileSpreadsheet,
   FileText,
   FileVideo,
-  Play,
 } from '@lucide/vue'
 import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
@@ -233,7 +232,14 @@ onBeforeUnmount(() => {
         class="flex items-center justify-center rounded-full bg-black/60 text-white"
         :class="props.variant === 'grid' ? 'h-8 w-8' : 'h-5 w-5'"
       >
-        <Play :size="props.variant === 'grid' ? 14 : 10" class="translate-x-0.5 fill-white" />
+        <svg
+          :width="props.variant === 'grid' ? 14 : 10"
+          :height="props.variant === 'grid' ? 14 : 10"
+          viewBox="0 0 16 16" fill="currentColor" class="shrink-0 text-white" aria-hidden="true"
+        >
+          <!-- Triangle's visual center of mass sits at (8, 8). -->
+          <path d="M5 3 14 8 5 13Z" />
+        </svg>
       </span>
     </span>
 

@@ -73,7 +73,7 @@ function selectOrder(order: SortOrder) {
         <div class="grid grid-cols-2 gap-2">
           <button
             type="button"
-            class="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-medium"
+            class="mobile-option-control gap-1.5 rounded-lg border text-sm font-medium"
             :class="
               props.modelValue.order === 'asc'
                 ? 'border-primary bg-primary/10 text-primary'
@@ -86,7 +86,7 @@ function selectOrder(order: SortOrder) {
           </button>
           <button
             type="button"
-            class="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-medium"
+            class="mobile-option-control gap-1.5 rounded-lg border text-sm font-medium"
             :class="
               props.modelValue.order === 'desc'
                 ? 'border-primary bg-primary/10 text-primary'

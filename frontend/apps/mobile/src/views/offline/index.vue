@@ -173,7 +173,7 @@ onBeforeUnmount(closeLocalPreview)
             v-for="mb in LIMIT_OPTIONS"
             :key="mb"
             type="button"
-            class="rounded-full border px-2.5 py-1 text-xs"
+            class="mobile-option-control rounded-full border px-2.5 text-xs"
             :class="
               limitMb === mb
                 ? 'border-primary bg-primary text-primary-foreground'

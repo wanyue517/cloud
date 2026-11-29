@@ -135,7 +135,7 @@ const sessionLabels: Record<string, string> = {
             v-for="tab in tabs"
             :key="tab.key"
             type="button"
-            class="rounded-lg py-1.5 text-xs font-medium transition-colors"
+            class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
             :class="
               activeTab === tab.key
                 ? 'bg-background text-foreground shadow-xs'

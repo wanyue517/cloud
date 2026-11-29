@@ -203,7 +203,7 @@ function copyWechatCode() {
             v-for="opt in expireOptions"
             :key="opt.label"
             type="button"
-            class="rounded-xl border py-2 text-xs font-medium"
+            class="mobile-option-control rounded-lg border text-xs font-medium"
             :class="
               expireDays === opt.value
                 ? 'border-primary bg-primary/10 text-primary'

@@ -2,7 +2,7 @@
 import { smoothScrollIntoView } from '@/lib/motion'
 import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { Check, CheckSquare, Download, Image as ImageIcon, Play, Trash2, X } from '@lucide/vue'
+import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
@@ -217,7 +217,7 @@ onMounted(() => {
           ] as const)"
           :key="tab.id"
           type="button"
-          class="rounded-full px-3 py-1 text-xs font-medium transition-colors"
+          class="mobile-option-control rounded-full px-3 text-xs font-medium transition-colors"
           :class="
             filter === tab.id
               ? 'bg-primary text-primary-foreground'
@@ -263,13 +263,12 @@ onMounted(() => {
             >
               <NodeThumb :node="toDriveNode(item)" variant="grid" class="!w-full !h-full" />
 
-              <!-- 视频标识与时长 -->
+              <!-- 视频时长；播放标识统一由缩略图居中展示。 -->
               <span
-                v-if="item.mediaType === 'VIDEO'"
+                v-if="item.mediaType === 'VIDEO' && item.durationSeconds"
                 class="pointer-events-none absolute bottom-1 right-1 inline-flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white tabular-nums"
               >
-                <Play :size="9" fill="currentColor" />
-                <span v-if="item.durationSeconds">{{ formatMediaTime(item.durationSeconds) }}</span>
+                {{ formatMediaTime(item.durationSeconds) }}
               </span>
 
               <!-- 多选复选圆点 -->

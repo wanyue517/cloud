@@ -39,7 +39,7 @@ function setAccent(key: keyof typeof accentColors) {
             :key="item.id"
             :aria-pressed="theme.mode === item.id"
             type="button"
-            class="flex flex-col items-center justify-center gap-1.5 rounded-xl border py-3 text-xs font-medium transition-colors"
+            class="mobile-option-control gap-1 rounded-lg border px-1 text-xs font-medium transition-colors"
             :class="
               theme.mode === item.id
                 ? 'border-primary bg-primary/10 text-primary'
@@ -47,7 +47,7 @@ function setAccent(key: keyof typeof accentColors) {
             "
             @click="setMode(item.id)"
           >
-            <component :is="item.icon" :size="18" />
+            <component :is="item.icon" :size="16" />
             <span>{{ item.label }}</span>
           </button>
         </div>

@@ -376,7 +376,11 @@ html {
   outline: none;
   box-shadow: none;
 }
-.mobile-app .search-filter-control {
+.mobile-app .search-filter-control,
+:is(.mobile-app, .ios-sheet) .mobile-option-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 28px;
   min-height: 28px;
   min-width: 28px;
@@ -384,6 +388,7 @@ html {
   padding-bottom: 0;
   font-size: 13px;
   line-height: 20px;
+  white-space: nowrap;
 }
 .ios-large-title {
   font-size: 32px;

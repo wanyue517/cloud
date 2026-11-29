@@ -198,7 +198,7 @@ function handleConfirm() {
           v-for="space in writableSpaces"
           :key="space.id"
           type="button"
-          class="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs border transition-colors"
+          class="mobile-option-control shrink-0 gap-1.5 rounded-full px-3 text-xs border transition-colors"
           :class="
             targetSpaceId === space.id
               ? 'border-primary bg-primary/10 text-primary font-medium'

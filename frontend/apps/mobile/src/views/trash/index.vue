@@ -280,7 +280,7 @@ async function onRefresh() {
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
           <button
             type="button"
-            class="shrink-0 rounded-full px-3 py-1 text-xs transition-colors"
+            class="mobile-option-control shrink-0 rounded-full px-3 text-xs transition-colors"
             :class="
               activeSpaceId === 'ALL'
                 ? 'bg-primary text-primary-foreground font-medium'
@@ -294,7 +294,7 @@ async function onRefresh() {
             v-for="space in visibleSpaces"
             :key="space.id"
             type="button"
-            class="shrink-0 rounded-full px-3 py-1 text-xs transition-colors max-w-[120px] truncate"
+            class="mobile-option-control shrink-0 rounded-full px-3 text-xs transition-colors max-w-[120px] truncate"
             :class="
               activeSpaceId === space.id
                 ? 'bg-primary text-primary-foreground font-medium'
