@@ -12,6 +12,7 @@ import { backupLedgerScope, loadBackedUpLedger, loadPhotoBackupConfig, markBacke
 export const backupRun = reactive({ running: false, message: '', revision: 0 })
 let active = true
 let controller: AbortController | undefined
+const scanOffsets = new Map<string, number>()
 export function accountBackupScope(userId: string) { return JSON.stringify([getServerOrigin(), userId]) }
 export function stopPhotoBackup() { controller?.abort() }
 
@@ -48,14 +49,16 @@ export async function runPhotoBackup() {
     }
     const ledgerScope = backupLedgerScope(scope, config.targetSpaceId, config.targetParentId)
     const ledger = loadBackedUpLedger(ledgerScope)
-    let offset = 0, uploaded = 0, failed = 0
+    let offset = scanOffsets.get(ledgerScope) ?? 0, uploaded = 0, failed = 0, pages = 0
     // Bound one foreground run; the next scan will skip confirmed assets.
-    while (uploaded < 20 && await allowed()) {
+    while (uploaded < 20 && pages++ < 5 && await allowed()) {
       const page = await listBackupAssets(config.selectedAlbums, offset)
-      if (!page.items.length) break
+      if (!page.items.length) { scanOffsets.delete(ledgerScope); break }
       for (const item of page.items) {
-        if (ledger.has(item.key)) continue
         if (uploaded >= 20 || !await allowed()) break
+        offset++
+        scanOffsets.set(ledgerScope, offset)
+        if (ledger.has(item.key)) continue
         backupRun.message = `正在增量备份 · 已完成 ${uploaded} 项`
         try {
           await uploadBackupAsset(item, config.targetSpaceId, config.targetParentId || '0', abort.signal)
@@ -73,8 +76,9 @@ export async function runPhotoBackup() {
           if (failed >= 3) break
         }
       }
-      if (failed >= 3 || !page.more || abort.signal.aborted) break
-      offset += page.items.length
+      if (failed >= 3 || abort.signal.aborted || uploaded >= 20) break
+      if (!await allowed()) break
+      if (!page.more) { scanOffsets.delete(ledgerScope); break }
     }
     if (sameSession() && !abort.signal.aborted) backupRun.message = `本轮完成 ${uploaded} 项，失败 ${failed} 项`
   } catch (error) {

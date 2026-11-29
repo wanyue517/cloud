@@ -55,7 +55,7 @@ public class LivePhotoService {
         var source = drive.mediaSource(user, space, node, version);
         if (source.size() <= 0 || source.size() > 64L * 1024 * 1024 || !storage.isRemote(source.profileId()))
             return java.util.Optional.empty();
-        String mime = source.mimeType().toLowerCase(java.util.Locale.ROOT);
+        String mime = java.util.Objects.toString(source.mimeType(), "").toLowerCase(java.util.Locale.ROOT);
         if (!java.util.Set.of("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif").contains(mime)
                 || !"IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType())))
             return java.util.Optional.empty();

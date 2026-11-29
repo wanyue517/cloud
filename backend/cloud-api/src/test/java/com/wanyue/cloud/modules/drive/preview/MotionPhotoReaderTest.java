@@ -61,6 +61,29 @@ class MotionPhotoReaderTest {
         assertTrue(MotionPhotoReader.find(truncated).isEmpty());
     }
 
+    @Test void remoteRangesIdentifyMotionWithoutFullMaterialization() throws Exception {
+        var path = jpeg("<x xmlns:g='http://ns.google.com/photos/1.0/camera/' g:MicroVideoOffset='20'/>", VIDEO);
+        byte[] original = Files.readAllBytes(path);
+        var requests = new java.util.ArrayList<long[]>();
+        var segment = MotionPhotoReader.find(original.length, (start, end) -> {
+            requests.add(new long[]{start, end});
+            return new ByteArrayInputStream(original, (int)start, (int)(end-start+1));
+        }).orElseThrow();
+        assertEquals(original.length - VIDEO.length, segment.offset());
+        assertEquals(2, requests.size());
+        assertArrayEquals(new long[]{segment.offset(), segment.offset()+7}, requests.get(1));
+
+        byte[] plain = new byte[3 * 1024 * 1024];
+        plain[0]=(byte)0xff; plain[1]=(byte)0xd8; plain[2]=(byte)0xff; plain[3]=(byte)0xd9;
+        requests.clear();
+        assertTrue(MotionPhotoReader.find(plain.length, (start,end) -> {
+            requests.add(new long[]{start,end});
+            return new ByteArrayInputStream(plain,(int)start,(int)(end-start+1));
+        }).isEmpty());
+        assertEquals(1, requests.size());
+        assertArrayEquals(new long[]{0,1024*1024-1},requests.get(0));
+    }
+
     @Test void disabledMotionFlagCannotResurrectAResidualEmbeddedVideo() throws Exception {
         var path = jpeg("<x xmlns:g='http://ns.google.com/photos/1.0/camera/' g:MotionPhoto='0' g:MicroVideoOffset='20'/>", VIDEO);
         assertTrue(MotionPhotoReader.find(path).isEmpty());

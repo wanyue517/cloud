@@ -112,7 +112,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         guard backupAuthorized() else { call.reject("请在设置中授权相册访问"); return }
         let albums = call.getArray("albums", String.self) ?? []
         let offset = max(0, call.getInt("offset") ?? 0)
-        let limit = max(1, min(100, call.getInt("limit") ?? 100))
+        let limit = max(1, min(500, call.getInt("limit") ?? 100))
         DispatchQueue.global(qos: .utility).async {
             var found: [String: PHAsset] = [:]
             func collect(_ result: PHFetchResult<PHAsset>) {

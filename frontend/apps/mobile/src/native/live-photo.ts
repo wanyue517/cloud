@@ -64,8 +64,9 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       }
       progress(Math.min(99, Math.round((index + 1) / session.chunkCount * 100)))
     }
-    await mobileDriveApi.completeUploadSession(session.id, signal)
-  }
+    const fileId = await mobileDriveApi.completeUploadSession(session.id, signal)
+    if (!fileId) throw new Error('服务端未返回已完成文件')
+  } else if (!session.fileId) throw new Error('服务端未返回已完成文件')
   progress(100)
 }
 
@@ -199,7 +200,7 @@ export async function saveNativeLivePhotoFromParts(load: () => Promise<{ photo: 
 
 export function requestBackupPermission() { return bridge.backupPermission() }
 export function readBackupStatus() { return bridge.backupStatus() }
-export function listBackupAssets(albums: string[], offset: number) { return bridge.backupList({ albums, offset, limit: 100 }) }
+export function listBackupAssets(albums: string[], offset: number) { return bridge.backupList({ albums, offset, limit: 500 }) }
 export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal) {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true
