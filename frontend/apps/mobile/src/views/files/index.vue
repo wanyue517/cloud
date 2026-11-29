@@ -198,6 +198,7 @@ const mountedReady = ref(false)
 // Long-press handling
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
 let longPressTriggered = false
+let longPressOrigin: { x: number; y: number } | null = null
 
 const routeSpaceId = computed(() => (route.params.spaceId ? String(route.params.spaceId) : ''))
 const routeFolderId = computed(() => (route.params.folderId ? String(route.params.folderId) : '0'))
@@ -626,17 +627,38 @@ function openNodeMenu(node: DriveNode) {
   actionSheetOpen.value = true
 }
 
-function onItemTouchStart(node: DriveNode) {
-  if (selecting.value) return
+function onItemPointerDown(event: PointerEvent, node: DriveNode) {
   clearLongPress()
   longPressTriggered = false
+  if (selecting.value || !event.isPrimary || event.button !== 0 || (event.target as Element).closest('button, input, label, a, [role="checkbox"]')) return
+  longPressOrigin = { x: event.clientX, y: event.clientY }
+  const target = event.currentTarget as HTMLElement
+  target.setPointerCapture(event.pointerId)
   longPressTimer = setTimeout(() => {
+    longPressTimer = null
     longPressTriggered = true
-    enterSelectMode(node.id)
-  }, 500)
+    openNodeMenu(node)
+  }, 450)
+}
+
+function onItemPointerMove(event: PointerEvent) {
+  if (longPressOrigin && Math.hypot(event.clientX - longPressOrigin.x, event.clientY - longPressOrigin.y) > 8) clearLongPress()
+}
+
+function onItemContextMenu(node: DriveNode) {
+  clearLongPress()
+  if (selecting.value || longPressTriggered) return
+  longPressTriggered = true
+  openNodeMenu(node)
+}
+
+function onItemKeyOpen(node: DriveNode) {
+  longPressTriggered = false
+  openNode(node)
 }
 
 function clearLongPress() {
+  longPressOrigin = null
   if (longPressTimer) {
     clearTimeout(longPressTimer)
     longPressTimer = null
@@ -1390,16 +1412,23 @@ async function confirmTrashNode(node: DriveNode) {
         @load="onLoadMore"
       >
         <!-- 列表视图 -->
-        <div v-if="viewMode === 'list'" class="ios-file-list divide-y divide-border mx-4 mt-3 rounded-[22px] bg-card px-3 pb-2">
+        <div v-if="viewMode === 'list'" class="ios-file-list divide-y divide-border mx-4 mt-3 overflow-hidden rounded-[22px] border border-border/60 bg-card">
           <div
             v-for="node in nodes"
             :key="node.id"
-            class="flex items-center gap-3 min-h-[68px] py-3 select-none active:bg-accent/50 rounded-lg"
+            class="file-node-row flex items-center gap-3 min-h-[68px] px-3.5 py-3 select-none active:bg-accent/50"
+            role="button" tabindex="0" :aria-label="node.name" draggable="false"
             @click="openNode(node)"
-            @touchstart.passive="onItemTouchStart(node)"
-            @touchmove.passive="clearLongPress"
-            @touchend.passive="clearLongPress"
-            @touchcancel.passive="clearLongPress"
+            @pointerdown="onItemPointerDown($event, node)"
+            @pointermove="onItemPointerMove"
+            @pointerup="clearLongPress"
+            @pointercancel="clearLongPress"
+            @lostpointercapture="clearLongPress"
+            @contextmenu.prevent="onItemContextMenu(node)"
+            @dragstart.prevent
+            @keydown.enter.self.prevent="onItemKeyOpen(node)"
+            @keydown.space.self.prevent="onItemKeyOpen(node)"
+            @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
           >
             <IosCheckbox
               v-if="selecting"
@@ -1447,11 +1476,18 @@ async function confirmTrashNode(node: DriveNode) {
             v-for="node in nodes"
             :key="node.id"
             class="file-grid-card flex flex-col overflow-hidden rounded-2xl bg-card border border-border/60 select-none active:bg-accent/40"
+            role="button" tabindex="0" :aria-label="node.name" draggable="false"
             @click="openNode(node)"
-            @touchstart.passive="onItemTouchStart(node)"
-            @touchmove.passive="clearLongPress"
-            @touchend.passive="clearLongPress"
-            @touchcancel.passive="clearLongPress"
+            @pointerdown="onItemPointerDown($event, node)"
+            @pointermove="onItemPointerMove"
+            @pointerup="clearLongPress"
+            @pointercancel="clearLongPress"
+            @lostpointercapture="clearLongPress"
+            @contextmenu.prevent="onItemContextMenu(node)"
+            @dragstart.prevent
+            @keydown.enter.self.prevent="onItemKeyOpen(node)"
+            @keydown.space.self.prevent="onItemKeyOpen(node)"
+            @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
           >
             <div class="relative">
               <NodeThumb :node="node" variant="grid" class="!rounded-none !aspect-[4/3]" />
@@ -1481,15 +1517,6 @@ async function confirmTrashNode(node: DriveNode) {
                   {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
                 </p>
               </div>
-              <button
-                v-if="!selecting"
-                type="button"
-                class="file-card-more relative inline-flex shrink-0 items-center justify-center"
-                aria-label="更多操作"
-                @click.stop="openNodeMenu(node)"
-              >
-                <MoreVertical :size="16" />
-              </button>
             </div>
           </div>
         </div>

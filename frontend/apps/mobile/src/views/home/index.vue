@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { kPage } from 'konsta/vue'
-import { siteConfig } from '@/composables/useSiteConfig'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -111,9 +110,8 @@ async function unfavoriteItem(node: DriveNode) {
 
 <template>
   <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
-    <!-- iOS 大标题与搜索，保持刷新时头部位置稳定 -->
-    <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-3.5 py-2.5 safe-top">
-      <div class="flex items-end justify-between pt-5 pb-4"><div><p class="text-xs text-muted-foreground mb-1">你的文件，随时在身边</p><h1 class="ios-large-title">{{ siteConfig.siteName }}</h1></div><span class="text-xs text-muted-foreground pb-1">个人云盘</span></div>
+    <!-- 搜索与常用操作 -->
+    <header class="home-search-header sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-3.5 py-2.5 safe-top">
       <div class="flex items-center gap-2">
         <button
           type="button"

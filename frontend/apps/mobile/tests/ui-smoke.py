@@ -122,7 +122,7 @@ async def main():
           }).observe(document.body, {subtree:true,childList:true,attributes:true,attributeFilter:['class']});
         }""")
         await page.get_by_role('navigation', name='主导航').get_by_role('button', name='首页', exact=True).click()
-        await page.get_by_role('heading', name='Cloudlane', exact=True).wait_for()
+        await page.locator('.home-search-header').wait_for()
         assert await page.evaluate('window.__routeAnimations.length === 0')
         report['checks'].append('bottom tab switches without page slide animation')
 
@@ -152,7 +152,7 @@ async def main():
         cold = await context()
         nav = await cold.new_page()
         await nav.goto(args.base + '/home')
-        await nav.get_by_role('heading', name='Cloudlane').wait_for()
+        await nav.locator('.home-search-header').wait_for()
         async def delay_chunk(route):
             await asyncio.sleep(.8)
             await route.continue_()
