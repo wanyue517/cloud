@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { showToast } from '@/lib/feedback'
-import { ChevronLeft, ChevronRight, Download, RotateCcw, RotateCw, ZoomIn } from '@lucide/vue'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
@@ -10,12 +9,16 @@ import { kPreloader } from 'konsta/vue'
 import { triggerBlobDownload } from '@/lib/file-actions'
 import { supportsNativeLivePhoto, saveNativeLivePhoto } from '@/native/live-photo'
 
-const props = defineProps<{
-  node: DriveNode
-  versionId?: string
-  hasPrev?: boolean
-  hasNext?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    node: DriveNode
+    versionId?: string
+    hasPrev?: boolean
+    hasNext?: boolean
+    chromeVisible?: boolean
+  }>(),
+  { chromeVisible: true },
+)
 
 const emit = defineEmits<{
   'toggle-chrome': []
@@ -28,7 +31,7 @@ const imgRef = ref<HTMLImageElement | null>(null)
 const loading = ref(true)
 const errorText = ref('')
 const imageUrl = ref<string | null>(null)
-const currentBlob = ref<Blob | null>(null)
+const retiredUrls = new Map<string, ReturnType<typeof setTimeout>>()
 
 async function downloadMotionPhoto() {
   const node = props.node
@@ -71,7 +74,11 @@ function revokeCurrentUrl() {
     URL.revokeObjectURL(imageUrl.value)
     imageUrl.value = null
   }
-  currentBlob.value = null
+  for (const [url, timer] of retiredUrls) {
+    clearTimeout(timer)
+    URL.revokeObjectURL(url)
+  }
+  retiredUrls.clear()
 }
 
 function resetTransform() {
@@ -94,30 +101,55 @@ function clampOffsets(nextScale: number, rawX: number, rawY: number): [number, n
   const baseH = rotated ? img.offsetWidth : img.offsetHeight
   const maxX = Math.max(0, (baseW * nextScale - stageW) / 2)
   const maxY = Math.max(0, (baseH * nextScale - stageH) / 2)
-  return [
-    Math.min(maxX, Math.max(-maxX, rawX)),
-    Math.min(maxY, Math.max(-maxY, rawY)),
-  ]
+  return [Math.min(maxX, Math.max(-maxX, rawX)), Math.min(maxY, Math.max(-maxY, rawY))]
 }
 
 async function loadImage() {
   const seq = ++loadSeq
   loading.value = true
   errorText.value = ''
+  clearSingleTapTimer()
   resetTransform()
-  revokeCurrentUrl()
   try {
     const blob = await (/\.hei[cf]$/i.test(props.node.name)
-      ? mobileDriveApi.livePhotoPart(props.node, 'poster', props.versionId ?? props.node.currentVersionId ?? undefined)
-          .catch(() => mobileDriveApi.downloadContent(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined))
+      ? mobileDriveApi
+          .livePhotoPart(props.node, 'poster', props.versionId ?? props.node.currentVersionId ?? undefined)
+          .catch(() =>
+            mobileDriveApi.downloadContent(
+              props.node.spaceId,
+              props.node.id,
+              props.versionId ?? props.node.currentVersionId ?? undefined,
+            ),
+          )
       : mobileDriveApi.downloadContent(
-      props.node.spaceId,
-      props.node.id,
-      props.versionId ?? props.node.currentVersionId ?? undefined,
-    ))
+          props.node.spaceId,
+          props.node.id,
+          props.versionId ?? props.node.currentVersionId ?? undefined,
+        ))
     if (seq !== loadSeq) return
-    currentBlob.value = blob
-    imageUrl.value = URL.createObjectURL(blob)
+    const url = URL.createObjectURL(blob)
+    try {
+      const decoded = new Image()
+      decoded.src = url
+      await decoded.decode()
+      if (seq !== loadSeq) {
+        URL.revokeObjectURL(url)
+        return
+      }
+      const previous = imageUrl.value
+      imageUrl.value = url
+      if (previous)
+        retiredUrls.set(
+          previous,
+          setTimeout(() => {
+            URL.revokeObjectURL(previous)
+            retiredUrls.delete(previous)
+          }, 400),
+        )
+    } catch (error) {
+      URL.revokeObjectURL(url)
+      throw error
+    }
   } catch (err) {
     if (seq !== loadSeq) return
     errorText.value = normalizeErrorMessage(err, '加载图片失败')
@@ -158,7 +190,7 @@ function stageRelativePoint(clientX: number, clientY: number): { x: number; y: n
 }
 
 function captureTouchBaseline(touches: TouchList) {
-  startTouches = Array.from(touches).map(t => ({ x: t.clientX, y: t.clientY }))
+  startTouches = Array.from(touches).map((t) => ({ x: t.clientX, y: t.clientY }))
   startScale = scale.value
   startOffsetX = offsetX.value
   startOffsetY = offsetY.value
@@ -318,26 +350,13 @@ function toggleZoom() {
   }
 }
 
-async function downloadOriginal() {
-  if (/\.hei[cf]$/i.test(props.node.name)) {
-    try {
-      const blob = await mobileDriveApi.downloadContent(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
-      triggerBlobDownload(blob, props.node.name)
-    } catch (error) { showToast(normalizeErrorMessage(error, '下载原件失败')) }
-    return
-  }
-  if (!currentBlob.value) {
-    showToast('图片尚未加载完成')
-    return
-  }
-  triggerBlobDownload(currentBlob.value, props.node.name)
-}
+defineExpose({ rotateLeft, rotateRight, toggleZoom })
 </script>
 
 <template>
   <div
     ref="stageRef"
-    class="relative flex-1 min-h-0 w-full h-full flex items-center justify-center bg-black overflow-hidden touch-none select-none"
+    class="viewer-image-stage relative flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden touch-none select-none"
     @touchstart="onTouchStart"
     @touchmove.prevent="onTouchMove"
     @touchend="onTouchEnd"
@@ -345,45 +364,101 @@ async function downloadOriginal() {
     @wheel.prevent="onWheel"
     @click="onStageClick"
   >
-    <div v-if="loading" role="status" class="flex flex-col items-center gap-3 text-white/80 text-sm"><k-preloader class="!h-7 !w-7" />正在加载原图…</div>
-
-    <div v-else-if="errorText" class="px-6 text-center text-white/85 space-y-3" @click.stop>
-      <p class="text-sm">{{ errorText }}</p>
-      <button
-        type="button"
-        class="rounded-full bg-white/15 px-4 py-1.5 text-xs text-white"
-        @click="loadImage"
+    <div class="viewer-image-canvas relative flex min-h-0 w-full items-center justify-center">
+      <div
+        v-if="loading"
+        role="status"
+        class="absolute z-10 flex flex-col items-center gap-3 rounded-2xl bg-black/50 p-4 text-white/80 text-sm"
       >
-        重试
-      </button>
+        <k-preloader class="!h-7 !w-7" />
+        正在加载原图…
+      </div>
+
+      <div v-if="errorText" class="px-6 text-center text-white/85 space-y-3" @click.stop>
+        <p class="text-sm">{{ errorText }}</p>
+        <button
+          type="button"
+          class="min-h-11 rounded-full bg-white/15 px-5 py-2 text-sm text-white"
+          @click="loadImage"
+        >
+          重试
+        </button>
+      </div>
+
+      <Transition name="viewer-image">
+        <img
+          v-if="imageUrl && !errorText"
+          :key="imageUrl"
+          ref="imgRef"
+          :src="imageUrl"
+          :alt="props.node.name"
+          class="max-h-full max-w-full object-contain will-change-transform"
+          :class="{ 'viewer-image-settle': !isInteracting }"
+          :style="imageStyle"
+          draggable="false"
+        />
+      </Transition>
     </div>
 
-    <img
-      v-else-if="imageUrl"
-      ref="imgRef"
-      :src="imageUrl"
-      :alt="props.node.name"
-      class="max-h-full max-w-full object-contain will-change-transform"
-      :class="isInteracting ? '' : 'transition-transform duration-200 ease-out'"
-      :style="imageStyle"
-      draggable="false"
-    />
-
-    <LivePhotoOverlay v-if="!loading && !errorText && imageUrl"
+    <LivePhotoOverlay
+      v-if="!loading && !errorText && imageUrl"
       :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
-      :inspect="retry => mobileDriveApi.livePhoto(props.node, props.versionId, retry)"
+      :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId, retry)"
       :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId)"
       controls-offset="calc(var(--safe-top) + 4rem)"
-      :save-native="supportsNativeLivePhoto() ? () => saveNativeLivePhoto(props.node, props.versionId) : undefined"
+      :save-native="
+        supportsNativeLivePhoto() ? () => saveNativeLivePhoto(props.node, props.versionId) : undefined
+      "
       :export-motion="downloadMotionPhoto"
-      :upload-video="props.versionId ? undefined : file => mobileDriveApi.attachLiveVideo(props.node, file)">
+      :upload-video="props.versionId ? undefined : (file) => mobileDriveApi.attachLiveVideo(props.node, file)"
+    >
       <template #controls="live">
-        <div class="ios-live-controls flex flex-wrap items-center gap-2">
-          <IosButton v-if="live.state?.livePhoto" size="small" :loading="live.busy" :aria-pressed="live.playing" @click="live.play">◉ LIVE · {{ live.playing ? '停止' : live.state.status === 'READY' ? '播放' : live.state.status === 'FAILED' ? '重试' : '处理中' }}</IosButton>
-          <IosButton v-if="live.playing" size="small" @click="live.toggleMuted">{{ live.muted ? '开启原声' : '静音' }}</IosButton>
-          <IosButton v-if="live.state?.livePhoto && live.save" size="small" :loading="live.saving" @click="live.save">保存实况到相册</IosButton>
-          <IosButton v-if="live.state?.status === 'READY' && live.exportMotion" size="small" :loading="live.exporting" @click="live.exportMotion">下载安卓动态照片</IosButton>
-          <IosButton v-if="live.state && !live.state.livePhoto && live.chooseVideo" size="small" :loading="live.busy" @click="live.chooseVideo">添加实况视频</IosButton>
+        <div v-show="chromeVisible" class="ios-live-controls flex flex-wrap items-center gap-2">
+          <IosButton
+            v-if="live.state?.livePhoto"
+            size="small"
+            :loading="live.busy"
+            :aria-pressed="live.playing"
+            @click="live.play"
+          >
+            ◉ LIVE ·
+            {{
+              live.playing
+                ? '停止'
+                : live.state.status === 'READY'
+                  ? '播放'
+                  : live.state.status === 'FAILED'
+                    ? '重试'
+                    : '处理中'
+            }}
+          </IosButton>
+          <IosButton v-if="live.playing" size="small" @click="live.toggleMuted">
+            {{ live.muted ? '开启原声' : '静音' }}
+          </IosButton>
+          <IosButton
+            v-if="live.state?.livePhoto && live.save"
+            size="small"
+            :loading="live.saving"
+            @click="live.save"
+          >
+            保存实况到相册
+          </IosButton>
+          <IosButton
+            v-if="live.state?.status === 'READY' && live.exportMotion"
+            size="small"
+            :loading="live.exporting"
+            @click="live.exportMotion"
+          >
+            下载安卓动态照片
+          </IosButton>
+          <IosButton
+            v-if="live.state && !live.state.livePhoto && live.chooseVideo"
+            size="small"
+            :loading="live.busy"
+            @click="live.chooseVideo"
+          >
+            添加实况视频
+          </IosButton>
         </div>
       </template>
     </LivePhotoOverlay>
@@ -391,60 +466,29 @@ async function downloadOriginal() {
     <!-- 左右切换按钮（大屏/点击兜底） -->
     <button
       v-if="props.hasPrev"
+      v-show="chromeVisible"
       type="button"
-      class="absolute left-2 top-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white active:bg-black/70"
+      class="viewer-icon-button absolute left-2 top-1/2 -translate-y-1/2 z-10 bg-black/45 text-white"
       aria-label="上一张"
       @click.stop="emit('prev')"
+      @touchstart.stop
+      @touchmove.stop
+      @touchend.stop
     >
       <ChevronLeft :size="20" />
     </button>
     <button
       v-if="props.hasNext"
+      v-show="chromeVisible"
       type="button"
-      class="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white active:bg-black/70"
+      class="viewer-icon-button absolute right-2 top-1/2 -translate-y-1/2 z-10 bg-black/45 text-white"
       aria-label="下一张"
       @click.stop="emit('next')"
+      @touchstart.stop
+      @touchmove.stop
+      @touchend.stop
     >
       <ChevronRight :size="20" />
     </button>
-
-    <!-- 图片操作悬浮条 -->
-    <div
-      class="absolute bottom-20 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1.5 text-white backdrop-blur"
-      @click.stop
-    >
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full active:bg-white/15"
-        aria-label="左旋 90 度"
-        @click="rotateLeft"
-      >
-        <RotateCcw :size="16" />
-      </button>
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full active:bg-white/15"
-        aria-label="右旋 90 度"
-        @click="rotateRight"
-      >
-        <RotateCw :size="16" />
-      </button>
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full active:bg-white/15"
-        aria-label="缩放"
-        @click="toggleZoom"
-      >
-        <ZoomIn :size="16" />
-      </button>
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full active:bg-white/15"
-        aria-label="下载原图"
-        @click="downloadOriginal"
-      >
-        <Download :size="16" />
-      </button>
-    </div>
   </div>
 </template>

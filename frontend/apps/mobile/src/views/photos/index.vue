@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { smoothScrollIntoView } from '@/lib/motion'
 import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Play, Trash2, X } from '@lucide/vue'
@@ -110,7 +111,7 @@ function handleItemClick(item: TimelineMediaItem) {
 
 function scrollToDateGroup(date: string) {
   const el = document.getElementById(`timeline-group-${date}`)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (el) smoothScrollIntoView(el)
 }
 
 async function handleBatchDownload() {

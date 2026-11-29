@@ -7,6 +7,11 @@ final class CloudlaneViewController: CAPBridgeViewController {
         webView?.backgroundColor = .systemGroupedBackground
         webView?.isOpaque = false
         webView?.scrollView.contentInsetAdjustmentBehavior = .never
+        // Keep real scrolling and native momentum, without an empty overscroll region.
+        webView?.scrollView.alwaysBounceVertical = false
+        webView?.scrollView.alwaysBounceHorizontal = false
+        webView?.scrollView.bounces = false
+        webView?.scrollView.decelerationRate = .normal
         bridge?.registerPluginInstance(LivePhotoPlugin())
     }
 }

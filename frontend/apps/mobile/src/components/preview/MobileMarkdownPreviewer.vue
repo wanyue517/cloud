@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { smoothScrollIntoView } from '@/lib/motion'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { Code2, FileText, ListTree } from '@lucide/vue'
@@ -135,7 +136,7 @@ onBeforeUnmount(() => {
 function jumpToHeading(id: string) {
   tocOpen.value = false
   const el = renderedContainer.value?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (el) smoothScrollIntoView(el)
 }
 </script>
 

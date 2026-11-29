@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { smoothScrollIntoView } from '@/lib/motion'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronUp, ListTree, Minus, Plus, Search, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -339,7 +340,7 @@ function jumpToPage(pageNum: number) {
   resumePromptPage.value = null
   outlineOpen.value = false
   const el = pageElements.get(clamped)
-  el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (el) smoothScrollIntoView(el)
   void syncPageWindow()
 }
 

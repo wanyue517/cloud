@@ -96,3 +96,5 @@ pnpm --filter @cloud/mobile preview --host 127.0.0.1 --port 3102
 保留预览进程，再从仓库根目录执行 `python frontend/apps/mobile/tests/ui-smoke.py`。脚本需要 Python Playwright 与 Microsoft Edge，使用虚拟 API 数据检查移动页面、窄屏表单、弹层、取消确认、分页、刷新、慢路由和安全区，并将截图及报告写入已忽略的 `test-results/mobile-konsta/`，不会登录或改写真实服务器。
 
 浏览器模拟安全区不能替代真机验收。新版 IPA 需检查刘海/灵动岛区域、手动切换深浅色后的状态栏文字、键盘弹出、横竖屏、后台恢复、底部手势区及各类媒体预览。Windows 本地不能完成 Swift 编译；推送此分支后通过上述云端流程构建，再保持原 Apple 账号和 Bundle ID 覆盖安装。
+
+查看器与滚动优化可额外运行 `python frontend/apps/mobile/tests/viewer-ux.py`，截图及报告保存在 `test-results/mobile-viewer-ux/`。该检查生成本地测试视频，覆盖短页面无额外滚动、长页面正常滚动、放大的空间切换入口、单一原图下载入口、旋转缩放、图片切换，以及视频倍速、锁定和横竖屏布局。程序触发的目录定位与文档跳转使用可打断的三次缓动，手指滚动保留系统惯性；减少动态效果时直接定位。iOS 原生同时关闭 WebView 的边缘回弹，需更新 IPA 后在真机验证，网页更新不会改变已安装 App 的原生配置。

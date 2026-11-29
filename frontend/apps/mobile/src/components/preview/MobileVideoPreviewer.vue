@@ -2,14 +2,23 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
+import { smoothScrollTo } from '@/lib/motion'
 import { Loader2, Lock, RefreshCw, Unlock, WifiOff } from '@lucide/vue'
 import Player from 'xgplayer'
 import 'xgplayer/dist/index.min.css'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { createMediaPlaybackSession, hasDecodedVideoFrame, needsVideoCompatibility } from '@repo/drive-core/media-playback'
-import { attachHlsPlayback, type VideoAssetType, type VideoStreamState } from '@repo/drive-core/video-streaming'
+import {
+  createMediaPlaybackSession,
+  hasDecodedVideoFrame,
+  needsVideoCompatibility,
+} from '@repo/drive-core/media-playback'
+import {
+  attachHlsPlayback,
+  type VideoAssetType,
+  type VideoStreamState,
+} from '@repo/drive-core/video-streaming'
 import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
 import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
@@ -19,7 +28,7 @@ const props = defineProps<{
   versionId?: string
 }>()
 
-const emit = defineEmits<{
+defineEmits<{
   'toggle-chrome': []
   download: []
 }>()
@@ -37,6 +46,14 @@ const streamReady = ref(false)
 const VIDEO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const currentRate = ref(1)
 const rateMenuOpen = ref(false)
+const rateMenuRef = ref<HTMLElement | null>(null)
+watch(rateMenuOpen, async opened => {
+  if (!opened) return
+  await nextTick()
+  const menu = rateMenuRef.value
+  const selected = menu?.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (menu && selected) smoothScrollTo(menu, selected.offsetTop - menu.clientHeight / 2 + selected.offsetHeight / 2)
+})
 const locked = ref(false)
 const dimOpacity = ref(0) // 0..0.65 brightness mask
 const gestureBadge = ref('')
@@ -62,6 +79,7 @@ let speedBoosting = false
 let touchStartX = 0
 let touchStartY = 0
 let gestureMode: '' | 'seek' | 'brightness' | 'volume' = ''
+let gestureTracking = false
 let gestureStartValue = 0
 let seekTargetSec = 0
 
@@ -153,13 +171,18 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     const duration = Number(instance.duration)
     if (!Number.isFinite(duration) || duration <= 0) return
     resumePromptEvaluated = true
-    if (shouldPromptResume('VIDEO', savedResumePosition, duration)) resumePromptSec.value = savedResumePosition
+    if (shouldPromptResume('VIDEO', savedResumePosition, duration))
+      resumePromptSec.value = savedResumePosition
   }
   player.on('loadedmetadata', updateResumePrompt)
   player.on('durationchange', updateResumePrompt)
   if (hls) instance.handleSource = false
-  player.on('canplay', () => { if (player === instance) playbackSession?.ready() })
-  player.on('progress', () => { if (player === instance) playbackSession?.progress() })
+  player.on('canplay', () => {
+    if (player === instance) playbackSession?.ready()
+  })
+  player.on('progress', () => {
+    if (player === instance) playbackSession?.progress()
+  })
   player.on('error', () => {
     if (player !== instance) return
     const media = (instance as unknown as { media?: HTMLMediaElement }).media
@@ -200,7 +223,13 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     if (!player) return
     const sec = Number(player.currentTime)
     const media = containerRef.value?.querySelector('video')
-    if (activeAsset === 'ORIGINAL' && sec >= 2 && media && media.readyState >= 2 && !hasDecodedVideoFrame(media)) {
+    if (
+      activeAsset === 'ORIGINAL' &&
+      sec >= 2 &&
+      media &&
+      media.readyState >= 2 &&
+      !hasDecodedVideoFrame(media)
+    ) {
       void beginTranscode(seq)
       return
     }
@@ -221,7 +250,7 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     .catch(() => undefined)
   if (hls) {
     const media = instance.media as HTMLVideoElement
-    const dispose = await attachHlsPlayback(media, streamUrl, reason => {
+    const dispose = await attachHlsPlayback(media, streamUrl, (reason) => {
       if (player === instance) void playbackSession?.recover(reason)
     })
     if (seq !== runSeq || player !== instance) dispose()
@@ -234,29 +263,36 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
   activeAsset = assetType
   const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
   playbackSession = createMediaPlaybackSession({
-    requestAddress: forceProxy => mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
-      versionId, assetType, forceProxy,
-    }),
+    requestAddress: (forceProxy) =>
+      mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
+        versionId,
+        assetType,
+        forceProxy,
+      }),
     applyAddress: async (address, position, playing) => {
       if (seq === runSeq && address.assetType && address.assetType !== 'ORIGINAL') {
         activeAsset = address.assetType
         compatibilityStarted = true
         if (probeTimer) clearTimeout(probeTimer)
       }
-      if (seq === runSeq) await mountPlayer(address.streamUrl, seq, position, playing, address.assetType === 'VIDEO_HLS')
+      if (seq === runSeq)
+        await mountPlayer(address.streamUrl, seq, position, playing, address.assetType === 'VIDEO_HLS')
     },
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
-    isPlaying: () => player ? !player.paused : compatibilityPlaying,
+    isPlaying: () => (player ? !player.paused : compatibilityPlaying),
     onStartupTimeout: () => {
       if (seq !== runSeq) return
       if (activeAsset === 'ORIGINAL') void beginTranscode(seq)
       else void playbackSession?.recover('timeout')
     },
-    onFailure: message => {
+    onFailure: (message) => {
       if (seq !== runSeq) return
       if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL') {
         void beginTranscode(seq)
-      } else { errorText.value = message; loading.value = false }
+      } else {
+        errorText.value = message
+        loading.value = false
+      }
     },
   })
   await playbackSession.start()
@@ -278,14 +314,22 @@ async function beginTranscode(seq: number) {
 async function pollProbe(seq: number) {
   if (compatibilityStarted || seq !== runSeq) return
   try {
-    const result = await mobileDriveApi.videoProbe(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
+    const result = await mobileDriveApi.videoProbe(
+      props.node.spaceId,
+      props.node.id,
+      props.versionId ?? props.node.currentVersionId ?? undefined,
+    )
     if (seq !== runSeq) return
     if (result.status === 'PENDING' || result.status === 'PROCESSING') {
-      probeTimer = setTimeout(() => { void pollProbe(seq) }, 2500)
+      probeTimer = setTimeout(() => {
+        void pollProbe(seq)
+      }, 2500)
     } else if (needsVideoCompatibility(result, containerRef.value?.querySelector('video'))) {
       await beginTranscode(seq)
     }
-  } catch { /* The original video can play even when probing is unavailable. */ }
+  } catch {
+    /* The original video can play even when probing is unavailable. */
+  }
 }
 
 function resumeVideoFromSaved() {
@@ -364,7 +408,8 @@ async function handleRetryTranscode() {
   try {
     activeAsset = 'ORIGINAL'
     const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    if (progressiveVideo) await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true)
+    if (progressiveVideo)
+      await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true)
     else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
     showToast('已重新提交转码任务')
     await pollTranscode(seq)
@@ -394,18 +439,20 @@ onBeforeUnmount(() => {
 
 // Touch gesture overlay handlers
 function onGestureTouchStart(e: TouchEvent) {
+  gestureTracking = false
   if (locked.value || !player || e.touches.length !== 1) return
   // 忽略点击在 xgplayer 任意控件（含中央播放键 xg-start、底部控制栏、图标、按钮）上的触控
   const target = e.target as HTMLElement | null
   if (
     target?.closest(
-      '.xgplayer-controls, .xgplayer-start, xg-controls, xg-start, xg-icon, .xg-options-list, button',
+      '.xgplayer-controls, .xgplayer-start, xg-controls, xg-start, xg-icon, .xg-options-list, .viewer-rate-menu, button',
     )
   ) {
     return
   }
 
   const t = e.touches[0]!
+  gestureTracking = true
   touchStartX = t.clientX
   touchStartY = t.clientY
   gestureMode = ''
@@ -428,7 +475,7 @@ function onGestureTouchStart(e: TouchEvent) {
 }
 
 function onGestureTouchMove(e: TouchEvent) {
-  if (locked.value || !player || e.touches.length !== 1 || speedBoosting) return
+  if (!gestureTracking || locked.value || !player || e.touches.length !== 1 || speedBoosting) return
   const t = e.touches[0]!
   const dx = t.clientX - touchStartX
   const dy = t.clientY - touchStartY
@@ -467,6 +514,7 @@ function onGestureTouchMove(e: TouchEvent) {
 }
 
 function onGestureTouchEnd() {
+  gestureTracking = false
   clearLongPress()
   if (speedBoosting && player) {
     speedBoosting = false
@@ -485,13 +533,17 @@ function onGestureTouchEnd() {
 </script>
 
 <template>
-  <div class="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden">
+  <div
+    class="viewer-video-stage relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden"
+  >
     <!-- 蜂窝流量提醒 -->
     <div
       v-if="needsCellularConfirm"
       class="mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3 backdrop-blur"
     >
-      <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
+      <div
+        class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300"
+      >
         <WifiOff :size="20" />
       </div>
       <p class="text-sm font-semibold">当前处于移动网络</p>
@@ -499,10 +551,7 @@ function onGestureTouchEnd() {
         该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
       </p>
       <div class="flex gap-2 pt-1">
-        <IosButton block size="small" round plain @click="emit('download')">下载</IosButton>
-        <IosButton block size="small" round type="primary" @click="startVideoFlow(true)">
-          继续播放
-        </IosButton>
+        <IosButton block size="small" round type="primary" @click="startVideoFlow(true)">继续播放</IosButton>
       </div>
     </div>
 
@@ -520,8 +569,10 @@ function onGestureTouchEnd() {
       <p class="text-sm font-medium">
         {{ transcodeAsset.status === 'PENDING' ? '视频正在排队准备…' : '正在准备视频…' }}
       </p>
-      <p class="text-xs text-white/70">{{ progressiveVideo ? '首段就绪后即可播放' : '处理完成后即可播放' }}</p>
-      <IosButton size="small" round plain type="primary" @click="emit('download')">下载原视频</IosButton>
+      <p class="text-xs text-white/70">
+        {{ progressiveVideo ? '首段就绪后即可播放' : '处理完成后即可播放' }}
+      </p>
+      <p class="text-xs text-white/60">也可使用底部工具栏下载原视频</p>
     </div>
 
     <div
@@ -548,16 +599,13 @@ function onGestureTouchEnd() {
             <span>重试转码</span>
           </span>
         </IosButton>
-        <IosButton block size="small" round type="primary" @click="emit('download')">
-          下载视频
-        </IosButton>
       </div>
     </div>
 
     <!-- xgplayer 挂载容器 + 手势控制层 -->
     <div
       v-show="streamReady"
-      class="relative w-full flex-1 min-h-0 flex items-center justify-center"
+      class="viewer-video-player relative w-full flex-1 min-h-0 flex items-center justify-center"
       @touchstart.passive="onGestureTouchStart"
       @touchmove.passive="onGestureTouchMove"
       @touchend.passive="onGestureTouchEnd"
@@ -583,21 +631,21 @@ function onGestureTouchEnd() {
       <!-- 跨端播放进度接力提示 -->
       <div
         v-if="resumePromptSec !== null"
-        class="absolute bottom-20 right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-2 rounded-xl bg-black/80 px-3.5 py-2 text-xs text-white shadow-lg backdrop-blur border border-white/15"
+        class="absolute top-3 right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-2 rounded-2xl bg-black/80 px-3.5 py-2 text-xs text-white shadow-lg backdrop-blur border border-white/15"
         role="status"
         @click.stop
       >
         <span>{{ formatResumePrompt('VIDEO', resumePromptSec) }}</span>
         <button
           type="button"
-          class="rounded-full bg-primary px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground"
+          class="min-h-11 rounded-full bg-primary px-4 text-xs font-medium text-primary-foreground"
           @click="resumeVideoFromSaved"
         >
           跳转
         </button>
         <button
           type="button"
-          class="text-white/70 px-1"
+          class="viewer-icon-button text-white/70"
           aria-label="关闭提示"
           @click="resumePromptSec = null"
         >
@@ -608,40 +656,48 @@ function onGestureTouchEnd() {
       <!-- 防误触锁屏按钮 -->
       <button
         type="button"
-        class="absolute left-3 top-1/2 -translate-y-1/2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur active:bg-black/80"
+        class="viewer-video-lock viewer-icon-button absolute left-4 bottom-20 z-10 bg-black/55 text-white backdrop-blur"
         :aria-label="locked ? '解锁手势' : '锁定手势防误触'"
+        :aria-pressed="locked"
         @click.stop="locked = !locked"
       >
-        <Lock v-if="locked" :size="16" />
-        <Unlock v-else :size="16" />
+        <Lock v-if="locked" :size="22" />
+        <Unlock v-else :size="22" />
       </button>
 
       <!-- 移动端触控友好倍速切换按钮与弹层 -->
-      <div class="absolute right-3 top-1/2 -translate-y-1/2 z-10 flex flex-col items-end gap-1.5" @click.stop>
+      <div class="viewer-speed-control absolute right-4 bottom-20 z-10 flex flex-col items-end gap-1.5" @click.stop>
         <button
           type="button"
-          class="rounded-full bg-black/60 px-2.5 py-1 text-xs font-medium text-white backdrop-blur active:bg-black/80 tabular-nums"
+          class="viewer-speed-button min-h-12 min-w-16 rounded-full bg-black/60 px-4 text-sm font-medium text-white backdrop-blur active:bg-black/80 tabular-nums"
           aria-label="切换播放倍速"
+          :aria-expanded="rateMenuOpen"
           @click="rateMenuOpen = !rateMenuOpen"
         >
           {{ currentRate }}x
         </button>
 
-        <div
-          v-if="rateMenuOpen"
-          class="flex flex-col rounded-xl bg-black/80 p-1 text-xs text-white shadow-lg backdrop-blur border border-white/10"
-        >
-          <button
-            v-for="r in VIDEO_RATES"
-            :key="r"
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-center tabular-nums"
-            :class="currentRate === r ? 'bg-primary text-primary-foreground font-semibold' : 'active:bg-white/15'"
-            @click="applyPlaybackRate(r)"
+        <Transition name="m-slide-up">
+          <div
+            v-if="rateMenuOpen"
+            ref="rateMenuRef"
+            class="viewer-rate-menu flex flex-col rounded-2xl bg-black/90 p-1.5 text-sm text-white shadow-lg backdrop-blur border border-white/10"
           >
-            {{ r }}x
-          </button>
-        </div>
+            <button
+              v-for="r in VIDEO_RATES"
+              :key="r"
+              type="button"
+              class="min-h-11 min-w-20 rounded-xl px-5 py-2 text-center tabular-nums"
+              :class="
+                currentRate === r ? 'bg-primary text-primary-foreground font-semibold' : 'active:bg-white/15'
+              "
+              :aria-pressed="currentRate === r"
+              @click="applyPlaybackRate(r)"
+            >
+              {{ r }}x
+            </button>
+          </div>
+        </Transition>
       </div>
     </div>
   </div>

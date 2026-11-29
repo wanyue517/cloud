@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { smoothScrollTo } from '@/lib/motion'
 import { kPage } from 'konsta/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -337,7 +338,7 @@ function isAbortError(err: unknown): boolean {
 async function scrollBreadcrumbsToEnd() {
   await nextTick()
   if (breadcrumbRef.value) {
-    breadcrumbRef.value.scrollLeft = breadcrumbRef.value.scrollWidth
+    smoothScrollTo(breadcrumbRef.value, breadcrumbRef.value.scrollTop, breadcrumbRef.value.scrollWidth)
   }
 }
 
@@ -1148,7 +1149,7 @@ async function confirmTrashNode(node: DriveNode) {
   <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部空间切换栏 / 多选顶栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur safe-top">
-      <div v-if="selecting" class="flex h-14 items-center justify-between gap-2 px-3.5 py-3">
+      <div v-if="selecting" class="flex h-16 items-center justify-between gap-2 px-3.5 py-3">
         <button
           type="button"
           class="rounded-lg px-2 py-1 text-sm text-muted-foreground active:bg-accent"
@@ -1168,22 +1169,23 @@ async function confirmTrashNode(node: DriveNode) {
         </button>
       </div>
 
-      <div v-else class="flex items-center justify-between gap-2 px-3.5 py-2.5">
+      <div v-else class="flex h-16 items-center justify-between gap-2 px-3.5 py-2">
         <button
           type="button"
-          class="flex items-center gap-2 min-w-0 rounded-xl px-2 py-1 -ml-2 active:bg-accent"
+          class="ios-space-switcher flex min-h-12 items-center gap-2.5 min-w-0 rounded-2xl px-2 py-1 -ml-2 active:bg-accent"
+          aria-label="切换空间"
           @click="switcherOpen = true"
         >
           <span
-            class="flex h-7 w-7 items-center justify-center rounded-lg text-white shrink-0"
+            class="flex h-10 w-10 items-center justify-center rounded-xl text-white shrink-0"
             :style="{ backgroundColor: currentSpace?.color || '#2563eb' }"
           >
-            <Users v-if="currentSpace?.kind === 'SHARED'" :size="15" />
-            <Folder v-else :size="15" />
+            <Users v-if="currentSpace?.kind === 'SHARED'" :size="22" />
+            <Folder v-else :size="22" />
           </span>
           <div class="min-w-0 text-left">
             <div class="flex items-center gap-1">
-              <span class="text-sm font-semibold truncate max-w-[160px]">
+              <span class="text-base font-semibold truncate max-w-[160px]">
                 {{ currentSpace?.name || (spacesState.loading ? '加载中…' : '选择空间') }}
               </span>
               <ChevronDown :size="15" class="text-muted-foreground shrink-0" />

@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--base', default='http://127.0.0.1:3102/m')
 parser.add_argument('--channel', default='msedge')
 parser.add_argument('--out', default='test-results/mobile-konsta')
+parser.add_argument('--diagnose-scroll', action='store_true')
 args = parser.parse_args()
 out = Path(args.out)
 out.mkdir(parents=True, exist_ok=True)
@@ -70,6 +71,8 @@ async def main():
         page = await c.new_page()
         page.on('pageerror', lambda e: report['errors'].append(str(e)))
         routes = ['/home', '/files/1', '/files/1/folders/10', '/shared', '/shared/received/1', '/me', '/search', '/tasks', '/messages', '/private', '/trash', '/photos', '/offline', '/tools/doc-scan', '/settings/profile', '/settings/security', '/settings/appearance', '/settings/files', '/settings/network', '/settings/photo-backup', '/settings/server', '/admin-overview', '/qr-confirm', '/s/fixture', '/404']
+        if args.diagnose_scroll:
+            routes = ['/files/1', '/files/1/folders/10', '/shared', '/settings/appearance', '/messages', '/photos']
         for path in routes:
             await page.goto(args.base + path)
             await page.locator('.mobile-app').wait_for()
@@ -78,6 +81,12 @@ async def main():
             assert not await page.evaluate('document.documentElement.scrollWidth > innerWidth'), path + ' horizontal overflow'
             await page.screenshot(path=str(out / (path.strip('/').replace('/', '-') + '.png')), full_page=True)
             report['pages'].append(path)
+            if args.diagnose_scroll:
+                print(path, await page.evaluate("""() => ({height:innerHeight,scroll:document.documentElement.scrollHeight, elements:[...document.querySelectorAll('.k-app,.ios-tab-layout,.ios-tab-content,.ios-page,.ios-sheet')].map(e=>({class:e.className,top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height,bottom:e.getBoundingClientRect().bottom,visibility:getComputedStyle(e).visibility}))})"""), flush=True)
+
+        if args.diagnose_scroll:
+            await browser.close()
+            return
 
         # A closed sheet must not cast a shadow into the bottom of the viewport.
         await page.goto(args.base + '/files/1')

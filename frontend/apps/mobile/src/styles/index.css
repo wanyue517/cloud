@@ -1,5 +1,6 @@
 @import '@repo/ui/styles.css';
 @import 'konsta/vue/theme.css';
+@import './media-viewer.css';
 @source "../../../../packages/ui/src";
 
 :root {
@@ -19,6 +20,8 @@
   --accent-foreground: #161619;
   --glass: #f9f9fbd9;
   --floating-bottom: calc(18px + var(--safe-bottom));
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-balanced: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
 :root.dark {
@@ -42,9 +45,18 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
 }
 .mobile-app {
+  min-height: 100dvh;
   isolation: isolate;
   overflow-x: clip;
   background: var(--background);
+}
+html {
+  scroll-padding-top: calc(var(--safe-top) + 80px);
+}
+.ios-page,
+.ios-sheet,
+.media-preview {
+  -webkit-overflow-scrolling: touch;
 }
 .ios-page {
   position: relative !important;
@@ -333,10 +345,32 @@ body {
     background-position: -200% 0;
   }
 }
-.ios-motion-forward { animation: ios-page-forward 220ms cubic-bezier(.2,.8,.2,1); }
-.ios-motion-back { animation: ios-page-back 220ms cubic-bezier(.2,.8,.2,1); }
-@keyframes ios-page-forward { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } }
-@keyframes ios-page-back { from { opacity: 0; transform: translateX(-16px); } to { opacity: 1; transform: translateX(0); } }
+.ios-motion-forward {
+  animation: ios-page-forward 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ios-motion-back {
+  animation: ios-page-back 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes ios-page-forward {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes ios-page-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
 .ios-forward-enter-active,
 .ios-back-enter-active {
   transition:
@@ -445,6 +479,31 @@ body,
 .m-pop-leave-to {
   transform: scale(0.92);
   opacity: 0;
+}
+
+/* One motion policy for page navigation, sheets and component slide transitions. */
+.ios-motion-forward,
+.ios-motion-back {
+  animation-duration: 320ms;
+  animation-timing-function: var(--motion-ease);
+}
+.ios-sheet {
+  transition:
+    transform 340ms var(--motion-ease),
+    visibility 340ms;
+}
+.ios-forward-enter-active,
+.ios-back-enter-active,
+.m-slide-up-enter-active,
+.m-slide-up-leave-active,
+.m-slide-down-enter-active,
+.m-slide-down-leave-active {
+  transition:
+    transform 320ms var(--motion-ease),
+    opacity 260ms var(--motion-ease);
+}
+:is(.mobile-app, .ios-sheet, .media-preview) :where([class*='transition']) {
+  transition-timing-function: var(--motion-ease);
 }
 
 @media (prefers-reduced-motion: reduce) {
