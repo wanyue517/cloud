@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { kSheet } from 'konsta/vue'
 import { X } from '@lucide/vue'
 import { onKeyStroke } from '@vueuse/core'
@@ -17,6 +17,20 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ 'update:open': [value: boolean]; close: [] }>()
 const panel = ref<HTMLElement>()
+const animatedOpen = ref(false)
+let mounted = false
+let openingFrame = 0
+onMounted(() => {
+  mounted = true
+  // Paint the closed position first, including sheets mounted already open.
+  openingFrame = requestAnimationFrame(() => {
+    openingFrame = requestAnimationFrame(() => { animatedOpen.value = props.open })
+  })
+})
+watch(() => props.open, (value) => {
+  if (mounted) animatedOpen.value = value
+})
+onBeforeUnmount(() => cancelAnimationFrame(openingFrame))
 let returnFocus: HTMLElement | null = null
 useOverlayLock(computed(() => props.open))
 function close() {
@@ -60,9 +74,9 @@ function trapFocus(event: KeyboardEvent) {
   <Teleport to="body">
     <div class="ios-sheet-layer" :inert="!open">
       <k-sheet
-        :opened="open"
+        :opened="animatedOpen"
         class="ios-sheet"
-        :class="{ 'ios-sheet-open': open }"
+        :class="{ 'ios-sheet-open': animatedOpen }"
         @backdropclick="closeOnOverlay && close()"
       >
         <div
