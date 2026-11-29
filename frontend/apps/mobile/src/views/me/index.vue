@@ -142,7 +142,7 @@ async function handleLogout() {
               </p>
               <span
                 v-if="userState.profile?.admin"
-                class="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-medium text-primary shrink-0"
+                class="rounded-full bg-primary/15 px-2 py-0.5 text-[12px] font-medium text-primary shrink-0"
               >
                 管理员
               </span>
@@ -167,7 +167,7 @@ async function handleLogout() {
               :style="{ width: `${quota.percent}%` }"
             />
           </div>
-          <div class="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
+          <div class="mt-1.5 flex items-center justify-between text-xs text-muted-foreground">
             <span>已使用 {{ quota.percent }}%</span>
             <span v-if="quota.level === 'danger'" class="text-destructive font-medium">空间即将耗尽，请及时清理</span>
             <span v-else-if="quota.level === 'warning'" class="text-amber-600 dark:text-amber-400 font-medium">空间使用率较高</span>

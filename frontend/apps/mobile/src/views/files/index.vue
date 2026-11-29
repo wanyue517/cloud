@@ -1248,7 +1248,7 @@ async function confirmTrashNode(node: DriveNode) {
               </span>
               <ChevronDown :size="15" class="text-muted-foreground shrink-0" />
             </div>
-            <p v-if="currentSpace?.kind === 'SHARED'" class="text-[10px] text-primary leading-tight">
+            <p v-if="currentSpace?.kind === 'SHARED'" class="text-[12px] text-primary leading-tight">
               共享 · {{ roleLabel(currentSpace.role) }}
             </p>
           </div>
@@ -1530,7 +1530,7 @@ async function confirmTrashNode(node: DriveNode) {
               <NodeThumb :node="node" variant="grid" class="!rounded-none !aspect-[4/3]" />
               <span
                 v-if="node.nodeType !== 'FOLDER'"
-                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[10px] leading-tight text-white backdrop-blur-sm"
+                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white backdrop-blur-sm"
               >
                 {{ formatBytes(node.size) }}
               </span>
@@ -1590,7 +1590,7 @@ async function confirmTrashNode(node: DriveNode) {
           @click="openBatchPicker('MOVE')"
         >
           <FolderInput :size="18" />
-          <span class="text-[11px]">移动</span>
+          <span class="text-xs">移动</span>
         </button>
 
         <button
@@ -1600,7 +1600,7 @@ async function confirmTrashNode(node: DriveNode) {
           @click="openBatchPicker('COPY')"
         >
           <Copy :size="18" />
-          <span class="text-[11px]">复制</span>
+          <span class="text-xs">复制</span>
         </button>
 
         <button
@@ -1610,7 +1610,7 @@ async function confirmTrashNode(node: DriveNode) {
           @click="executeBatchZipDownload"
         >
           <Download :size="18" />
-          <span class="text-[11px]">打包下载</span>
+          <span class="text-xs">打包下载</span>
         </button>
 
         <button
@@ -1621,7 +1621,7 @@ async function confirmTrashNode(node: DriveNode) {
           @click="executeBatchDelete"
         >
           <Trash2 :size="18" />
-          <span class="text-[11px]">删除</span>
+          <span class="text-xs">删除</span>
         </button>
       </div>
     </div>

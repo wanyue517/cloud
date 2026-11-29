@@ -65,7 +65,7 @@ function onCreate() {
               <span class="text-sm font-medium truncate text-foreground">{{ sp.name }}</span>
               <span
                 v-if="sp.kind === 'SHARED'"
-                class="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary shrink-0"
+                class="rounded bg-primary/15 px-1.5 py-0.5 text-[12px] font-medium text-primary shrink-0"
               >
                 共享 · {{ roleLabel(sp.role) }}
               </span>

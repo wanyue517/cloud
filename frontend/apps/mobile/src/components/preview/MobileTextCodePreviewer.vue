@@ -137,7 +137,7 @@ function increaseFont() {
     <!-- 文本/代码工具条 -->
     <div class="flex items-center justify-between gap-2 border-b border-border bg-card/80 px-3 py-1.5 shrink-0 text-xs">
       <div class="flex items-center gap-1.5">
-        <span class="rounded bg-muted px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
+        <span class="rounded bg-muted px-2 py-0.5 text-xs font-mono text-muted-foreground">
           {{ language }}
         </span>
         <button
@@ -160,7 +160,7 @@ function increaseFont() {
         >
           <Minus :size="13" />
         </button>
-        <span class="w-6 text-center text-[11px] text-muted-foreground">{{ fontSize }}</span>
+        <span class="w-6 text-center text-xs text-muted-foreground">{{ fontSize }}</span>
         <button
           type="button"
           class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground active:bg-accent"
@@ -192,7 +192,7 @@ function increaseFont() {
         placeholder="输入页内搜索关键词…"
         class="flex-1 min-w-0 rounded-lg border border-input bg-background px-2.5 py-1 text-xs text-foreground focus:outline-none"
       />
-      <span v-if="keyword.trim()" class="text-[11px] text-muted-foreground shrink-0">
+      <span v-if="keyword.trim()" class="text-xs text-muted-foreground shrink-0">
         {{ matchCount }} 处
       </span>
       <button

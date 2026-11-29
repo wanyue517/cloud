@@ -120,12 +120,12 @@ async function handleRestore(ver: FileVersion) {
                   <span class="text-sm font-semibold text-foreground">v{{ ver.number }}</span>
                   <span
                     v-if="props.node?.currentVersionId === ver.id"
-                    class="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                    class="rounded-full bg-primary/10 px-2 py-0.5 text-[12px] font-medium text-primary"
                   >
                     当前版本
                   </span>
                 </div>
-                <p class="text-[11px] text-muted-foreground mt-0.5">
+                <p class="text-xs text-muted-foreground mt-0.5">
                   {{ formatBytes(ver.size) }} · {{ formatDateTime(ver.createdAt) }}
                   <template v-if="ver.createdByName"> · {{ ver.createdByName }}</template>
                 </p>

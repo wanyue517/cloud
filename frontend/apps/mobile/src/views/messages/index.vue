@@ -89,7 +89,7 @@ async function openMessage(msg: MessageItem) {
               >
                 {{ msg.title }}
               </p>
-              <span class="text-[11px] text-muted-foreground shrink-0">
+              <span class="text-xs text-muted-foreground shrink-0">
                 {{ formatRelativeTime(msg.createdAt) }}
               </span>
             </div>

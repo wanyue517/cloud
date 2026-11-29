@@ -393,7 +393,7 @@ function stepMatch(delta: number) {
         <span class="font-medium text-foreground tabular-nums">
           {{ totalPages > 0 ? `${currentPage} / ${totalPages}` : '—' }}
         </span>
-        <span v-if="props.slideMode" class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+        <span v-if="props.slideMode" class="rounded bg-primary/10 px-1.5 py-0.5 text-[12px] text-primary">
           建议横屏阅读
         </span>
       </div>
@@ -407,7 +407,7 @@ function stepMatch(delta: number) {
         >
           <Minus :size="13" />
         </button>
-        <span class="w-10 text-center text-[11px] text-muted-foreground tabular-nums">
+        <span class="w-10 text-center text-xs text-muted-foreground tabular-nums">
           {{ Math.round(zoomScale * 100) }}%
         </span>
         <button
@@ -461,7 +461,7 @@ function stepMatch(delta: number) {
         {{ searching ? '搜索中' : '搜索' }}
       </button>
       <template v-if="matchedPages.length > 0">
-        <span class="text-[11px] text-muted-foreground shrink-0 tabular-nums">
+        <span class="text-xs text-muted-foreground shrink-0 tabular-nums">
           {{ activeMatchIdx + 1 }}/{{ matchedPages.length }}
         </span>
         <button type="button" class="p-1 text-muted-foreground" @click="stepMatch(-1)">
@@ -490,7 +490,7 @@ function stepMatch(delta: number) {
       <div class="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
-          class="rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
+          class="rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
           @click="jumpToPage(resumePromptPage)"
         >
           跳转

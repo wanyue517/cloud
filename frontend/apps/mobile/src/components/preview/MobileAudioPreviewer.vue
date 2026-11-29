@@ -119,7 +119,7 @@ function cycleRate() {
         <div class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            class="rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
+            class="rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
             @click="resumeAudioFromSaved"
           >
             跳转
@@ -145,7 +145,7 @@ function cycleRate() {
           class="w-full accent-primary"
           @input="e => seekAudioTo(Number((e.target as HTMLInputElement).value))"
         />
-        <div class="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+        <div class="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
           <span>{{ formatMediaTime(audioState.currentTime) }}</span>
           <span>{{ formatMediaTime(audioState.duration) }}</span>
         </div>

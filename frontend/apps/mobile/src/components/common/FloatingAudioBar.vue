@@ -38,7 +38,7 @@ const barStyle = computed(() => ({
 
         <div class="flex-1 min-w-0">
           <p class="text-xs font-medium text-foreground truncate">{{ audioState.track.name }}</p>
-          <p class="text-[10px] text-muted-foreground tabular-nums">
+          <p class="text-[12px] text-muted-foreground tabular-nums">
             {{ formatMediaTime(audioState.currentTime) }} / {{ formatMediaTime(audioState.duration) }}
           </p>
         </div>

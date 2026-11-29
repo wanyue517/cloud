@@ -244,7 +244,7 @@ onMounted(() => {
         >
           <div class="flex items-center justify-between px-1.5">
             <h2 class="text-xs font-semibold text-foreground">{{ group.label }}</h2>
-            <span class="text-[11px] text-muted-foreground tabular-nums">{{ group.items.length }} 项</span>
+            <span class="text-xs text-muted-foreground tabular-nums">{{ group.items.length }} 项</span>
           </div>
 
           <div class="grid grid-cols-3 gap-1">
@@ -260,7 +260,7 @@ onMounted(() => {
               <!-- 视频时长；播放标识统一由缩略图居中展示。 -->
               <span
                 v-if="item.mediaType === 'VIDEO' && item.durationSeconds"
-                class="pointer-events-none absolute bottom-1 right-1 inline-flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white tabular-nums"
+                class="pointer-events-none absolute bottom-1 right-1 inline-flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-[12px] text-white tabular-nums"
               >
                 {{ formatMediaTime(item.durationSeconds) }}
               </span>

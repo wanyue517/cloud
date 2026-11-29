@@ -319,8 +319,8 @@ function matchBadge(source: SearchHit['matchSource']): string {
                   </template>
                 </p>
 
-                <div class="flex items-center flex-wrap gap-1.5 mt-1 text-[11px] text-muted-foreground">
-                  <span class="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary font-medium">
+                <div class="flex items-center flex-wrap gap-1.5 mt-1 text-xs text-muted-foreground">
+                  <span class="rounded bg-primary/10 px-1.5 py-0.5 text-[12px] text-primary font-medium">
                     {{ matchBadge(hit.matchSource) }}
                   </span>
                   <span>{{ hit.spaceName }}</span>

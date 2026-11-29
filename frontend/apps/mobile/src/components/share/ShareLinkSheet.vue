@@ -165,7 +165,7 @@ function copyWechatCode() {
         <div v-else class="flex h-36 w-36 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
           <QrCode :size="40" />
         </div>
-        <p class="text-[11px] text-muted-foreground">长按二维码可保存图片或直接转发好友</p>
+        <p class="text-xs text-muted-foreground">长按二维码可保存图片或直接转发好友</p>
 
         <div class="w-full rounded-xl bg-background border border-border px-3 py-2 text-left text-xs space-y-1">
           <p class="font-medium text-foreground break-all">{{ fullShareUrl }}</p>
@@ -241,7 +241,7 @@ function copyWechatCode() {
       <div class="flex items-center justify-between rounded-xl border border-border bg-background px-3.5 py-2.5">
         <div>
           <p class="text-sm font-medium text-foreground">允许访客下载</p>
-          <p class="text-[11px] text-muted-foreground">关闭后仅允许在线预览</p>
+          <p class="text-xs text-muted-foreground">关闭后仅允许在线预览</p>
         </div>
         <IosSwitch v-model="allowDownload" size="22" />
       </div>

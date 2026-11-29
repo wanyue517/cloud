@@ -301,7 +301,7 @@ function handleConfirm() {
               <p class="text-sm font-medium truncate text-foreground">{{ folder.name }}</p>
               <p
                 v-if="isFolderPickBlocked(folder.id, targetSpaceId, props.sourceSpaceId, excludedSet)"
-                class="text-[11px] text-muted-foreground"
+                class="text-xs text-muted-foreground"
               >
                 不可选入自身目录
               </p>

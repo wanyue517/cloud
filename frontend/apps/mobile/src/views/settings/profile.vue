@@ -116,7 +116,7 @@ async function saveProfile() {
         >
           <img v-if="avatarUrl" :src="avatarSrc" :alt="displayName" class="h-full w-full object-cover" />
           <span v-else>{{ initials }}</span>
-          <span class="absolute bottom-0 inset-x-0 bg-black/50 py-1 text-[10px] text-white flex items-center justify-center gap-0.5">
+          <span class="absolute bottom-0 inset-x-0 bg-black/50 py-1 text-[12px] text-white flex items-center justify-center gap-0.5">
             <Camera :size="11" />
             <span>{{ uploading ? '上传中' : '更换' }}</span>
           </span>

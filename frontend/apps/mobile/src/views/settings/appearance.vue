@@ -72,7 +72,7 @@ function setAccent(key: keyof typeof accentColors) {
             >
               <Check v-if="theme.accent === opt.key" :size="16" :stroke-width="2.5" />
             </span>
-            <span class="text-[11px]" :class="theme.accent === opt.key ? 'text-foreground font-medium' : 'text-muted-foreground'">
+            <span class="text-xs" :class="theme.accent === opt.key ? 'text-foreground font-medium' : 'text-muted-foreground'">
               {{ opt.name }}
             </span>
           </button>

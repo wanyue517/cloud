@@ -148,7 +148,7 @@ async function handleSubmit() {
             @input="fieldErrors.email = ''"
           />
         </div>
-        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.email }}</p>
+        <p class="min-h-5 text-xs text-destructive" aria-live="polite">{{ fieldErrors.email }}</p>
       </div>
 
       <div class="space-y-1.5">
@@ -183,7 +183,7 @@ async function handleSubmit() {
             {{ cooldown.isCoolingDown.value ? `${cooldown.secondsLeft.value}s` : '获取验证码' }}
           </IosButton>
         </div>
-        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.code }}</p>
+        <p class="min-h-5 text-xs text-destructive" aria-live="polite">{{ fieldErrors.code }}</p>
       </div>
 
       <div class="space-y-1.5">
@@ -212,7 +212,7 @@ async function handleSubmit() {
             <Eye v-else :size="16" />
           </button>
         </div>
-        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.newPassword }}</p>
+        <p class="min-h-5 text-xs text-destructive" aria-live="polite">{{ fieldErrors.newPassword }}</p>
       </div>
 
       <div class="space-y-1.5">
@@ -232,7 +232,7 @@ async function handleSubmit() {
             @input="fieldErrors.confirmPassword = ''"
           />
         </div>
-        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.confirmPassword }}</p>
+        <p class="min-h-5 text-xs text-destructive" aria-live="polite">{{ fieldErrors.confirmPassword }}</p>
       </div>
 
       <IosButton

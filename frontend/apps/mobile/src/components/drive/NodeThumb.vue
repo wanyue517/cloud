@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
 
     <span
       v-if="props.variant === 'grid' && iconMeta.badge && !thumbUrl"
-      class="absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium text-foreground shadow-xs"
+      class="absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[12px] font-medium text-foreground shadow-xs"
     >
       {{ iconMeta.badge }}
     </span>

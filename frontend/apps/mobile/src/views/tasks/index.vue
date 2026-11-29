@@ -144,7 +144,7 @@ const sessionLabels: Record<string, string> = {
             @click="activeTab = tab.key"
           >
             {{ tab.label }}
-            <span v-if="tab.count > 0" class="ml-0.5 text-[10px] opacity-80">({{ tab.count }})</span>
+            <span v-if="tab.count > 0" class="ml-0.5 text-[12px] opacity-80">({{ tab.count }})</span>
           </button>
         </div>
       </div>
@@ -232,7 +232,7 @@ const sessionLabels: Record<string, string> = {
               </p>
             </div>
             <span
-              class="rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0"
+              class="rounded-full px-2 py-0.5 text-xs font-medium shrink-0"
               :class="
                 item.status === 'completed'
                   ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
@@ -323,7 +323,7 @@ const sessionLabels: Record<string, string> = {
                 <p class="text-xs text-muted-foreground mt-0.5">
                   {{ formatBytes(session.size) }} · 分片 {{ session.received?.length ?? 0 }}/{{ session.chunkCount }} · {{ sessionLabels[session.status] || session.status }}
                 </p>
-                <p v-if="session.expiresAt" class="text-[11px] text-muted-foreground mt-0.5">
+                <p v-if="session.expiresAt" class="text-xs text-muted-foreground mt-0.5">
                   过期时间：{{ formatDateTime(session.expiresAt) }}
                 </p>
               </div>

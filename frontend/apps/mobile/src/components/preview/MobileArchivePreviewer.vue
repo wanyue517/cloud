@@ -140,7 +140,7 @@ function downloadExtracted() {
   <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 归档信息与面包屑 -->
     <div class="border-b border-border bg-card/80 px-3.5 py-2 shrink-0 space-y-1.5">
-      <div class="flex items-center justify-between text-[11px] text-muted-foreground">
+      <div class="flex items-center justify-between text-xs text-muted-foreground">
         <span>{{ formatName || 'ARCHIVE' }} · 共 {{ totalEntries }} 项</span>
         <span v-if="truncated" class="text-amber-600 dark:text-amber-400">条目过多已截断展示</span>
       </div>

@@ -170,7 +170,7 @@ async function cancelPendingInvite(id: string) {
                 <p class="text-sm font-medium truncate text-foreground">
                   {{ m.displayName || m.email }}
                 </p>
-                <p class="text-[11px] text-muted-foreground truncate">{{ m.email }}</p>
+                <p class="text-xs text-muted-foreground truncate">{{ m.email }}</p>
               </div>
 
               <div class="flex items-center gap-1.5 shrink-0">
@@ -184,7 +184,7 @@ async function cancelPendingInvite(id: string) {
                   <option value="EDITOR">可编辑</option>
                   <option value="MANAGER">管理员</option>
                 </select>
-                <span v-else class="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                <span v-else class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
                   {{ roleLabel(m.role) }}
                 </span>
 

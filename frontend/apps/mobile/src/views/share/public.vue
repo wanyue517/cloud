@@ -250,7 +250,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         </span>
         <div class="min-w-0">
           <p class="text-sm font-semibold truncate text-foreground">Cloudlane 公开分享</p>
-          <p v-if="meta?.ownerName" class="text-[11px] text-muted-foreground truncate">
+          <p v-if="meta?.ownerName" class="text-xs text-muted-foreground truncate">
             来自 {{ meta.ownerName }}
           </p>
         </div>
@@ -361,7 +361,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         <div class="border-b border-border bg-card/80 px-4 py-3 flex items-center justify-between gap-2">
           <div class="min-w-0">
             <p class="text-sm font-semibold truncate text-foreground">{{ meta.nodeName }}</p>
-            <p class="text-[11px] text-muted-foreground">
+            <p class="text-xs text-muted-foreground">
               {{ meta.expiresAt ? `有效期至 ${formatDateTime(meta.expiresAt)}` : '永久有效' }}
             </p>
           </div>

@@ -226,7 +226,7 @@ async function handleDownload() {
 
           <div class="min-w-0 flex-1">
             <p class="text-sm font-medium truncate">{{ props.node.name }}</p>
-            <p class="text-[11px] opacity-70 truncate">{{ counterText }}</p>
+            <p class="text-xs opacity-70 truncate">{{ counterText }}</p>
           </div>
 
           <button
@@ -386,17 +386,17 @@ async function handleDownload() {
 
             <button type="button" class="viewer-action-button" @click="emit('share', props.node)">
               <Share2 :size="22" />
-              <span class="text-[11px]">分享</span>
+              <span class="text-xs">分享</span>
             </button>
 
             <button type="button" class="viewer-action-button" :disabled="favoriteBusy" :aria-busy="favoriteBusy" @click="emit('toggle-favorite', props.node)">
               <Loader2 v-if="favoriteBusy" :size="22" class="animate-spin" /><Star v-else :size="22" :class="props.favorite ? 'text-amber-500 fill-amber-500' : ''" />
-              <span class="text-[11px]">{{ props.favorite ? '已收藏' : '收藏' }}</span>
+              <span class="text-xs">{{ props.favorite ? '已收藏' : '收藏' }}</span>
             </button>
 
             <button type="button" class="viewer-action-button" @click="emit('detail', props.node)">
               <Info :size="22" />
-              <span class="text-[11px]">详情</span>
+              <span class="text-xs">详情</span>
             </button>
           </div>
         </footer>

@@ -265,12 +265,12 @@ function clientBadge(clientType: string): string {
             <div class="flex-1 min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <p class="text-sm font-medium text-foreground truncate">{{ item.deviceName }}</p>
-                <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                <span class="rounded bg-muted px-1.5 py-0.5 text-[12px] text-muted-foreground">
                   {{ clientBadge(item.clientType) }}
                 </span>
                 <span
                   v-if="item.current"
-                  class="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+                  class="rounded bg-primary/15 px-1.5 py-0.5 text-[12px] font-medium text-primary"
                 >
                   当前设备
                 </span>
@@ -278,7 +278,7 @@ function clientBadge(clientType: string): string {
               <p class="mt-1 text-xs text-muted-foreground">
                 IP：{{ item.ipAddress || '未知' }}
               </p>
-              <p class="text-[11px] text-muted-foreground">
+              <p class="text-xs text-muted-foreground">
                 最近活跃：{{ formatDateTime(item.lastUsedAt || item.createdAt) }}
               </p>
             </div>

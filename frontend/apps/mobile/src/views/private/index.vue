@@ -510,7 +510,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
               <p class="mt-1.5 text-xs font-medium text-foreground line-clamp-2 break-all leading-snug px-0.5">
                 {{ node.name }}
               </p>
-              <p class="mt-0.5 text-[10px] text-muted-foreground truncate px-0.5">
+              <p class="mt-0.5 text-[12px] text-muted-foreground truncate px-0.5">
                 {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
               </p>
             </button>
@@ -607,7 +607,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
                 </span>
                 <div class="min-w-0">
                   <p class="text-sm font-medium truncate text-foreground">{{ sp.name }}</p>
-                  <p class="text-[11px] text-muted-foreground">点击进入浏览与上传</p>
+                  <p class="text-xs text-muted-foreground">点击进入浏览与上传</p>
                 </div>
               </div>
               <ChevronRight :size="16" class="text-muted-foreground shrink-0" />

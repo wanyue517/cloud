@@ -132,7 +132,7 @@ async function unfavoriteItem(node: DriveNode) {
           <UploadCloud :size="20" />
           <span
             v-if="mobileUi.activeUploadCount > 0"
-            class="absolute top-1 right-1 min-w-4 h-4 px-1 rounded-full bg-primary text-[10px] font-semibold text-primary-foreground flex items-center justify-center"
+            class="absolute top-1 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-[12px] font-semibold text-primary-foreground flex items-center justify-center"
           >
             {{ mobileUi.activeUploadCount }}
           </span>
@@ -147,7 +147,7 @@ async function unfavoriteItem(node: DriveNode) {
           <Bell :size="20" />
           <span
             v-if="mobileUi.unreadMessageCount > 0"
-            class="absolute top-1 right-1 min-w-4 h-4 px-1 rounded-full bg-destructive text-[10px] font-semibold text-destructive-foreground flex items-center justify-center"
+            class="absolute top-1 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-destructive text-[12px] font-semibold text-destructive-foreground flex items-center justify-center"
           >
             {{ mobileUi.unreadMessageCount > 99 ? '99+' : mobileUi.unreadMessageCount }}
           </span>
@@ -192,8 +192,8 @@ async function unfavoriteItem(node: DriveNode) {
                   :node="{ id: item.nodeId, spaceId: item.spaceId, name: item.name, nodeType: item.nodeType }"
                   variant="list"
                 />
-                <p class="text-xs font-medium text-foreground truncate pr-4">{{ item.name }}</p>
-                <p class="text-[11px] text-muted-foreground truncate">{{ item.spaceName }}</p>
+                <p class="text-[15px] leading-[22px] font-medium text-foreground truncate">{{ item.name }}</p>
+                <p class="text-xs text-muted-foreground truncate">{{ item.spaceName }}</p>
               </button>
             </div>
           </div>
@@ -229,8 +229,8 @@ async function unfavoriteItem(node: DriveNode) {
               >
                 <NodeThumb :node="node" variant="list" />
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
-                  <p class="text-[11px] text-muted-foreground mt-0.5">
+                  <p class="text-[15px] leading-[22px] font-medium truncate text-foreground">{{ node.name }}</p>
+                  <p class="text-xs text-muted-foreground mt-0.5">
                     {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
                   </p>
                 </div>
@@ -274,8 +274,8 @@ async function unfavoriteItem(node: DriveNode) {
             >
               <NodeThumb :node="item" variant="list" />
               <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium truncate text-foreground">{{ item.name }}</p>
-                <p class="text-[11px] text-muted-foreground mt-0.5 truncate">
+                <p class="text-[15px] leading-[22px] font-medium truncate text-foreground">{{ item.name }}</p>
+                <p class="text-xs text-muted-foreground mt-0.5 truncate">
                   {{ item.spaceName }} · {{ formatBytes(item.size) }} · {{ formatRelativeTime(item.accessedAt) }}
                 </p>
               </div>

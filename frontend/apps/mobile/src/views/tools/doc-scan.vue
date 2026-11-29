@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
           class="relative aspect-[3/4] rounded-xl border border-border bg-card overflow-hidden"
         >
           <img :src="p.previewUrl" :alt="`第 ${idx + 1} 页`" class="w-full h-full object-cover" />
-          <span class="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white">
+          <span class="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[12px] text-white">
             P{{ idx + 1 }}
           </span>
           <button

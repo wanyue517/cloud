@@ -39,7 +39,7 @@ const emit = defineEmits<{
     </slot>
     <span
       v-if="props.badge > 0"
-      class="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-destructive text-destructive-foreground text-[11px] font-semibold flex items-center justify-center"
+      class="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-destructive text-destructive-foreground text-xs font-semibold flex items-center justify-center"
     >
       {{ props.badge > 99 ? '99+' : props.badge }}
     </span>
