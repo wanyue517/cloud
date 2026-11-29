@@ -272,7 +272,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             class="shared-card w-full flex items-center gap-3 text-left active:bg-accent/50"
             @click="router.push(`/shared/received/${item.id}`)"
           >
-            <span class="shared-card-icon bg-primary/10 text-primary">
+            <span class="shared-card-icon text-primary">
               <Folder :size="20" />
             </span>
             <div class="flex-1 min-w-0">
@@ -299,7 +299,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             :key="item.id"
             class="shared-card flex items-center gap-3"
           >
-            <span class="shared-card-icon bg-sky-500/10 text-sky-600 dark:text-sky-400">
+            <span class="shared-card-icon text-sky-600 dark:text-sky-400">
               <Users :size="20" />
             </span>
             <div class="flex-1 min-w-0">
@@ -336,7 +336,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             :key="link.id"
             class="shared-card flex items-center gap-3"
           >
-            <span class="shared-card-icon bg-primary/10 text-primary">
+            <span class="shared-card-icon text-primary">
               <Link2 :size="20" />
             </span>
             <div class="min-w-0 flex-1">
@@ -388,7 +388,7 @@ function linkStatusMeta(item: ShareLinkItem) {
   flex-shrink: 0;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  background: transparent;
 }
 .shared-card-title {
   min-width: 0;
