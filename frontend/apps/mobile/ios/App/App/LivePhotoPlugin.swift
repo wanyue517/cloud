@@ -5,16 +5,56 @@ import ImageIO
 import UniformTypeIdentifiers
 
 @objc(LivePhotoPlugin)
-public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate {
+public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     public let identifier = "LivePhotoPlugin"
     public let jsName = "LivePhoto"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "pick", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pickMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise)
     ]
+    private var exportCall: CAPPluginCall?
     private var pickerCall: CAPPluginCall?
+
+    @objc func exportFile(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard self.exportCall == nil, self.pickerCall == nil,
+                  let controller = self.bridge?.viewController, controller.presentedViewController == nil else {
+                call.reject("请关闭当前系统弹窗后重试"); return
+            }
+            guard let session = call.getString("sessionId"), UUID(uuidString: session) != nil,
+                  let name = call.getString("filename"), !name.isEmpty, name != ".", name != "..",
+                  name == (name as NSString).lastPathComponent else {
+                call.reject("文件路径无效"); return
+            }
+            do {
+                let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                let directory = cache.appendingPathComponent("cloudlane-export").appendingPathComponent(session).resolvingSymlinksInPath()
+                let url = directory.appendingPathComponent(name).resolvingSymlinksInPath()
+                guard url.deletingLastPathComponent() == directory, FileManager.default.fileExists(atPath: url.path) else {
+                    call.reject("待保存文件不存在"); return
+                }
+                let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+                picker.delegate = self
+                self.exportCall = call
+                controller.present(picker, animated: true)
+            } catch { call.reject("无法打开文件保存面板") }
+        }
+    }
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let call = exportCall
+        exportCall = nil
+        call?.resolve(["saved": !urls.isEmpty])
+    }
+
+    public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let call = exportCall
+        exportCall = nil
+        call?.resolve(["saved": false])
+    }
     private var saving = false
     private var mixedSelection = false
     static let maxBytes = 64 * 1024 * 1024

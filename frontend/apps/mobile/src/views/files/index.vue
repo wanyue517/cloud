@@ -892,6 +892,7 @@ async function handleNodeAction(item: MobileActionItem) {
 
   switch (item.key) {
     case 'open':
+      longPressTriggered = false
       openNode(node)
       return
 
@@ -1140,8 +1141,8 @@ async function executeBatchZipDownload() {
   try {
     const job = await mobileDriveApi.createZipBatch(space.id, ids)
     const blob = await mobileDriveApi.downloadZipBatch(job.id)
-    triggerBlobDownload(blob, `${space.name}-${ids.length}项.zip`)
-    showToast('打包下载已开始')
+    await triggerBlobDownload(blob, `${space.name}-${ids.length}项.zip`)
+    showToast('打包文件已交付保存')
     exitSelectMode()
   } catch (err) {
     showToast(normalizeErrorMessage(err, '打包下载失败'))

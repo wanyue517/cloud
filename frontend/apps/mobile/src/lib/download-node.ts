@@ -18,12 +18,12 @@ export async function downloadNode(node: DriveNode, versionId?: string): Promise
           state = await mobileDriveApi.livePhoto(node, version)
         }
         if (state.status !== 'READY') throw new Error('实况仍在处理中，请稍后下载')
-        triggerBlobDownload(await mobileDriveApi.motionPhoto(node, version), `${stem}MP.jpg`)
+        await triggerBlobDownload(await mobileDriveApi.motionPhoto(node, version), `${stem}MP.jpg`)
       } else {
-        triggerBlobDownload(await mobileDriveApi.livePhotoOriginals(node, version), `${stem}.zip`)
+        await triggerBlobDownload(await mobileDriveApi.livePhotoOriginals(node, version), `${stem}.zip`)
       }
       return
     }
   }
-  triggerBlobDownload(await mobileDriveApi.downloadContent(node.spaceId, node.id, version), node.name)
+  await triggerBlobDownload(await mobileDriveApi.downloadContent(node.spaceId, node.id, version), node.name)
 }

@@ -203,7 +203,13 @@ export function buildNodeActions(
   return actions
 }
 
-export function triggerBlobDownload(blob: Blob, filename: string) {
+export async function triggerBlobDownload(blob: Blob, filename: string): Promise<void> {
+  const { Capacitor } = await import('@capacitor/core')
+  if (Capacitor.isNativePlatform()) {
+    const { saveNativeDownload } = await import('@/native/download')
+    await saveNativeDownload(blob, filename)
+    return
+  }
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

@@ -180,6 +180,7 @@ async function handleDownload() {
   try {
     showToast('正在准备下载…')
     await downloadNode(props.node, props.versionId)
+    showToast('下载已交付保存')
   } catch (err) {
     showToast(normalizeErrorMessage(err, '下载失败'))
   } finally {

@@ -120,7 +120,7 @@ async function openItem(item: ArchiveBrowserItem) {
       previewText.value = await blob.text()
       previewOpen.value = true
     } else {
-      triggerBlobDownload(blob, item.name)
+      await triggerBlobDownload(blob, item.name)
       showToast(`已提取并下载 ${item.name}`)
     }
   } catch (err) {
@@ -130,9 +130,10 @@ async function openItem(item: ArchiveBrowserItem) {
   }
 }
 
-function downloadExtracted() {
+async function downloadExtracted() {
   if (!previewBlob.value || !previewTitle.value) return
-  triggerBlobDownload(previewBlob.value, previewTitle.value)
+  try { await triggerBlobDownload(previewBlob.value, previewTitle.value); showToast('文件已交付保存') }
+  catch (error) { showToast(normalizeErrorMessage(error, '下载失败')) }
 }
 </script>
 

@@ -221,7 +221,7 @@ async function downloadItem(item: { id?: string; name: string }) {
     const name = live?.livePhoto && /Android/i.test(navigator.userAgent) && blob.type.includes('jpeg')
       ? item.name.replace(/\.[^.]+$/, '') + 'MP.jpg'
       : blob.type.includes('zip') && !/\.zip$/i.test(item.name) ? item.name.replace(/\.[^.]+$/, '') + '.zip' : item.name
-    triggerBlobDownload(blob, name)
+    await triggerBlobDownload(blob, name)
   } catch (err) {
     showToast(normalizeErrorMessage(err, '下载失败'))
   }

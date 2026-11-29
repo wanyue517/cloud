@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { triggerBlobDownload } from '@/lib/file-actions'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -122,14 +123,9 @@ async function handleBatchDownload() {
     for (const [spaceId, ids] of bySpace.entries()) {
       const job = await mobileDriveApi.createZipBatch(spaceId, ids)
       const blob = await mobileDriveApi.downloadZipBatch(job.id)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `cloudlane-photos-${Date.now()}.zip`
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      await triggerBlobDownload(blob, `cloudlane-photos-${Date.now()}.zip`)
     }
-    showToast(`已开始下载 ${chosen.length} 项媒体`)
+    showToast(`已交付保存 ${chosen.length} 项媒体`)
     exitSelectMode()
   } catch (err) {
     showToast(normalizeErrorMessage(err, '批量下载失败'))

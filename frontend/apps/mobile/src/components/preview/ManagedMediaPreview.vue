@@ -7,7 +7,7 @@ import { ActionSheet, type MobileActionItem } from '@/components/common'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import ShareLinkSheet from '@/components/share/ShareLinkSheet.vue'
 import { showToast } from '@/lib/feedback'
-import { triggerBlobDownload } from '@/lib/file-actions'
+import { downloadNode } from '@/lib/download-node'
 import { fetchSpaces, spacesState } from '@/stores/spaces'
 import MobilePreviewShell from './MobilePreviewShell.vue'
 
@@ -134,8 +134,8 @@ async function selectAction(action: MobileActionItem) {
     downloading.value = true
     showToast('正在准备下载…')
     try {
-      const blob = await mobileDriveApi.downloadContent(node.spaceId, node.id, node.currentVersionId ?? undefined)
-      triggerBlobDownload(blob, node.name)
+      await downloadNode(node)
+      showToast('下载已交付保存')
     } catch (error) { showToast(normalizeErrorMessage(error, '下载失败')) }
     finally { downloading.value = false }
   }
