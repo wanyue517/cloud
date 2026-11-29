@@ -8,9 +8,11 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { accountApi } from '@/api/account'
 import { ActionSheet, MobileShell, type MobileActionItem } from '@/components/common'
 import { fetchUserProfile, updateLocalProfile, userState } from '@/stores/user'
+import { resolveServerAssetUrl } from '@/native/server-config'
 
 const displayName = ref('')
 const avatarUrl = ref('')
+const avatarSrc = computed(() => resolveServerAssetUrl(avatarUrl.value))
 const saving = ref(false)
 const uploading = ref(false)
 const avatarSheetOpen = ref(false)
@@ -112,7 +114,7 @@ async function saveProfile() {
           :disabled="uploading"
           @click="avatarSheetOpen = true"
         >
-          <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" class="h-full w-full object-cover" />
+          <img v-if="avatarUrl" :src="avatarSrc" :alt="displayName" class="h-full w-full object-cover" />
           <span v-else>{{ initials }}</span>
           <span class="absolute bottom-0 inset-x-0 bg-black/50 py-1 text-[10px] text-white flex items-center justify-center gap-0.5">
             <Camera :size="11" />

@@ -40,6 +40,14 @@ export function getSavedServerOrigin(): string {
   }
 }
 
+/** Resolve server-relative media paths against the configured server in packaged apps. */
+export function resolveServerAssetUrl(raw: string | null | undefined): string {
+  const value = raw?.trim() || ''
+  const origin = getSavedServerOrigin()
+  if (!value || !origin || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(value)) return value
+  return new URL(value, `${origin}/`).href
+}
+
 export function persistServerOriginLocal(origin: string): string {
   const normalized = normalizeServerOrigin(origin)
   try {

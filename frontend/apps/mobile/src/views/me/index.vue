@@ -32,12 +32,14 @@ import { formatBytes } from '@repo/drive-core/format'
 import { mapMobilePathToWeb, saveClientModePreference } from '@repo/drive-core/client-mode'
 import { MobileShell, PullRefresh } from '@/components/common'
 import { mobileCapabilities } from '@/native'
+import { resolveServerAssetUrl } from '@/native/server-config'
 import { mobileUi } from '@/stores/mobile-ui'
 import { clearUserProfile, computeQuotaState, fetchUserProfile, userState } from '@/stores/user'
 
 const router = useRouter()
 const refreshing = ref(false)
 const loggingOut = ref(false)
+const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
 onMounted(() => {
   void fetchUserProfile()
@@ -125,7 +127,7 @@ async function handleLogout() {
           <div class="h-14 w-14 rounded-full bg-primary/15 text-primary flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">
             <img
               v-if="userState.profile?.avatarUrl"
-              :src="userState.profile.avatarUrl"
+              :src="avatarSrc"
               :alt="userState.profile.displayName"
               class="h-full w-full object-cover"
             />
