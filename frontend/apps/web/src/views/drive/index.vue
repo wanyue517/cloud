@@ -31,6 +31,7 @@ import GlobalSearchDialog from '@/components/drive/GlobalSearchDialog.vue'
 import RecentPanel from '@/components/drive/RecentPanel.vue'
 import MessagePopover from '@/components/drive/MessagePopover.vue'
 import UserCenterPanel, { type SettingsSection, type UserProfile } from '@/components/drive/UserCenterPanel.vue'
+import PrivateSpaceGuard from '@/components/drive/PrivateSpaceGuard.vue'
 import { computed, nextTick, reactive, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -59,10 +60,12 @@ import {
   LogOut,
   MoreHorizontal,
   Palette,
+  Pause,
   PanelLeft,
   Pin,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   Share2,
@@ -196,9 +199,15 @@ const breadcrumbParts = computed(() => partitionBreadcrumbs(ancestors.value, 2))
 
 const loading = ref(false), error = ref(''), notice = ref(''), treeRevision = ref(0)
 const preview = ref<DriveNode>(), previewVersion = ref<Version>(), versions = ref<Version[]>([]), versionNode = ref<DriveNode>()
+const privateContentLocked = ref(false)
+const privateViewRevision = ref(0)
+const privateGuardVault = computed(() => (mode.value === 'settings' && settingsSection.value === 'private') || !!preview.value?.hidden)
+const privateGuardActive = computed(() => privateGuardVault.value || (mode.value === 'files' && currentSpace.value?.kind === 'PRIVATE'))
+watch(privateGuardActive, active => { if (!active) privateContentLocked.value = false })
 const fileInput = ref<HTMLInputElement>(), folderInput = ref<HTMLInputElement>(), replacement = ref<HTMLInputElement>()
 const replacing = ref<DriveNode>(), uploadTasks = ref<UploadQueueItem[]>([])
 const uploadPanelVisible = ref(false)
+const hasFailedUploads = computed(() => uploadTasks.value.some(task => task.status === 'error'))
 const activeUploadCount = computed(() => uploadTasks.value.filter(t => t.status === 'uploading' || t.status === 'queued').length)
 const movingNodes = ref<DriveNode[]>([])
 const spaceSettingsTab = ref<'general' | 'members'>('general')
@@ -394,8 +403,14 @@ const uploadQueue = createUploadQueue(
     treeRevision.value++
     await refresh()
   },
-  items => { uploadTasks.value = items },
+  items => {
+    uploadTasks.value = items
+    if (!items.length || items.every(item => item.status === 'completed' || item.status === 'cancelled')) uploadPanelVisible.value = false
+  },
 )
+function retryFailedUploads() {
+  for (const task of uploadTasks.value.filter(task => task.status === 'error')) uploadQueue.resume(task.id)
+}
 let generation = 0, searchTimer: ReturnType<typeof setTimeout> | undefined
 
 const dialog = ref<{ title: string; label: string; value: string; submit: (value: string) => Promise<unknown> }>()
@@ -480,7 +495,7 @@ async function submitPrivateUnlock() {
   privateUnlockError.value = ''
   try {
     const res = await opsApi.unlockPrivate(unlockingSpaceId, privateUnlockPassword.value, Number(privateUnlockIdle.value) || 15)
-    setPrivateSpaceToken(unlockingSpaceId, res.privateToken)
+    setPrivateSpaceToken(unlockingSpaceId, res.privateToken, res)
     privateUnlockOpen.value = false
     privateUnlockPassword.value = ''
     if (spaceId.value !== unlockingSpaceId) return
@@ -512,8 +527,33 @@ async function lockCurrentPrivateSpace() {
 }
 
 async function loadSpaces() { spaces.value = await drive.spaces() }
+function onPrivateGuardLocked() {
+  privateContentLocked.value = true
+  generation++
+  nodes.value = []; ancestors.value = []; total.value = 0
+  selected.value = new Set()
+  preview.value = undefined; previewVersion.value = undefined
+  versionNode.value = undefined; detailNode.value = undefined
+  sharingNode.value = undefined; shareLinkNode.value = undefined
+  movingNodes.value = []; batchRenameOpen.value = false
+  dialog.value = undefined; crumbMenuOpen.value = false
+  privateUnlockOpen.value = false; privateUnlockPassword.value = ''
+  spaceDialogOpen.value = false; createSpaceOpen.value = false
+  cancelInlineEdit(); searchOpen.value = false
+  loading.value = false; error.value = ''
+  privateViewRevision.value++
+  for (const task of uploadTasks.value) {
+    if (spaces.value.some(space => space.id === task.spaceId && space.kind === 'PRIVATE') && ['queued', 'uploading'].includes(task.status)) uploadQueue.pause(task.id)
+  }
+}
+function onPrivateGuardUnlocked() {
+  privateContentLocked.value = false
+  privateViewRevision.value++
+  treeRevision.value++
+  if (mode.value !== 'settings') void refresh()
+}
 async function refresh() {
-  if (mode.value === 'settings' || mode.value === 'tasks' || !spaceId.value) return
+  if (privateContentLocked.value || mode.value === 'settings' || mode.value === 'tasks' || !spaceId.value) return
   const current = ++generation; loading.value = true; error.value = ''; selected.value = new Set()
   try {
     const [result, path, statsResult] = await Promise.all([
@@ -1147,7 +1187,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
             </Button>
           </div>
         </template>
-        <template v-else-if="spaceId">
+        <template v-else-if="spaceId && !privateContentLocked">
           <Button variant="ghost" size="sm" class="tree-root-button" :class="{ active: parentId === '0' }" @click="navigate('0')">
             <Folder :size="15" /><span>全部文件</span>
           </Button>
@@ -1263,6 +1303,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
       <!-- 个人中心内容区 -->
       <section v-if="mode === 'settings'" class="drive-content">
         <UserCenterPanel
+          :key="privateViewRevision"
           :section="settingsSection"
           :profile="profile"
           :view="view"
@@ -1726,10 +1767,11 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
     <aside v-if="mode !== 'tasks' && uploadTasks.length && uploadPanelVisible" class="upload-panel" aria-label="上传任务">
       <header>
         <strong>上传任务 ({{ uploadTasks.length }})</strong>
-        <Button variant="ghost" size="sm" @click="openTasks">全部任务</Button>
-        <Button v-if="uploading" variant="outline" size="sm" @click="uploadQueue.abortAll()">全部暂停</Button>
-        <Button v-else variant="outline" size="sm" @click="uploadQueue.clearFinished(); if (!uploadTasks.length) uploadPanelVisible = false">清理已完成</Button>
-        <Button variant="ghost" size="icon-xs" aria-label="收起上传面板" @click="uploadPanelVisible = false"><X :size="16" /></Button>
+        <Button variant="ghost" size="icon-sm" title="全部任务" aria-label="查看全部任务" @click="openTasks"><ListTree /></Button>
+        <Button variant="ghost" size="icon-sm" title="重试全部失败任务" aria-label="重试全部失败任务" :disabled="!hasFailedUploads" @click="retryFailedUploads"><RotateCcw /></Button>
+        <Button v-if="uploading" variant="ghost" size="icon-sm" title="全部暂停" aria-label="暂停全部上传任务" @click="uploadQueue.abortAll()"><Pause /></Button>
+        <Button v-else variant="ghost" size="icon-sm" title="清理已完成任务" aria-label="清理已完成任务" @click="uploadQueue.clearFinished()"><Trash2 /></Button>
+        <Button variant="ghost" size="icon-sm" title="收起上传面板" aria-label="收起上传面板" @click="uploadPanelVisible = false"><X /></Button>
       </header>
       <div v-for="task in uploadTasks" :key="task.id">
         <div class="flex items-center justify-between gap-2">
@@ -1970,5 +2012,13 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
         </div>
       </DialogContent>
     </Dialog>
+    <PrivateSpaceGuard
+      :active="privateGuardActive"
+      :space-id="spaceId"
+      :vault="privateGuardVault"
+      @locked="onPrivateGuardLocked"
+      @unlocked="onPrivateGuardUnlocked"
+      @leave="backToFiles"
+    />
   </div>
 </template>

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./private-session": "./private-session.ts",
     "./request": "./request.ts",
     "./auth": "./auth.ts",
     "./session": "./session.ts",

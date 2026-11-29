@@ -332,7 +332,7 @@ async function submitVaultUnlock() {
   feedback.value = ''
   try {
     const res = await opsApi.unlockVault(vaultPassword.value, Number(vaultIdleMinutes.value) || 15)
-    setVaultToken(res.privateToken)
+    setVaultToken(res.privateToken, res)
     vaultPassword.value = ''
     vaultUnlocked.value = true
     feedback.value = `私密设置已解锁（空闲 ${res.idleMinutes} 分钟后自动锁定）`

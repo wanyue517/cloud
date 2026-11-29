@@ -6,6 +6,8 @@ import axios, {
     type InternalAxiosRequestConfig,
     type RawAxiosHeaders,
 } from 'axios'
+import { getPrivateSpaceToken, invalidatePrivateToken, touchPrivateToken } from '@repo/session/private-session'
+export { setVaultToken, hasVaultToken, setPrivateSpaceToken, clearPrivateSpaceToken, hasPrivateSpaceToken, onPrivateSessionChange, trackPrivateSpace } from '@repo/session/private-session'
 
 /** Cloudlane 后端统一返回体：R<T> */
 export interface R<T> {
@@ -16,6 +18,9 @@ export interface R<T> {
 }
 
 export interface RequestOptions extends AxiosRequestConfig {
+    /** Space context for upload-session endpoints whose URL does not contain /spaces/{id}. */
+    privateSpaceId?: string
+    _privateStartedAt?: number
     /** 不自动注入 Access Token，例如登录、注册、第三方请求 */
     skipAuth?: boolean
     /** 禁止 401 自动刷新，例如刷新接口自身 */
@@ -65,35 +70,6 @@ interface RequestHooks {
 
 let hooks: RequestHooks = {}
 let refreshPromise: Promise<string | null> | null = null
-const privateSpaceTokens = new Map<string, string>()
-/** 个人中心「私密设置」全局解锁令牌：可访问全部私密空间与私密条目 */
-let vaultToken: string | null = null
-
-export function setVaultToken(token: string | null) {
-    vaultToken = token
-    // A new vault session covers every space and supersedes older scoped sessions.
-    if (token) privateSpaceTokens.clear()
-}
-
-export function hasVaultToken(): boolean {
-    return !!vaultToken
-}
-
-export function setPrivateSpaceToken(spaceId: string, token: string) {
-    privateSpaceTokens.set(spaceId, token)
-}
-
-export function clearPrivateSpaceToken(spaceId?: string) {
-    if (spaceId) privateSpaceTokens.delete(spaceId)
-    else {
-        privateSpaceTokens.clear()
-        vaultToken = null
-    }
-}
-
-export function hasPrivateSpaceToken(spaceId: string): boolean {
-    return privateSpaceTokens.has(spaceId) || !!vaultToken
-}
 
 /** 在 main.ts / 应用初始化时注册一次 */
 export function setupRequest(config: RequestHooks) {
@@ -137,9 +113,10 @@ client.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     }
     if (isTrustedRequest(config) && config.url && !config.headers.has('X-Private-Token')) {
         const match = /\/v1\/spaces\/(\d+)\b/.exec(config.url)
-        const spaceId = match?.[1]
-        const pt = (spaceId && privateSpaceTokens.get(spaceId)) || vaultToken
+        const spaceId = match?.[1] || options.privateSpaceId
+        const pt = getPrivateSpaceToken(spaceId)
         if (pt) config.headers.set('X-Private-Token', pt)
+        options._privateStartedAt = Date.now()
     }
     return config
 })
@@ -218,7 +195,17 @@ async function send<T>(options: RequestOptions): Promise<T> {
     try {
         const received = await client.request<unknown, AxiosResponse>(options)
         response = received
-        return await unwrapResponse<T>(received, options)
+        const data = await unwrapResponse<T>(received, options)
+        if (isTrustedRequest(received.config)) {
+            const sent = received.config as InternalAxiosRequestConfig & RequestOptions
+            const privateToken = AxiosHeaders.from(sent.headers).get('X-Private-Token')
+            if (typeof privateToken === 'string') {
+                const spaceId = /\/v1\/spaces\/(\d+)\b/.exec(sent.url || '')?.[1] || sent.privateSpaceId
+                const vaultAccess = /\/v1\/me\/private\/(?!unlock|lock)/.test(sent.url || '') || sent.params?.hidden === true
+                touchPrivateToken(privateToken, spaceId, vaultAccess, sent._privateStartedAt ?? Date.now())
+            }
+        }
+        return data
     } catch (error) {
         const normalized = await normalizeError(error)
         const original = (axios.isAxiosError(error)
@@ -230,11 +217,8 @@ async function send<T>(options: RequestOptions): Promise<T> {
         if ((normalized.code === 423 || normalized.httpStatus === 423) && isTrustedRequest(original)) {
             const rejectedToken = AxiosHeaders.from(original.headers).get('X-Private-Token')
             if (rejectedToken) {
-                if (vaultToken === rejectedToken) vaultToken = null
-                for (const [spaceId, token] of privateSpaceTokens) {
-                    // A delayed response must not invalidate a newer unlock session.
-                    if (token === rejectedToken) privateSpaceTokens.delete(spaceId)
-                }
+                // A delayed response must not invalidate a newer unlock session.
+                invalidatePrivateToken(String(rejectedToken))
             }
         }
 

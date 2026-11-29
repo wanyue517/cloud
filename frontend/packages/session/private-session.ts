@@ -1,0 +1,92 @@
+export interface PrivateSessionMeta { expiresAt: string; idleMinutes: number }
+interface Session { token: string; scope?: string; expiresAt: number; idleMs: number; timer?: ReturnType<typeof setTimeout> }
+export interface PrivateSessionChange { reason: 'unlock' | 'lock' | 'expired' | 'touch'; scope?: string }
+const scopes = new Map<string, Session>()
+const privateSpaces = new Set<string>()
+const listeners = new Set<(event: PrivateSessionChange) => void>()
+let vault: Session | undefined
+
+function notify(reason: PrivateSessionChange['reason'], scope?: string) {
+  for (const listener of listeners) listener({ reason, scope })
+}
+function remove(session: Session, reason: 'lock' | 'expired') {
+  clearTimeout(session.timer)
+  if (session.scope) {
+    if (scopes.get(session.scope) !== session) return
+    scopes.delete(session.scope)
+  } else {
+    if (vault !== session) return
+    vault = undefined
+  }
+  notify(reason, session.scope)
+}
+function arm(session: Session) {
+  clearTimeout(session.timer)
+  if (!Number.isFinite(session.expiresAt)) return
+  session.timer = setTimeout(() => remove(session, 'expired'), Math.max(0, session.expiresAt - Date.now()))
+}
+function make(token: string, scope?: string, meta?: PrivateSessionMeta): Session {
+  const idleMs = meta && meta.idleMinutes > 0 ? meta.idleMinutes * 60_000 : 0
+  const parsed = meta ? Date.parse(meta.expiresAt) : NaN
+  return { token, scope, idleMs, expiresAt: Number.isFinite(parsed) ? parsed : idleMs ? Date.now() + idleMs : Infinity }
+}
+function valid(session?: Session): Session | undefined {
+  if (session && session.expiresAt <= Date.now()) { remove(session, 'expired'); return }
+  return session
+}
+export function onPrivateSessionChange(listener: (event: PrivateSessionChange) => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+export function trackPrivateSpace(spaceId: string) { if (spaceId) privateSpaces.add(spaceId) }
+export function setVaultToken(token: string | null, meta?: PrivateSessionMeta) {
+  clearTimeout(vault?.timer)
+  vault = undefined
+  if (token) {
+    for (const session of scopes.values()) clearTimeout(session.timer)
+    scopes.clear()
+    vault = make(token, undefined, meta)
+    arm(vault)
+  }
+  notify(token ? 'unlock' : 'lock')
+}
+export function setPrivateSpaceToken(spaceId: string, token: string, meta?: PrivateSessionMeta) {
+  clearTimeout(scopes.get(spaceId)?.timer)
+  const session = make(token, spaceId, meta)
+  scopes.set(spaceId, session)
+  trackPrivateSpace(spaceId)
+  arm(session)
+  notify('unlock', spaceId)
+}
+export function clearPrivateSpaceToken(spaceId?: string) {
+  if (spaceId) {
+    const session = scopes.get(spaceId)
+    if (session) remove(session, 'lock')
+  } else {
+    clearTimeout(vault?.timer)
+    vault = undefined
+    for (const session of scopes.values()) clearTimeout(session.timer)
+    scopes.clear()
+    notify('lock')
+  }
+}
+export function getPrivateSpaceToken(spaceId?: string): string | undefined {
+  return (spaceId ? valid(scopes.get(spaceId)) : undefined)?.token ?? valid(vault)?.token
+}
+export function hasVaultToken() { return !!valid(vault) }
+export function hasPrivateSpaceToken(spaceId: string) { return !!getPrivateSpaceToken(spaceId) }
+export function invalidatePrivateToken(token: string) {
+  if (vault?.token === token) remove(vault, 'expired')
+  for (const session of scopes.values()) if (session.token === token) remove(session, 'expired')
+}
+/** Match the server's sliding idle timeout; ordinary background polling must not keep a vault open. */
+export function touchPrivateToken(token: string, spaceId: string | undefined, vaultAccess: boolean, startedAt: number) {
+  const session = [...scopes.values(), ...(vault ? [vault] : [])].find(item => item.token === token)
+  if (!session?.idleMs || (!vaultAccess && !(spaceId && privateSpaces.has(spaceId)))) return
+  if (session.scope && session.scope !== spaceId) return
+  const deadline = startedAt + session.idleMs
+  if (deadline <= session.expiresAt) return
+  session.expiresAt = deadline
+  arm(session)
+  notify('touch', session.scope)
+}

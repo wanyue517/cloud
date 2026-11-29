@@ -185,14 +185,14 @@ onMounted(() => { void loadServerSessions() })
         <span class="text-xs text-muted-foreground">未完成会话在有效期内重新选择同名同大小文件可自动断点续传</span>
       </header>
       <Separator />
-      <table class="w-full text-sm text-left">
+      <table class="w-full min-w-[760px] text-sm text-left">
         <thead class="text-muted-foreground bg-muted/50">
           <tr>
             <th class="px-4 py-3 font-medium">文件名</th>
             <th class="px-4 py-3 font-medium">大小</th>
             <th class="px-4 py-3 font-medium">分片进度</th>
-            <th class="px-4 py-3 font-medium">状态</th>
-            <th class="px-4 py-3 font-medium">创建时间</th>
+            <th class="w-40 min-w-40 whitespace-nowrap px-4 py-3 font-medium">状态</th>
+            <th class="w-56 min-w-56 whitespace-nowrap px-4 py-3 font-medium">创建时间</th>
             <th class="px-4 py-3 font-medium text-right">操作</th>
           </tr>
         </thead>
@@ -204,10 +204,10 @@ onMounted(() => { void loadServerSessions() })
             <td class="px-4 py-3 font-medium">{{ item.name }}</td>
             <td class="px-4 py-3 text-muted-foreground">{{ formatBytes(item.sizeBytes) }}</td>
             <td class="px-4 py-3 text-muted-foreground">{{ item.receivedCount }} / {{ item.chunkCount }} 片</td>
-            <td class="px-4 py-3">
+            <td class="min-w-40 whitespace-nowrap px-4 py-3">
               <span class="px-2 py-0.5 rounded-full text-xs bg-muted">{{ serverStatusLabels[item.status] || item.status }}</span>
             </td>
-            <td class="px-4 py-3 text-muted-foreground">{{ new Date(item.createdAt).toLocaleString('zh-CN') }}</td>
+            <td class="min-w-56 whitespace-nowrap px-4 py-3 text-muted-foreground">{{ new Date(item.createdAt).toLocaleString('zh-CN') }}</td>
             <td class="px-4 py-3 text-right">
               <Button v-if="item.status === 'UPLOADING'" variant="outline" size="sm" class="text-destructive" @click="cancelServerSession(item.id)">取消并清理</Button>
               <span v-else class="text-xs text-muted-foreground">—</span>

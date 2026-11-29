@@ -119,7 +119,7 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
   try {
     const previous = localStorage.getItem(key)
     if (previous) {
-      try { upload = await request.get<Upload>(`/v1/uploads/${previous}`, undefined, { signal, silent: true }) }
+      try { upload = await request.get<Upload>(`/v1/uploads/${previous}`, undefined, { signal, silent: true, privateSpaceId: spaceId }) }
       catch (error) {
         const status = (error as { httpStatus?: number })?.httpStatus
         if (signal?.aborted || (status !== 404 && status !== 410)) throw error
@@ -127,15 +127,15 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
       }
     }
     if (!upload || upload.status === 'CANCELLED') {
-      upload = await request.post<Upload>('/v1/uploads', { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type }, { signal })
+      upload = await request.post<Upload>('/v1/uploads', { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type }, { signal, privateSpaceId: spaceId })
       localStorage.setItem(key, upload.id)
     }
     let fileId = upload.fileId || ''
     if (upload.status !== 'COMPLETED') {
       upload = await executeDirectUpload({
-        info: (id, sig) => request.post(`/v1/uploads/${id}/direct`, undefined, { signal: sig }),
-        presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig }),
-        fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig }),
+        info: (id, sig) => request.post(`/v1/uploads/${id}/direct`, undefined, { signal: sig, privateSpaceId: spaceId }),
+        presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig, privateSpaceId: spaceId }),
+        fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig, privateSpaceId: spaceId }),
       }, upload, file, progress, signal)
       const received = new Set(upload.received ?? [])
       const totalChunks = upload.chunkCount
@@ -150,6 +150,7 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
               form.append('file', chunkBlob, file.name)
               await request.put(`/v1/uploads/${upload.id}/chunks/${index}`, form, {
                 signal,
+                privateSpaceId: spaceId,
                 timeout: 300_000,
                 onUploadProgress: (evt) => {
                   const loaded = evt.loaded ?? 0
@@ -176,8 +177,8 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
       fileId = await waitForUploadCompletion({
         initial: upload,
         signal,
-        requestCompletion: () => request.post<Upload>(`/v1/uploads/${upload!.id}/finalize`, undefined, { signal, silent: true }),
-        getSession: () => request.get<Upload>(`/v1/uploads/${upload!.id}`, undefined, { signal, silent: true }),
+        requestCompletion: () => request.post<Upload>(`/v1/uploads/${upload!.id}/finalize`, undefined, { signal, silent: true, privateSpaceId: spaceId }),
+        getSession: () => request.get<Upload>(`/v1/uploads/${upload!.id}`, undefined, { signal, silent: true, privateSpaceId: spaceId }),
       })
     }
     progress(100, '')
@@ -185,7 +186,7 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
     return fileId
   } catch (error) {
     if (signal?.aborted && signal.reason === 'cancelled' && upload) {
-      await request.delete(`/v1/uploads/${upload.id}`, undefined, { silent: true })
+      await request.delete(`/v1/uploads/${upload.id}`, undefined, { silent: true, privateSpaceId: spaceId })
       localStorage.removeItem(key)
     }
     throw error
