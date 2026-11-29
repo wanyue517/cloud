@@ -51,6 +51,7 @@ export function onAppStateChange(callback: (isActive: boolean) => void): () => v
 export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
   if (!isNativeApp()) return
   try {
+    await StatusBar.setOverlaysWebView({ overlay: true }).catch(() => undefined)
     await StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light })
   } catch {
     // ignore on unsupported platforms

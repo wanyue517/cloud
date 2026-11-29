@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { Loader2, Lock, RefreshCw, Unlock, WifiOff } from '@lucide/vue'
 import Player from 'xgplayer'
 import 'xgplayer/dist/index.min.css'
@@ -498,10 +499,10 @@ function onGestureTouchEnd() {
         该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
       </p>
       <div class="flex gap-2 pt-1">
-        <VanButton block size="small" round plain @click="emit('download')">下载</VanButton>
-        <VanButton block size="small" round type="primary" @click="startVideoFlow(true)">
+        <IosButton block size="small" round plain @click="emit('download')">下载</IosButton>
+        <IosButton block size="small" round type="primary" @click="startVideoFlow(true)">
           继续播放
-        </VanButton>
+        </IosButton>
       </div>
     </div>
 
@@ -520,7 +521,7 @@ function onGestureTouchEnd() {
         {{ transcodeAsset.status === 'PENDING' ? '视频正在排队准备…' : '正在准备视频…' }}
       </p>
       <p class="text-xs text-white/70">{{ progressiveVideo ? '首段就绪后即可播放' : '处理完成后即可播放' }}</p>
-      <VanButton size="small" round plain type="primary" @click="emit('download')">下载原视频</VanButton>
+      <IosButton size="small" round plain type="primary" @click="emit('download')">下载原视频</IosButton>
     </div>
 
     <div
@@ -532,7 +533,7 @@ function onGestureTouchEnd() {
         {{ transcodeAsset?.errorMessage || errorText || '视频编码不受支持或转码服务未就绪' }}
       </p>
       <div class="flex gap-2">
-        <VanButton
+        <IosButton
           v-if="transcodeAsset?.status === 'FAILED' || errorText"
           block
           size="small"
@@ -546,10 +547,10 @@ function onGestureTouchEnd() {
             <RefreshCw :size="13" />
             <span>重试转码</span>
           </span>
-        </VanButton>
-        <VanButton block size="small" round type="primary" @click="emit('download')">
+        </IosButton>
+        <IosButton block size="small" round type="primary" @click="emit('download')">
           下载视频
-        </VanButton>
+        </IosButton>
       </div>
     </div>
 

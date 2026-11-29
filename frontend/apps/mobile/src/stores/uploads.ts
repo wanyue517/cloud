@@ -1,5 +1,5 @@
 import { computed, reactive } from 'vue'
-import { showConfirmDialog, showToast } from 'vant'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { formatBytes } from '@repo/drive-core/format'
 import { createUploadQueue, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { mobileDriveApi } from '@/api/drive'

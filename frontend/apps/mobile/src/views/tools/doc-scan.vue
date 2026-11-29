@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { Camera, FileText, FolderOpen, Plus, Trash2 } from '@lucide/vue'
 import { MobileShell } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
@@ -123,7 +124,7 @@ onBeforeUnmount(() => {
 <template>
   <MobileShell title="文档扫描转 PDF" fallback-path="/me" padded>
     <div class="space-y-4 pb-8">
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
         <div class="flex items-center gap-2">
           <FileText :size="18" class="text-primary" />
           <h2 class="text-sm font-semibold text-foreground">多页纸质文档合成 PDF</h2>
@@ -196,7 +197,7 @@ onBeforeUnmount(() => {
         @change="handlePagesPicked"
       />
 
-      <VanButton
+      <IosButton
         block
         round
         type="primary"
@@ -206,7 +207,7 @@ onBeforeUnmount(() => {
         @click="handleBuildAndUploadPdf"
       >
         合成 PDF（共 {{ pages.length }} 页）并上传
-      </VanButton>
+      </IosButton>
     </div>
 
     <FolderPickerSheet

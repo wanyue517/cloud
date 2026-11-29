@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Button as VanButton, showConfirmDialog } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showConfirmDialog } from '@/lib/feedback'
 import { Trash2, Users } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type Space } from '@/api/drive'
 import { canDeleteSpace } from '@/lib/spaces'
@@ -230,7 +231,7 @@ async function handleDelete() {
         />
       </div>
 
-      <VanButton
+      <IosButton
         type="primary"
         block
         round
@@ -240,12 +241,12 @@ async function handleDelete() {
         @click="handleSave"
       >
         {{ isEdit ? '保存设置' : '创建空间' }}
-      </VanButton>
+      </IosButton>
 
       <!-- 编辑态高级操作（仅 OWNER） -->
       <template v-if="isEdit && canDeleteSpace(space)">
         <div class="flex items-center justify-between gap-3 pt-2 border-t border-border">
-          <VanButton
+          <IosButton
             plain
             type="primary"
             size="small"
@@ -258,9 +259,9 @@ async function handleDelete() {
               <Users :size="14" />
               <span>{{ space?.kind === 'SHARED' ? '转为个人空间' : '转为共享空间' }}</span>
             </span>
-          </VanButton>
+          </IosButton>
 
-          <VanButton
+          <IosButton
             plain
             size="small"
             :loading="deleting"
@@ -272,7 +273,7 @@ async function handleDelete() {
               <Trash2 :size="13" />
               <span>删除空间</span>
             </span>
-          </VanButton>
+          </IosButton>
         </div>
       </template>
     </div>

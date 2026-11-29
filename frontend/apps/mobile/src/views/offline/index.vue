@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Button as VanButton, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { DownloadCloud, FileText, RefreshCw, Trash2, WifiOff } from '@lucide/vue'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -158,7 +159,7 @@ onBeforeUnmount(closeLocalPreview)
 
     <div class="space-y-4 pb-8">
       <!-- 缓存概览与上限 -->
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
         <div class="flex items-center justify-between text-xs">
           <span class="font-medium text-foreground inline-flex items-center gap-1.5">
             <WifiOff v-if="!networkStatus.online" :size="14" class="text-amber-500" />
@@ -200,7 +201,7 @@ onBeforeUnmount(closeLocalPreview)
         <div
           v-for="entry in entries"
           :key="entry.nodeId"
-          class="flex items-center gap-3 rounded-2xl border border-border bg-card p-3"
+          class="flex items-center gap-3 ios-card rounded-2xl border border-border bg-card p-3"
         >
           <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
             <FileText :size="18" />
@@ -232,9 +233,9 @@ onBeforeUnmount(closeLocalPreview)
           </div>
         </div>
 
-        <VanButton block round plain type="danger" class="!h-10 !mt-3" @click="handleClearAll">
+        <IosButton block round plain type="danger" class="!h-10 !mt-3" @click="handleClearAll">
           一键清空全部离线缓存
-        </VanButton>
+        </IosButton>
       </div>
     </div>
 
@@ -243,7 +244,7 @@ onBeforeUnmount(closeLocalPreview)
       v-if="activePreviewEntry && activePreviewUrl"
       class="fixed inset-0 z-50 flex flex-col bg-background"
     >
-      <header class="flex items-center justify-between border-b border-border px-4 py-3">
+      <header class="ios-navbar safe-top flex items-center justify-between border-b border-border px-4 py-3">
         <span class="text-sm font-semibold text-foreground truncate pr-2">{{ activePreviewEntry.name }}</span>
         <button type="button" class="text-xs font-medium text-primary shrink-0" @click="closeLocalPreview">
           关闭

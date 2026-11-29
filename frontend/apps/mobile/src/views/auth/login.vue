@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Eye, EyeOff, Lock, Mail } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import { saveAccessToken, saveRefreshToken } from '@repo/session/auth'
 import { safeMobileReturnPath } from '@repo/session/navigation'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -78,7 +78,7 @@ async function handleSubmit() {
   <AuthLayout title="欢迎回来" subtitle="登录你的个人云端网盘">
     <form class="space-y-4" novalidate @submit.prevent="handleSubmit">
       <div
-        v-if="submitError"
+        v-show="submitError"
         role="alert"
         class="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
       >
@@ -88,7 +88,7 @@ async function handleSubmit() {
       <div class="space-y-1.5">
         <label for="login-email" class="block text-xs font-medium text-foreground">邮箱地址</label>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.email ? 'border-destructive' : 'border-input'"
         >
           <Mail :size="16" class="text-muted-foreground shrink-0" />
@@ -104,7 +104,7 @@ async function handleSubmit() {
             @input="fieldErrors.email = ''"
           />
         </div>
-        <p v-if="fieldErrors.email" class="text-xs text-destructive">{{ fieldErrors.email }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.email }}</p>
       </div>
 
       <div class="space-y-1.5">
@@ -113,7 +113,7 @@ async function handleSubmit() {
           <RouterLink to="/auth/forgot-password" class="text-xs text-primary">忘记密码？</RouterLink>
         </div>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.password ? 'border-destructive' : 'border-input'"
         >
           <Lock :size="16" class="text-muted-foreground shrink-0" />
@@ -136,10 +136,10 @@ async function handleSubmit() {
             <Eye v-else :size="16" />
           </button>
         </div>
-        <p v-if="fieldErrors.password" class="text-xs text-destructive">{{ fieldErrors.password }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.password }}</p>
       </div>
 
-      <VanButton
+      <IosButton
         type="primary"
         native-type="submit"
         block
@@ -149,7 +149,7 @@ async function handleSubmit() {
         class="!h-11 !text-sm !font-medium !mt-5"
       >
         登录
-      </VanButton>
+      </IosButton>
     </form>
 
     <template #footer>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Code2, FileText, ListTree } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
@@ -180,7 +180,7 @@ function jumpToHeading(id: string) {
       <ErrorState v-else-if="errorText" :message="errorText" @retry="fetchChunk(true)" />
       <div v-else-if="binaryDetected" class="py-16 text-center space-y-3" @click.stop>
         <p class="text-sm font-medium text-foreground">检测到二进制内容，无法作为 Markdown 文本预览</p>
-        <VanButton size="small" round type="primary" @click="emit('download')">下载文件</VanButton>
+        <IosButton size="small" round type="primary" @click="emit('download')">下载文件</IosButton>
       </div>
       <template v-else>
         <!-- eslint-disable-next-line vue/no-v-html -->
@@ -196,7 +196,7 @@ function jumpToHeading(id: string) {
         >{{ source }}</pre>
 
         <div v-if="hasMore" class="mt-6 text-center" @click.stop>
-          <VanButton
+          <IosButton
             size="small"
             round
             plain
@@ -205,7 +205,7 @@ function jumpToHeading(id: string) {
             @click="fetchChunk(false)"
           >
             加载更多（已读 {{ formatBytes(offset) }} / {{ formatBytes(totalBytes) }}）
-          </VanButton>
+          </IosButton>
         </div>
       </template>
     </div>

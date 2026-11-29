@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Button as VanButton, Checkbox as VanCheckbox, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import IosCheckbox from '@/components/ios/IosCheckbox.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { RotateCcw, Trash2 } from '@lucide/vue'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -330,7 +332,7 @@ async function onRefresh() {
             class="flex items-center gap-3 py-3"
             @click="selecting ? toggleSelect(entry) : undefined"
           >
-            <VanCheckbox
+            <IosCheckbox
               v-if="selecting"
               :model-value="selectedIds.has(entryKey(entry))"
               :disabled="!canWriteInRole(entry.space.role)"
@@ -390,7 +392,7 @@ async function onRefresh() {
         </button>
 
         <div class="flex items-center gap-2">
-          <VanButton
+          <IosButton
             size="small"
             round
             plain
@@ -400,8 +402,8 @@ async function onRefresh() {
             @click="batchRestore"
           >
             还原 ({{ selectedIds.size }})
-          </VanButton>
-          <VanButton
+          </IosButton>
+          <IosButton
             size="small"
             round
             type="danger"
@@ -410,7 +412,7 @@ async function onRefresh() {
             @click="batchPurge"
           >
             彻底删除
-          </VanButton>
+          </IosButton>
         </div>
       </div>
     </div>

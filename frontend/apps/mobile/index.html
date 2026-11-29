@@ -11,12 +11,28 @@
     />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#ffffff" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#f2f2f7" />
+    <style>
+      html { background: #f2f2f7; }
+      .dark { background: #000; }
+      .boot-screen { min-height: 100dvh; box-sizing: border-box; padding: calc(env(safe-area-inset-top, 0px) + 28px) 24px; font: 600 24px -apple-system, BlinkMacSystemFont, sans-serif; color: #76767e; }
+      .boot-line { height: 16px; margin-top: 24px; border-radius: 12px; background: #dcdce3; }
+      .dark .boot-line { background: #2c2c2e; }
+    </style>
+    <script>
+      try {
+        const saved = JSON.parse(localStorage.getItem('cloudlane.theme') || '{}');
+        const dark = saved.mode === 'dark' || ((!saved.mode || saved.mode === 'system') && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.classList.toggle('dark', dark);
+        document.documentElement.style.background = dark ? '#000000' : '#f2f2f7';
+        document.querySelector('meta[name="theme-color"]').content = dark ? '#000000' : '#f2f2f7';
+      } catch (_) {}
+    </script>
     <title>Cloudlane 移动端</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app"><div class="boot-screen" role="status" aria-label="正在加载 Cloudlane"><span>Cloudlane</span><div class="boot-line" style="width: 45%"></div><div class="boot-line"></div><div class="boot-line" style="width: 72%"></div></div></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { showToast } from 'vant'
+import { showToast } from '@/lib/feedback'
 import { getAccessToken } from '@repo/session/auth'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileShareApi, subscribeSseWithBackoff, type MessageItem } from '@/api/share'

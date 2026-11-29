@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Monitor } from '@lucide/vue'
-import { Button } from '@repo/ui/button'
+import IosButton from '@/components/ios/IosButton.vue'
 import { mapMobilePathToWeb, saveClientModePreference } from '@repo/drive-core/client-mode'
 
 const route = useRoute()
@@ -40,10 +40,10 @@ function switchToDesktop() {
         </button>
         <h1 class="text-base font-semibold truncate">{{ title }}</h1>
       </div>
-      <Button variant="ghost" size="sm" class="h-8 px-2 text-xs text-muted-foreground" @click="switchToDesktop">
+      <IosButton variant="ghost" size="sm" class="h-8 px-2 text-xs text-muted-foreground" @click="switchToDesktop">
         <Monitor :size="15" />
         <span>桌面版</span>
-      </Button>
+      </IosButton>
     </header>
 
     <main class="flex-1 px-4 py-6">

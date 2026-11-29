@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Minus, Plus, Search, WrapText, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
@@ -211,7 +211,7 @@ function increaseFont() {
       <div v-else-if="binaryDetected" class="py-16 text-center space-y-3" @click.stop>
         <p class="text-sm font-medium text-foreground">该文件包含二进制数据，无法以纯文本展示</p>
         <p class="text-xs text-muted-foreground">请直接下载到本地使用对应应用打开</p>
-        <VanButton size="small" round type="primary" @click="emit('download')">下载文件</VanButton>
+        <IosButton size="small" round type="primary" @click="emit('download')">下载文件</IosButton>
       </div>
       <template v-else>
         <!-- eslint-disable-next-line vue/no-v-html -->
@@ -223,7 +223,7 @@ function increaseFont() {
         />
 
         <div v-if="hasMore" class="mt-6 text-center" @click.stop>
-          <VanButton
+          <IosButton
             size="small"
             round
             plain
@@ -232,7 +232,7 @@ function increaseFont() {
             @click="fetchChunk(false)"
           >
             加载更多（已读 {{ formatBytes(offset) }} / {{ formatBytes(totalBytes) }}）
-          </VanButton>
+          </IosButton>
         </div>
       </template>
     </div>

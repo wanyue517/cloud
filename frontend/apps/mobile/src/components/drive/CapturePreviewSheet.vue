@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { formatBytes } from '@repo/drive-core/format'
 import { buildCaptureFilename } from '@/lib/media-capture'
 import { BottomSheet } from '@/components/common'
@@ -100,7 +100,7 @@ function handleSubmit() {
       </div>
 
       <div class="flex gap-2">
-        <VanButton
+        <IosButton
           block
           round
           plain
@@ -108,10 +108,10 @@ function handleSubmit() {
           @click="emit('update:open', false)"
         >
           取消
-        </VanButton>
-        <VanButton block round type="primary" native-type="submit">
+        </IosButton>
+        <IosButton block round type="primary" native-type="submit">
           加入上传队列
-        </VanButton>
+        </IosButton>
       </div>
     </form>
   </BottomSheet>

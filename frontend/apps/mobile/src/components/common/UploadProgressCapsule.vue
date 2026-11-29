@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CloudUpload, Play } from '@lucide/vue'
-import { mobileUi } from '@/stores/mobile-ui'
+import { audioState } from '@/stores/audio-player'
 import { activeUploadItems, resumeOfflinePausedTasks, uploadState } from '@/stores/uploads'
 
 const route = useRoute()
@@ -20,14 +20,14 @@ const visible = computed(() => {
 })
 
 const bottomOffset = computed(() =>
-  mobileUi.tabBarHidden
-    ? 'calc(4.75rem + var(--safe-bottom))'
-    : 'calc(4.25rem + var(--safe-bottom))',
+  audioState.track && audioState.minimized
+    ? 'calc(var(--floating-bottom) + 64px)'
+    : 'var(--floating-bottom)',
 )
 </script>
 
 <template>
-  <Transition name="van-slide-up">
+  <Transition name="m-slide-up">
     <div
       v-if="visible"
       class="fixed left-3.5 right-3.5 z-30 flex items-center gap-2.5 rounded-full border border-border bg-card/95 px-3.5 py-2 shadow-lg backdrop-blur"

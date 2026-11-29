@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { ActionSheet as VanActionSheet, type ActionSheetAction } from 'vant'
-
+import BottomSheet from './BottomSheet.vue'
+import IosButton from '@/components/ios/IosButton.vue'
 export interface MobileActionItem {
   key: string
   name: string
@@ -10,8 +9,7 @@ export interface MobileActionItem {
   disabled?: boolean
   loading?: boolean
 }
-
-const props = withDefaults(
+withDefaults(
   defineProps<{
     open: boolean
     title?: string
@@ -19,54 +17,48 @@ const props = withDefaults(
     actions: MobileActionItem[]
     cancelText?: string
   }>(),
-  {
-    title: '',
-    description: '',
-    cancelText: '取消',
-  },
+  { cancelText: '取消' },
 )
-
-const emit = defineEmits<{
-  'update:open': [value: boolean]
-  select: [item: MobileActionItem]
-  cancel: []
-}>()
-
-const vanActions = computed<(ActionSheetAction & { _raw: MobileActionItem })[]>(() =>
-  props.actions.map(item => ({
-    name: item.name,
-    subname: item.subname,
-    color: item.danger ? 'var(--destructive)' : undefined,
-    disabled: item.disabled,
-    loading: item.loading,
-    _raw: item,
-  })),
-)
-
-function handleSelect(action: ActionSheetAction) {
-  const raw = (action as ActionSheetAction & { _raw?: MobileActionItem })._raw
-  emit('update:open', false)
-  if (raw) emit('select', raw)
-}
-
-function handleCancel() {
+const emit = defineEmits<{ 'update:open': [value: boolean]; select: [item: MobileActionItem]; cancel: [] }>()
+function cancel() {
   emit('update:open', false)
   emit('cancel')
 }
+function select(item: MobileActionItem) {
+  if (item.disabled || item.loading) return
+  emit('update:open', false)
+  emit('select', item)
+}
 </script>
-
 <template>
-  <VanActionSheet
-    :show="props.open"
-    :title="props.title || undefined"
-    :description="props.description || undefined"
-    :actions="vanActions"
-    :cancel-text="props.cancelText"
-    close-on-click-action
-    safe-area-inset-bottom
-    teleport="body"
-    @update:show="emit('update:open', $event)"
-    @select="handleSelect"
-    @cancel="handleCancel"
-  />
+  <BottomSheet
+    :open="open"
+    :title="title"
+    :subtitle="description"
+    @update:open="emit('update:open', $event)"
+    @close="emit('cancel')"
+  >
+    <div class="ios-actions">
+      <IosButton
+        v-for="item in actions"
+        :key="item.key"
+        variant="ghost"
+        :type="item.danger ? 'danger' : 'primary'"
+        :disabled="item.disabled"
+        :loading="item.loading"
+        block
+        @click="select(item)"
+      >
+        <span class="flex flex-col py-1"
+          ><span>{{ item.name }}</span
+          ><small v-if="item.subname" class="text-muted-foreground font-normal">{{
+            item.subname
+          }}</small></span
+        >
+      </IosButton>
+    </div>
+    <template #footer
+      ><IosButton variant="ghost" block @click="cancel">{{ cancelText }}</IosButton></template
+    >
+  </BottomSheet>
 </template>

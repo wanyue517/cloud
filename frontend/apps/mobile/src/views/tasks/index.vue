@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Button as VanButton, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Pause, Play, RefreshCw, RotateCcw, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatDateTime } from '@repo/drive-core/format'
@@ -154,9 +155,9 @@ const sessionLabels: Record<string, string> = {
         class="flex items-center justify-between gap-2 bg-primary/10 px-4 py-2 text-xs text-primary border-b border-primary/20"
       >
         <span>有 {{ uploadState.offlinePausedIds.length }} 个任务因断网暂停</span>
-        <VanButton size="mini" round type="primary" @click="resumeOfflinePausedTasks">
+        <IosButton size="mini" round type="primary" @click="resumeOfflinePausedTasks">
           一键续传
-        </VanButton>
+        </IosButton>
       </div>
 
       <!-- 进行中 Tab -->
@@ -170,7 +171,7 @@ const sessionLabels: Record<string, string> = {
           <div
             v-for="item in activeUploadItems"
             :key="item.id"
-            class="rounded-2xl border border-border bg-card p-3.5 space-y-2"
+            class="ios-card rounded-2xl border border-border bg-card p-3.5 space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
@@ -255,7 +256,7 @@ const sessionLabels: Record<string, string> = {
           <div
             v-for="item in pausedOrFailedUploadItems"
             :key="item.id"
-            class="rounded-2xl border border-border bg-card p-3.5 space-y-2"
+            class="ios-card rounded-2xl border border-border bg-card p-3.5 space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">

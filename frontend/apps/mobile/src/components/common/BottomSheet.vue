@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { Popup as VanPopup } from 'vant'
+import { computed, nextTick, ref, watch } from 'vue'
+import { kSheet } from 'konsta/vue'
 import { X } from '@lucide/vue'
-
+import { onKeyStroke } from '@vueuse/core'
+import { useOverlayLock } from '@/lib/overlay'
 const props = withDefaults(
   defineProps<{
     open: boolean
@@ -11,73 +13,93 @@ const props = withDefaults(
     maxHeight?: string
     closeOnOverlay?: boolean
   }>(),
-  {
-    title: '',
-    subtitle: '',
-    showClose: true,
-    maxHeight: '82vh',
-    closeOnOverlay: true,
+  { showClose: true, maxHeight: '82dvh', closeOnOverlay: true },
+)
+const emit = defineEmits<{ 'update:open': [value: boolean]; close: [] }>()
+const panel = ref<HTMLElement>()
+let returnFocus: HTMLElement | null = null
+useOverlayLock(computed(() => props.open))
+function close() {
+  emit('update:open', false)
+  emit('close')
+}
+onKeyStroke('Escape', () => {
+  if (props.open && props.closeOnOverlay) close()
+})
+watch(
+  () => props.open,
+  async (value) => {
+    if (value) {
+      returnFocus = document.activeElement as HTMLElement
+      await nextTick()
+      panel.value?.focus({ preventScroll: true })
+    } else returnFocus?.focus({ preventScroll: true })
   },
 )
-
-const emit = defineEmits<{
-  'update:open': [value: boolean]
-  close: []
-}>()
-
-function onUpdateShow(value: boolean) {
-  emit('update:open', value)
-  if (!value) emit('close')
-}
-
-function close() {
-  onUpdateShow(false)
+function trapFocus(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const nodes = panel.value?.querySelectorAll<HTMLElement>(
+    'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]',
+  )
+  if (!nodes?.length) {
+    event.preventDefault()
+    return
+  }
+  const first = nodes[0]!,
+    last = nodes[nodes.length - 1]!
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.value)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }
 </script>
-
 <template>
-  <VanPopup
-    :show="props.open"
-    position="bottom"
-    round
-    safe-area-inset-bottom
-    teleport="body"
-    :close-on-click-overlay="props.closeOnOverlay"
-    :style="{ maxHeight: props.maxHeight }"
-    class="flex flex-col overflow-hidden bg-card text-foreground"
-    @update:show="onUpdateShow"
-  >
-    <div class="flex justify-center pt-2.5 pb-1 shrink-0">
-      <span class="w-10 h-1 rounded-full bg-border" aria-hidden="true" />
-    </div>
-
-    <div
-      v-if="props.title || $slots.header"
-      class="flex items-start justify-between gap-3 px-4 pt-1 pb-3 border-b border-border shrink-0"
-    >
-      <slot name="header">
-        <div class="min-w-0">
-          <h2 class="text-base font-semibold truncate text-foreground">{{ props.title }}</h2>
-          <p v-if="props.subtitle" class="text-xs text-muted-foreground mt-0.5 truncate">{{ props.subtitle }}</p>
-        </div>
-      </slot>
-      <button
-        v-if="props.showClose"
-        type="button"
-        class="inline-flex items-center justify-center w-8 h-8 -mr-1 rounded-full text-muted-foreground active:bg-accent"
-        aria-label="关闭"
-        @click="close"
+  <Teleport to="body">
+    <div class="ios-sheet-layer" :inert="!open">
+      <k-sheet
+        :opened="open"
+        class="ios-sheet"
+        :class="{ 'ios-sheet-open': open }"
+        @backdropclick="closeOnOverlay && close()"
       >
-        <X :size="18" />
-      </button>
+        <div
+          ref="panel"
+          role="dialog"
+          aria-modal="true"
+          :aria-hidden="!open"
+          :aria-label="title || '操作面板'"
+          :style="{ maxHeight }"
+          :inert="!open"
+          tabindex="-1"
+          class="flex min-h-0 flex-col outline-none"
+          @keydown="trapFocus"
+        >
+          <div class="flex justify-center pt-2.5 pb-2 shrink-0">
+            <span class="w-9 h-1 rounded-full bg-muted-foreground/25" />
+          </div>
+          <div
+            v-if="title || $slots.header"
+            class="flex items-start justify-between gap-3 px-5 pt-1 pb-4 shrink-0"
+          >
+            <slot name="header"
+              ><div class="min-w-0">
+                <h2 class="text-xl font-semibold tracking-tight truncate">{{ title }}</h2>
+                <p v-if="subtitle" class="text-xs text-muted-foreground mt-1">{{ subtitle }}</p>
+              </div></slot
+            >
+            <button v-if="showClose" type="button" class="ios-close" aria-label="关闭" @click="close">
+              <X :size="18" />
+            </button>
+          </div>
+          <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pb-4"><slot /></div>
+          <div v-if="$slots.footer" class="px-5 py-3 border-t border-border shrink-0">
+            <slot name="footer" />
+          </div>
+        </div>
+      </k-sheet>
     </div>
-
-    <div class="flex-1 min-h-0 overflow-y-auto px-4 py-3">
-      <slot />
-    </div>
-
-    <div v-if="$slots.footer" class="px-4 py-3 border-t border-border shrink-0 bg-card">
-      <slot name="footer" />
-    </div>
-  </VanPopup>
+  </Teleport>
 </template>

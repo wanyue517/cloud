@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { FileText, Table2 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode, type ExcelSheetInfo } from '@/api/drive'
@@ -195,7 +195,7 @@ function selectSheet(index: number) {
         </table>
 
         <div v-if="hasMore" class="py-4 text-center" @click.stop>
-          <VanButton
+          <IosButton
             size="small"
             round
             plain
@@ -204,7 +204,7 @@ function selectSheet(index: number) {
             @click="loadRows(activeSheetIndex, false)"
           >
             加载更多行（已显示 {{ rows.length }} / {{ totalRows }}）
-          </VanButton>
+          </IosButton>
         </div>
       </template>
     </div>

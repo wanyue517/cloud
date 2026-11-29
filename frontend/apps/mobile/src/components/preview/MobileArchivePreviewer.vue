@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { ChevronRight, Download, File, Folder } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
@@ -224,9 +225,9 @@ function downloadExtracted() {
           class="text-xs font-mono whitespace-pre-wrap break-all rounded-xl bg-muted/50 p-3 max-h-[60vh] overflow-auto text-foreground"
         >{{ previewText }}</pre>
 
-        <VanButton block round type="primary" @click="downloadExtracted">
+        <IosButton block round type="primary" @click="downloadExtracted">
           下载此文件
-        </VanButton>
+        </IosButton>
       </div>
     </BottomSheet>
   </div>

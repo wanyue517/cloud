@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
 import { FileQuestion } from '@lucide/vue'
-import { Button } from '@repo/ui/button'
+import IosButton from '@/components/ios/IosButton.vue'
 import { mapMobilePathToWeb, saveClientModePreference } from '@repo/drive-core/client-mode'
 
 const router = useRouter()
@@ -26,8 +26,8 @@ function goDesktop() {
       你访问的移动端页面不存在或无访问权限，请返回首页继续使用。
     </p>
     <div class="mt-6 flex items-center gap-3">
-      <Button size="sm" @click="goHome">返回首页</Button>
-      <Button variant="outline" size="sm" @click="goDesktop">切换桌面版</Button>
+      <IosButton size="sm" @click="goHome">返回首页</IosButton>
+      <IosButton variant="outline" size="sm" @click="goDesktop">切换桌面版</IosButton>
     </div>
   </main>
 </template>

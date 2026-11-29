@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { showConfirmDialog, showToast } from 'vant'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Play, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
@@ -231,7 +231,7 @@ onMounted(() => {
     </div>
 
     <div class="relative flex-1 min-h-0 px-2 py-3 pb-24">
-      <SkeletonList v-if="loading" :rows="6" />
+      <SkeletonList v-if="loading" :count="9" variant="grid" />
       <ErrorState v-else-if="errorText" :message="errorText" @retry="loadTimeline(true)" />
       <EmptyState
         v-else-if="items.length === 0"

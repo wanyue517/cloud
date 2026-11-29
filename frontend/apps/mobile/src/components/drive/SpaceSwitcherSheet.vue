@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Check, Folder, Plus, Settings2, Users } from '@lucide/vue'
 import { roleLabel } from '@repo/drive-core/categories'
 import type { Space } from '@/api/drive'
@@ -88,12 +88,12 @@ function onCreate() {
     </div>
 
     <template #footer>
-      <VanButton type="primary" plain block round class="!h-10 !text-sm" @click="onCreate">
+      <IosButton type="primary" plain block round class="!h-10 !text-sm" @click="onCreate">
         <span class="inline-flex items-center gap-1.5">
           <Plus :size="16" />
           <span>新建空间</span>
         </span>
-      </VanButton>
+      </IosButton>
     </template>
   </BottomSheet>
 </template>

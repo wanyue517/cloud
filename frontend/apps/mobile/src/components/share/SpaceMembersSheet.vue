@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button as VanButton, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Trash2, UserPlus } from '@lucide/vue'
 import { canManageMembersInRole, roleLabel } from '@repo/drive-core/categories'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -146,9 +147,9 @@ async function cancelPendingInvite(id: string) {
             <option value="MANAGER">管理员</option>
           </select>
         </div>
-        <VanButton block size="small" round type="primary" native-type="submit" :loading="inviting">
+        <IosButton block size="small" round type="primary" native-type="submit" :loading="inviting">
           发送邀请
-        </VanButton>
+        </IosButton>
       </form>
 
       <SkeletonList v-if="loading" :count="4" />

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { Button as VanButton, Switch as VanSwitch, showConfirmDialog } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import IosSwitch from '@/components/ios/IosSwitch.vue'
+import { showConfirmDialog } from '@/lib/feedback'
 import { Eye, EyeOff, Fingerprint, Laptop, RefreshCw, Shield, Smartphone, Trash2 } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
 import { accountApi, type DeviceSessionItem } from '@/api/account'
@@ -13,7 +15,7 @@ import {
   saveSecurityLockPrefs,
   type BiometricAvailability,
 } from '@/native'
-import { EmptyState, MobileShell } from '@/components/common'
+import { EmptyState, MobileShell, SkeletonList } from '@/components/common'
 
 const pwdForm = reactive({
   currentPassword: '',
@@ -24,7 +26,7 @@ const showPwd = ref(false)
 const pwdSaving = ref(false)
 
 const sessions = ref<DeviceSessionItem[]>([])
-const sessionsLoading = ref(false)
+const sessionsLoading = ref(true)
 const revokingId = ref('')
 const biometricInfo = ref<BiometricAvailability>({
   available: false,
@@ -130,9 +132,9 @@ function clientBadge(clientType: string): string {
 
 <template>
   <MobileShell title="账户与安全" fallback-path="/me" padded>
-    <div class="space-y-5 pb-6">
+    <div class="ios-settings-content space-y-6 pb-6">
       <!-- 应用安全锁与防偷窥保护（M038：仅原生 App 显示，H5 浏览器自动隐藏） -->
-      <section v-if="mobileCapabilities.appSecurityShield" class="rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section v-if="mobileCapabilities.appSecurityShield" class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
         <div class="flex items-center gap-2">
           <Shield :size="16" class="text-primary" />
           <h2 class="text-sm font-semibold text-foreground">应用安全锁与防偷窥</h2>
@@ -143,7 +145,7 @@ function clientBadge(clientType: string): string {
             <p class="text-sm font-medium text-foreground">后台防偷窥高斯模糊遮罩</p>
             <p class="text-xs text-muted-foreground">切换后台或截屏缩略图时自动模糊页面内容</p>
           </div>
-          <VanSwitch
+          <IosSwitch
             :model-value="lockPrefs.backgroundBlurEnabled"
             size="20px"
             @update:model-value="v => updateLockPref('backgroundBlurEnabled', Boolean(v))"
@@ -155,7 +157,7 @@ function clientBadge(clientType: string): string {
             <p class="text-sm font-medium text-foreground">应用启动锁</p>
             <p class="text-xs text-muted-foreground">冷启动或从后台切回时要求身份验证</p>
           </div>
-          <VanSwitch
+          <IosSwitch
             :model-value="lockPrefs.appStartupLockEnabled"
             size="20px"
             @update:model-value="v => updateLockPref('appStartupLockEnabled', Boolean(v))"
@@ -174,7 +176,7 @@ function clientBadge(clientType: string): string {
               <p class="text-xs text-muted-foreground">用于快速解锁私密空间、隐藏项与应用启动锁</p>
             </div>
           </div>
-          <VanSwitch
+          <IosSwitch
             :model-value="lockPrefs.biometricVaultEnabled"
             size="20px"
             @update:model-value="v => updateLockPref('biometricVaultEnabled', Boolean(v))"
@@ -183,7 +185,7 @@ function clientBadge(clientType: string): string {
       </section>
 
       <!-- 修改密码 -->
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold text-foreground">修改登录密码</h2>
           <button
@@ -202,24 +204,24 @@ function clientBadge(clientType: string): string {
           :type="showPwd ? 'text' : 'password'"
           autocomplete="current-password"
           placeholder="当前密码"
-          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
         />
         <input
           v-model="pwdForm.newPassword"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="new-password"
           placeholder="新密码（8–32 位）"
-          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
         />
         <input
           v-model="pwdForm.confirmPassword"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="new-password"
           placeholder="确认新密码"
-          class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
         />
 
-        <VanButton
+        <IosButton
           type="primary"
           block
           round
@@ -229,7 +231,7 @@ function clientBadge(clientType: string): string {
           @click="handleChangePassword"
         >
           更新密码
-        </VanButton>
+        </IosButton>
       </section>
 
       <!-- 活跃登录设备 -->
@@ -247,13 +249,14 @@ function clientBadge(clientType: string): string {
           </button>
         </div>
 
-        <EmptyState v-if="!sessionsLoading && sessions.length === 0" title="暂无活跃会话" />
+        <SkeletonList v-if="sessionsLoading && sessions.length === 0" :count="3" />
+        <EmptyState v-else-if="sessions.length === 0" title="暂无活跃会话" />
 
         <div v-else class="space-y-2.5">
           <div
             v-for="item in sessions"
             :key="item.id"
-            class="rounded-2xl border border-border bg-card p-3.5 flex items-start gap-3"
+            class="ios-card rounded-2xl border border-border bg-card p-3.5 flex items-start gap-3"
           >
             <div class="h-10 w-10 rounded-xl bg-muted text-foreground flex items-center justify-center shrink-0">
               <Smartphone v-if="isMobileClient(item.clientType)" :size="18" />

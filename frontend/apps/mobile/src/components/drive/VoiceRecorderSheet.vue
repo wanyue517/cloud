@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Mic, Pause, Play, RotateCcw, Square, Upload } from '@lucide/vue'
 import { formatBytes } from '@repo/drive-core/format'
 import {
@@ -239,28 +239,28 @@ function uploadRecording() {
 
         <!-- 录音控制区 -->
         <div v-if="phase === 'idle'" class="flex justify-center">
-          <VanButton round type="primary" class="px-8" @click="startRecording">
+          <IosButton round type="primary" class="px-8" @click="startRecording">
             <span class="inline-flex items-center gap-1.5">
               <Mic :size="16" />
               <span>开始录音</span>
             </span>
-          </VanButton>
+          </IosButton>
         </div>
 
         <div v-else-if="phase === 'recording' || phase === 'paused'" class="flex items-center justify-center gap-4">
-          <VanButton round plain type="primary" @click="togglePause">
+          <IosButton round plain type="primary" @click="togglePause">
             <span class="inline-flex items-center gap-1.5">
               <Pause v-if="phase === 'recording'" :size="15" />
               <Play v-else :size="15" />
               <span>{{ phase === 'recording' ? '暂停' : '继续' }}</span>
             </span>
-          </VanButton>
-          <VanButton round type="danger" @click="stopRecording">
+          </IosButton>
+          <IosButton round type="danger" @click="stopRecording">
             <span class="inline-flex items-center gap-1.5">
               <Square :size="14" />
               <span>停止</span>
             </span>
-          </VanButton>
+          </IosButton>
         </div>
 
         <!-- 试听与上传区 -->
@@ -278,18 +278,18 @@ function uploadRecording() {
           </div>
 
           <div class="flex gap-2">
-            <VanButton block round plain @click="resetRecorder">
+            <IosButton block round plain @click="resetRecorder">
               <span class="inline-flex items-center gap-1">
                 <RotateCcw :size="14" />
                 <span>重录</span>
               </span>
-            </VanButton>
-            <VanButton block round type="primary" @click="uploadRecording">
+            </IosButton>
+            <IosButton block round type="primary" @click="uploadRecording">
               <span class="inline-flex items-center gap-1">
                 <Upload :size="14" />
                 <span>上传录音</span>
               </span>
-            </VanButton>
+            </IosButton>
           </div>
         </div>
       </template>

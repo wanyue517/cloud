@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { Lock } from '@lucide/vue'
 import { setPrivateSpaceToken } from '@repo/session/request'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -99,7 +100,7 @@ async function submit() {
       </div>
 
       <div class="flex gap-2">
-        <VanButton
+        <IosButton
           block
           round
           plain
@@ -108,8 +109,8 @@ async function submit() {
           @click="emit('update:open', false)"
         >
           取消
-        </VanButton>
-        <VanButton
+        </IosButton>
+        <IosButton
           block
           round
           type="primary"
@@ -117,7 +118,7 @@ async function submit() {
           :loading="submitting"
         >
           验证并显示
-        </VanButton>
+        </IosButton>
       </div>
     </form>
   </BottomSheet>

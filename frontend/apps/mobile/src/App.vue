@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
-import { ConfigProvider as VanConfigProvider } from 'vant'
-import { Toaster } from '@repo/ui/toast'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import PreviewLoading from '@/components/ios/PreviewLoading.vue'
+import { kApp, kPreloader } from 'konsta/vue'
+import FeedbackHost from '@/components/ios/FeedbackHost.vue'
+import { navigation, retryNavigation } from '@/router/navigation'
 import { isDarkTheme } from '@/lib/theme-sync'
 import { loadSiteConfig } from '@/composables/useSiteConfig'
 import AppSecurityOverlay from '@/components/common/AppSecurityOverlay.vue'
@@ -13,6 +16,8 @@ import UploadProgressCapsule from '@/components/common/UploadProgressCapsule.vue
 import { startMessagesBridge, stopMessagesBridge } from '@/stores/messages'
 import { initUploadNetworkBridge } from '@/stores/uploads'
 
+const route = useRoute()
+const hasTabs = computed(() => Boolean(route.meta.tab))
 onMounted(() => {
   initUploadNetworkBridge()
   startMessagesBridge()
@@ -25,14 +30,31 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <VanConfigProvider :theme="isDarkTheme ? 'dark' : 'light'">
+  <k-app
+    theme="ios"
+    :dark="isDarkTheme"
+    :safe-areas="false"
+    class="mobile-app"
+    :class="{ 'has-tabs': hasTabs }"
+  >
     <OfflineBanner />
-    <RouterView />
+    <RouterView v-slot="{ Component, route }">
+      <Transition :name="navigation.transition"
+        ><component :is="Component" v-if="Component" :key="route.matched[0]?.path" /><PreviewLoading v-else
+      /></Transition>
+    </RouterView>
+    <div v-if="navigation.visible" class="ios-route-status" role="status" aria-live="polite">
+      <k-preloader class="!h-5 !w-5" /><span>正在打开…</span>
+    </div>
+    <div v-if="navigation.error" class="ios-route-status" role="alert">
+      <span>页面加载失败</span
+      ><button class="text-primary min-h-11 px-2" @click="retryNavigation">重试</button>
+    </div>
     <FloatingAudioBar />
     <UploadProgressCapsule />
     <PwaInstallBanner />
     <UndoToast />
-    <Toaster />
+    <FeedbackHost />
     <AppSecurityOverlay />
-  </VanConfigProvider>
+  </k-app>
 </template>

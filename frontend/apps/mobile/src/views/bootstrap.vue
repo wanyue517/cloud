@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Cloud } from '@lucide/vue'
-import { Button } from '@repo/ui/button'
+import IosButton from '@/components/ios/IosButton.vue'
 
 function openDesktop() {
   window.location.assign('/app')
@@ -17,7 +17,7 @@ function openDesktop() {
       独立移动应用工程已初始化（挂载路径 /m/），正在按阶段持续交付完整功能。
     </p>
     <div class="mt-6 flex items-center gap-3">
-      <Button variant="outline" size="sm" @click="openDesktop">前往桌面版</Button>
+      <IosButton variant="outline" size="sm" @click="openDesktop">前往桌面版</IosButton>
     </div>
   </main>
 </template>

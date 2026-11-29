@@ -29,7 +29,7 @@ Docker Compose 部署需确认 `api.environment` 传递此变量；本仓库 com
 配置文件：`.github/workflows/ios-unsigned.yml`。
 
 1. 将包括新文件在内的代码提交并推送到你自己的 GitHub 仓库。不要只推旧代码；本次工作区尚未自动提交或推送。
-2. 推送 `feat/live-photo` 分支且改动匹配构建路径时，会自动触发 **Build iOS IPA for local signing**。
+2. 推送 `feat/live-photo` 或 `feat/mobile-konsta-ios` 分支且改动匹配构建路径时，会自动触发 **Build iOS IPA for local signing**。
 3. 也支持手工触发：当工作流文件已经存在于默认分支后，进入 **Actions → Build iOS IPA for local signing → Run workflow**，选择要编译的分支。
 4. 工作流使用云端 Mac，安装 Node 24/pnpm，带 `CAPACITOR_BUILD=1` 构建移动端，再执行 `cap sync ios`、Xcode 真机编译和 IPA 封装。
 5. 运行成功后，在该次运行的 **Artifacts** 中下载 `Cloudlane-iOS-unsigned` ZIP，解压得到 **Cloudlane-unsigned.ipa**。失败时查看步骤输出或产物中的 `xcodebuild.log`。
@@ -76,3 +76,23 @@ python3 scripts/build-ios-unsigned.py
 Windows 可验证 TypeScript、前端构建、桥接编排、后端原件权限/流输出、Motion Photo JPEG 封装及工程文件结构。它无法执行 Xcode 或 iPhone Photos。
 
 首次云端构建仍必须验证 Swift 编译、SPM 依赖解析以及 IPA 内插件注册。真机验收需覆盖：本地/iCloud 原生 Live Photo 上传；安卓/网页图片与实况播放；Apple 配对原样存回相册；安卓 Motion Photo 转成 Apple 实况；相册权限拒绝；7 天续签后的 App 数据保留。未运行这些步骤前，不应将实现代码等同于已完成真机兼容认证。
+
+### Konsta iOS 界面分支
+
+`feat/mobile-konsta-ios` 将移动端页面框架、导航、设置列表、按钮、开关、确认弹窗及底部面板迁移至固定版本 Konsta 5.6.0。后端接口和原生实况照片传输逻辑沿用原实现；共享实况预览组件只增加可选控制区插槽，桌面端继续使用默认控件。
+
+顶部采用覆盖 WebView 的状态栏，页面使用 Capacitor CSS 安全区与浏览器 `env()` 的最大值，避免重复留白。冷启动、路由分包、异步预览与数据表单提供加载状态；底部导航直接切换，二级页面提供轻量前进/返回过渡，并支持系统的减少动态效果设置。
+
+本地验证命令（在 `frontend` 下运行）：
+
+```powershell
+pnpm --filter @cloud/mobile test
+pnpm --filter @cloud/mobile build
+pnpm --filter @cloud/web test
+pnpm --filter @cloud/web build
+pnpm --filter @cloud/mobile preview --host 127.0.0.1 --port 3102
+```
+
+保留预览进程，再从仓库根目录执行 `python frontend/apps/mobile/tests/ui-smoke.py`。脚本需要 Python Playwright 与 Microsoft Edge，使用虚拟 API 数据检查移动页面、窄屏表单、弹层、取消确认、分页、刷新、慢路由和安全区，并将截图及报告写入已忽略的 `test-results/mobile-konsta/`，不会登录或改写真实服务器。
+
+浏览器模拟安全区不能替代真机验收。新版 IPA 需检查刘海/灵动岛区域、手动切换深浅色后的状态栏文字、键盘弹出、横竖屏、后台恢复、底部手势区及各类媒体预览。Windows 本地不能完成 Swift 编译；推送此分支后通过上述云端流程构建，再保持原 Apple 账号和 Bundle ID 覆盖安装。

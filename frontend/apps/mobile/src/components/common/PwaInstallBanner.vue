@@ -76,7 +76,7 @@ function dismissPermanently() {
     role="region"
     aria-label="添加到主屏幕提示"
     class="fixed left-3 right-3 z-40 mx-auto max-w-md flex items-center justify-between gap-2.5 rounded-xl border border-border bg-card/95 px-3.5 py-2.5 text-xs shadow-lg backdrop-blur"
-    style="bottom: calc(4.5rem + var(--safe-bottom))"
+    style="bottom: calc(var(--floating-bottom) + 184px)"
   >
     <div class="flex items-center gap-2 min-w-0">
       <Download :size="16" class="shrink-0 text-primary" />

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { kPage } from 'konsta/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowLeft, FolderOpen, Search, Trash2, X } from '@lucide/vue'
@@ -173,7 +174,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
 </script>
 
 <template>
-  <div class="min-h-dvh flex flex-col bg-background text-foreground">
+  <k-page class="ios-page min-h-dvh flex flex-col bg-background text-foreground">
     <!-- 顶部搜索栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-3 py-2.5 safe-top space-y-2">
       <form class="flex items-center gap-2" @submit.prevent="executeSearch(true)">
@@ -364,5 +365,5 @@ function matchBadge(source: SearchHit['matchSource']): string {
         </div>
       </InfiniteList>
     </main>
-  </div>
+  </k-page>
 </template>

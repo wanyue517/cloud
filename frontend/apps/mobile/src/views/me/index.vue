@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import LoadingSurface from '@/components/ios/LoadingSurface.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Cell as VanCell, CellGroup as VanCellGroup, showConfirmDialog } from 'vant'
+import IosCell from '@/components/ios/IosCell.vue'
+import IosCellGroup from '@/components/ios/IosCellGroup.vue'
+import { showConfirmDialog } from '@/lib/feedback'
 import {
   Activity,
   Bell,
@@ -22,7 +25,7 @@ import {
   User,
   Wifi,
 } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import { logout as endSession } from '@repo/session/session'
 import { clearPrivateSpaceToken } from '@repo/session/request'
 import { formatBytes } from '@repo/drive-core/format'
@@ -112,10 +115,11 @@ async function handleLogout() {
     </template>
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
       <div class="flex flex-col gap-4 px-4 py-4 pb-10">
+        <LoadingSurface :loading="userState.loading && !userState.profile">
         <!-- 用户资料卡片 -->
         <button
           type="button"
-          class="tap-press w-full flex items-center gap-3.5 rounded-2xl border border-border bg-card p-4 text-left active:bg-accent/50"
+          class="tap-press w-full flex items-center gap-3.5 ios-card rounded-2xl border border-border bg-card p-4 text-left active:bg-accent/50"
           @click="router.push('/settings/profile')"
         >
           <div class="h-14 w-14 rounded-full bg-primary/15 text-primary flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">
@@ -145,7 +149,7 @@ async function handleLogout() {
         </button>
 
         <!-- 存储空间概览 -->
-        <section class="rounded-2xl border border-border bg-card p-4">
+        <section class="ios-card rounded-2xl border border-border bg-card p-4">
           <div class="flex items-center justify-between text-xs">
             <span class="font-medium text-foreground">存储空间</span>
             <span class="text-muted-foreground">
@@ -166,14 +170,15 @@ async function handleLogout() {
           </div>
         </section>
 
+        </LoadingSurface>
         <!-- 常用功能 -->
-        <VanCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
-          <VanCell title="云端相册" label="按拍摄时间浏览照片与视频" is-link to="/photos">
+        <IosCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
+          <IosCell title="云端相册" label="按拍摄时间浏览照片与视频" is-link to="/photos">
             <template #icon>
               <ImageIcon :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-          <VanCell
+          </IosCell>
+          <IosCell
             v-if="mobileCapabilities.photoAutoBackup"
             title="相册自动增量备份"
             label="Wi-Fi / 充电自动备份并秒传去重"
@@ -183,8 +188,8 @@ async function handleLogout() {
             <template #icon>
               <CloudUpload :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-          <VanCell
+          </IosCell>
+          <IosCell
             v-if="mobileCapabilities.offlineCache"
             title="离线文件"
             label="无网飞行模式下直接阅读已缓存文件"
@@ -194,8 +199,8 @@ async function handleLogout() {
             <template #icon>
               <DownloadCloud :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-          <VanCell
+          </IosCell>
+          <IosCell
             v-if="mobileCapabilities.documentScanner"
             title="文档扫描转 PDF"
             label="多页拍照增强并合成 PDF 上传"
@@ -205,8 +210,8 @@ async function handleLogout() {
             <template #icon>
               <FileScan :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-          <VanCell
+          </IosCell>
+          <IosCell
             title="传输任务中心"
             :value="mobileUi.activeUploadCount > 0 ? `${mobileUi.activeUploadCount} 项进行中` : ''"
             is-link
@@ -215,8 +220,8 @@ async function handleLogout() {
             <template #icon>
               <UploadCloud :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-          <VanCell
+          </IosCell>
+          <IosCell
             title="消息中心"
             :value="mobileUi.unreadMessageCount > 0 ? `${mobileUi.unreadMessageCount} 条未读` : ''"
             is-link
@@ -225,69 +230,69 @@ async function handleLogout() {
             <template #icon>
               <Bell :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-          <VanCell title="私密空间" is-link to="/private">
+          </IosCell>
+          <IosCell title="私密空间" is-link to="/private">
             <template #icon>
               <LockKeyhole :size="18" class="mr-2.5 text-amber-500 self-center" />
             </template>
-          </VanCell>
-          <VanCell title="回收站" is-link to="/trash">
+          </IosCell>
+          <IosCell title="回收站" is-link to="/trash">
             <template #icon>
               <Trash2 :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-        </VanCellGroup>
+          </IosCell>
+        </IosCellGroup>
 
         <!-- 设置分组 -->
-        <VanCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
-          <VanCell title="个人资料" is-link to="/settings/profile">
+        <IosCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
+          <IosCell title="个人资料" is-link to="/settings/profile">
             <template #icon>
               <User :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-          <VanCell title="账户与安全" label="修改密码与活跃设备管理" is-link to="/settings/security">
+          </IosCell>
+          <IosCell title="账户与安全" label="修改密码与活跃设备管理" is-link to="/settings/security">
             <template #icon>
               <Shield :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-          <VanCell title="主题与外观" is-link to="/settings/appearance">
+          </IosCell>
+          <IosCell title="主题与外观" is-link to="/settings/appearance">
             <template #icon>
               <Palette :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-          <VanCell title="文件与版本偏好" is-link to="/settings/files">
+          </IosCell>
+          <IosCell title="文件与版本偏好" is-link to="/settings/files">
             <template #icon>
               <SlidersHorizontal :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-          <VanCell title="网络与流量保护" is-link to="/settings/network">
+          </IosCell>
+          <IosCell title="网络与流量保护" is-link to="/settings/network">
             <template #icon>
               <Wifi :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-          <VanCell v-if="userState.profile?.admin" title="系统管理概览" is-link to="/admin-overview">
+          </IosCell>
+          <IosCell v-if="userState.profile?.admin" title="系统管理概览" is-link to="/admin-overview">
             <template #icon>
               <Activity :size="18" class="mr-2.5 text-primary self-center" />
             </template>
-          </VanCell>
-        </VanCellGroup>
+          </IosCell>
+        </IosCellGroup>
 
         <!-- 切换与退出 -->
-        <VanCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
-          <VanCell title="切换到桌面版" is-link @click="switchToDesktop">
+        <IosCellGroup inset class="!mx-0 border border-border overflow-hidden !rounded-2xl">
+          <IosCell title="切换到桌面版" is-link @click="switchToDesktop">
             <template #icon>
               <Monitor :size="18" class="mr-2.5 text-muted-foreground self-center" />
             </template>
-          </VanCell>
-          <VanCell title="退出登录" clickable @click="handleLogout">
+          </IosCell>
+          <IosCell title="退出登录" clickable @click="handleLogout">
             <template #icon>
               <LogOut :size="18" class="mr-2.5 text-destructive self-center" />
             </template>
             <template #title>
               <span class="text-destructive font-medium">{{ loggingOut ? '正在退出…' : '退出登录' }}</span>
             </template>
-          </VanCell>
-        </VanCellGroup>
+          </IosCell>
+        </IosCellGroup>
       </div>
     </PullRefresh>
   </MobileShell>

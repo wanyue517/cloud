@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, Mail } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { resetPasswordWithEmail, sendPasswordResetCode } from '@/api/auth'
@@ -102,7 +102,7 @@ async function handleSubmit() {
         <p class="text-sm font-semibold text-foreground">密码已重置成功</p>
         <p class="mt-1 text-xs text-muted-foreground">请使用新密码重新登录你的账号</p>
       </div>
-      <VanButton
+      <IosButton
         type="primary"
         block
         round
@@ -110,12 +110,12 @@ async function handleSubmit() {
         class="!h-11 !text-sm !font-medium"
       >
         前往登录
-      </VanButton>
+      </IosButton>
     </div>
 
     <form v-else class="space-y-4" novalidate @submit.prevent="handleSubmit">
       <div
-        v-if="submitError"
+        v-show="submitError"
         role="alert"
         class="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
       >
@@ -132,7 +132,7 @@ async function handleSubmit() {
       <div class="space-y-1.5">
         <label for="reset-email" class="block text-xs font-medium text-foreground">邮箱地址</label>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.email ? 'border-destructive' : 'border-input'"
         >
           <Mail :size="16" class="text-muted-foreground shrink-0" />
@@ -148,14 +148,14 @@ async function handleSubmit() {
             @input="fieldErrors.email = ''"
           />
         </div>
-        <p v-if="fieldErrors.email" class="text-xs text-destructive">{{ fieldErrors.email }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.email }}</p>
       </div>
 
       <div class="space-y-1.5">
         <label for="reset-code" class="block text-xs font-medium text-foreground">邮箱验证码</label>
         <div class="flex items-center gap-2">
           <div
-            class="flex flex-1 items-center gap-2 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+            class="flex flex-1 min-w-0 items-center gap-2 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
             :class="fieldErrors.code ? 'border-destructive' : 'border-input'"
           >
             <KeyRound :size="16" class="text-muted-foreground shrink-0" />
@@ -171,7 +171,7 @@ async function handleSubmit() {
               @input="fieldErrors.code = ''"
             />
           </div>
-          <VanButton
+          <IosButton
             type="primary"
             plain
             size="small"
@@ -181,15 +181,15 @@ async function handleSubmit() {
             @click="handleSendCode"
           >
             {{ cooldown.isCoolingDown.value ? `${cooldown.secondsLeft.value}s` : '获取验证码' }}
-          </VanButton>
+          </IosButton>
         </div>
-        <p v-if="fieldErrors.code" class="text-xs text-destructive">{{ fieldErrors.code }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.code }}</p>
       </div>
 
       <div class="space-y-1.5">
         <label for="reset-password" class="block text-xs font-medium text-foreground">新密码</label>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.newPassword ? 'border-destructive' : 'border-input'"
         >
           <Lock :size="16" class="text-muted-foreground shrink-0" />
@@ -212,13 +212,13 @@ async function handleSubmit() {
             <Eye v-else :size="16" />
           </button>
         </div>
-        <p v-if="fieldErrors.newPassword" class="text-xs text-destructive">{{ fieldErrors.newPassword }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.newPassword }}</p>
       </div>
 
       <div class="space-y-1.5">
         <label for="reset-confirm" class="block text-xs font-medium text-foreground">确认新密码</label>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.confirmPassword ? 'border-destructive' : 'border-input'"
         >
           <Lock :size="16" class="text-muted-foreground shrink-0" />
@@ -232,10 +232,10 @@ async function handleSubmit() {
             @input="fieldErrors.confirmPassword = ''"
           />
         </div>
-        <p v-if="fieldErrors.confirmPassword" class="text-xs text-destructive">{{ fieldErrors.confirmPassword }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.confirmPassword }}</p>
       </div>
 
-      <VanButton
+      <IosButton
         type="primary"
         native-type="submit"
         block
@@ -245,7 +245,7 @@ async function handleSubmit() {
         class="!h-11 !text-sm !font-medium !mt-5"
       >
         确认重置密码
-      </VanButton>
+      </IosButton>
     </form>
 
     <template #footer>

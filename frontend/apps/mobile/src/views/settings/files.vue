@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import LoadingSurface from '@/components/ios/LoadingSurface.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Button as VanButton, Stepper as VanStepper } from 'vant'
-import { toast } from '@repo/ui/toast'
+import IosButton from '@/components/ios/IosButton.vue'
+import IosStepper from '@/components/ios/IosStepper.vue'
+import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { accountApi, type SpaceSummary } from '@/api/account'
 import { MobileShell } from '@/components/common'
@@ -86,9 +88,10 @@ async function saveVersionPolicy() {
 
 <template>
   <MobileShell title="文件与版本偏好" fallback-path="/me" padded>
-    <div class="space-y-5 pb-6">
+    <LoadingSurface :loading="loading">
+    <div class="ios-settings-content space-y-6 pb-6">
       <!-- 浏览偏好 -->
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-4">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-4">
         <h2 class="text-sm font-semibold text-foreground">默认浏览方式</h2>
 
         <div class="space-y-1.5">
@@ -143,7 +146,7 @@ async function saveVersionPolicy() {
           <select
             id="default-space"
             v-model="prefs.defaultSpaceId"
-            class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+            class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
           >
             <option value="">自动选择首个空间</option>
             <option v-for="sp in selectableSpaces" :key="sp.id" :value="sp.id">
@@ -152,7 +155,7 @@ async function saveVersionPolicy() {
           </select>
         </div>
 
-        <VanButton
+        <IosButton
           type="primary"
           block
           round
@@ -161,11 +164,11 @@ async function saveVersionPolicy() {
           @click="savePreferences"
         >
           保存浏览偏好
-        </VanButton>
+        </IosButton>
       </section>
 
       <!-- 历史版本策略 -->
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-4">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-4">
         <div>
           <h2 class="text-sm font-semibold text-foreground">历史版本保留上限</h2>
           <p class="mt-1 text-xs text-muted-foreground">
@@ -175,10 +178,10 @@ async function saveVersionPolicy() {
 
         <div class="flex items-center justify-between">
           <span class="text-sm text-foreground">单文件保留版本数</span>
-          <VanStepper v-model="maxVersions" :min="1" :max="systemMaxVersions" integer />
+          <IosStepper v-model="maxVersions" :min="1" :max="systemMaxVersions" integer />
         </div>
 
-        <VanButton
+        <IosButton
           type="primary"
           plain
           block
@@ -188,8 +191,9 @@ async function saveVersionPolicy() {
           @click="saveVersionPolicy"
         >
           保存版本策略
-        </VanButton>
+        </IosButton>
       </section>
     </div>
+      </LoadingSurface>
   </MobileShell>
 </template>

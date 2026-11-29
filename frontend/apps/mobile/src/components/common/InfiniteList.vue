@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { List as VanList } from 'vant'
-
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { kPreloader } from 'konsta/vue'
 const props = withDefaults(
   defineProps<{
     loading: boolean
@@ -10,34 +10,70 @@ const props = withDefaults(
     errorText?: string
     immediateCheck?: boolean
   }>(),
-  {
-    error: false,
-    finishedText: '没有更多了',
-    errorText: '加载失败，点击重试',
-    immediateCheck: false,
+  { finishedText: '没有更多了', errorText: '加载失败，点击重试', immediateCheck: false },
+)
+const emit = defineEmits<{ 'update:loading': [value: boolean]; 'update:error': [value: boolean]; load: [] }>()
+const sentinel = ref<HTMLElement>()
+let observer: IntersectionObserver | undefined
+let visible = false
+let armed = props.immediateCheck
+let requested = false
+function load(retry = false) {
+  if (props.loading || props.finished || requested || (props.error && !retry)) return
+  requested = true
+  emit('update:error', false)
+  emit('update:loading', true)
+  emit('load')
+}
+function scroll() {
+  armed = true
+  if (visible) load()
+}
+watch(
+  () => props.loading,
+  async (value, previous) => {
+    if (value) {
+      armed = true
+      return
+    }
+    requested = false
+    if (previous && armed) {
+      await nextTick()
+      observer?.disconnect()
+      if (sentinel.value) observer?.observe(sentinel.value)
+    }
   },
 )
-
-const emit = defineEmits<{
-  'update:loading': [value: boolean]
-  'update:error': [value: boolean]
-  load: []
-}>()
+onMounted(() => {
+  observer = new IntersectionObserver(
+    (entries) => {
+      visible = entries.some((e) => e.isIntersecting)
+      if (visible && armed) load()
+    },
+    { rootMargin: '120px' },
+  )
+  if (sentinel.value) observer.observe(sentinel.value)
+  window.addEventListener('scroll', scroll, { passive: true, capture: true })
+})
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  window.removeEventListener('scroll', scroll, true)
+})
 </script>
-
 <template>
-  <VanList
-    :loading="props.loading"
-    :finished="props.finished"
-    :error="props.error"
-    loading-text="加载中…"
-    :finished-text="props.finishedText"
-    :error-text="props.errorText"
-    :immediate-check="props.immediateCheck"
-    @update:loading="emit('update:loading', $event)"
-    @update:error="emit('update:error', $event)"
-    @load="emit('load')"
-  >
+  <div>
     <slot />
-  </VanList>
+    <div
+      ref="sentinel"
+      class="flex h-14 items-center justify-center gap-2 text-xs text-muted-foreground"
+      role="status"
+      aria-live="polite"
+    >
+      <template v-if="loading"><k-preloader class="!w-4 !h-4" /><span>加载中…</span></template>
+      <button v-else-if="error" class="min-h-11 px-4 text-primary" @click="load(true)">
+        {{ errorText }}
+      </button>
+      <span v-else-if="finished">{{ finishedText }}</span>
+    </div>
+  </div>
 </template>

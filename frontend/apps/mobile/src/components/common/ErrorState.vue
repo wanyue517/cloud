@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { AlertCircle, RefreshCw } from '@lucide/vue'
-import { Button } from '@repo/ui/button'
+import IosButton from '@/components/ios/IosButton.vue'
 
 withDefaults(
   defineProps<{
@@ -27,9 +27,9 @@ const emit = defineEmits<{
     </div>
     <p class="text-sm font-medium text-foreground">{{ title }}</p>
     <p class="mt-1 text-xs text-muted-foreground max-w-xs">{{ message }}</p>
-    <Button variant="outline" size="sm" class="mt-4" @click="emit('retry')">
+    <IosButton variant="outline" size="sm" class="mt-4" @click="emit('retry')">
       <RefreshCw :size="14" />
       <span>{{ retryText }}</span>
-    </Button>
+    </IosButton>
   </div>
 </template>

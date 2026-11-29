@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { kPage } from 'konsta/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Button as VanButton, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Ban, Check, Folder, Link2, Mail, Trash2, Users, X } from '@lucide/vue'
 import { roleLabel } from '@repo/drive-core/categories'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -158,9 +160,9 @@ function linkStatusMeta(item: ShareLinkItem) {
 </script>
 
 <template>
-  <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
-    <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 pt-3 pb-2.5 safe-top space-y-2.5">
-      <h1 class="text-base font-semibold text-foreground">共享中心</h1>
+  <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
+    <header class="ios-shared-header sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 pt-3 pb-2.5 safe-top space-y-2.5">
+      <h1 class="ios-large-title text-foreground">共享</h1>
 
       <!-- 三段式 Tab -->
       <div class="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1">
@@ -214,7 +216,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           </p>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <VanButton
+          <IosButton
             size="mini"
             round
             plain
@@ -222,8 +224,8 @@ function linkStatusMeta(item: ShareLinkItem) {
             @click="handleInvitation(inv, false)"
           >
             <X :size="12" />
-          </VanButton>
-          <VanButton
+          </IosButton>
+          <IosButton
             size="mini"
             round
             type="primary"
@@ -234,7 +236,7 @@ function linkStatusMeta(item: ShareLinkItem) {
               <Check :size="12" />
               <span>接受</span>
             </span>
-          </VanButton>
+          </IosButton>
         </div>
       </div>
     </div>
@@ -250,7 +252,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           title="暂无与我共享的文件"
           description="其他人向你共享的文件夹会显示在这里"
         />
-        <div v-else class="divide-y divide-border">
+        <div v-else class="divide-y divide-border rounded-[22px] bg-card px-4">
           <button
             v-for="item in receivedShares"
             :key="item.id"
@@ -278,7 +280,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           title="暂未发起协作共享"
           description="可在文件列表的文件夹操作菜单中选择「共享给成员」"
         />
-        <div v-else class="divide-y divide-border">
+        <div v-else class="divide-y divide-border rounded-[22px] bg-card px-4">
           <div
             v-for="item in sentShares"
             :key="item.id"
@@ -317,7 +319,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           <div
             v-for="link in shareLinks"
             :key="link.id"
-            class="rounded-2xl border border-border bg-card p-3.5 space-y-2"
+            class="ios-card rounded-2xl border border-border bg-card p-3.5 space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="flex items-center gap-2.5 min-w-0 flex-1">
@@ -358,5 +360,5 @@ function linkStatusMeta(item: ShareLinkItem) {
         </div>
       </div>
     </PullRefresh>
-  </div>
+  </k-page>
 </template>

@@ -4,6 +4,8 @@ const config: CapacitorConfig = {
   appId: 'com.wanyue.cloudlane',
   appName: 'Cloudlane',
   webDir: 'dist',
+  ios: { contentInset: 'never', backgroundColor: '#f2f2f7' },
+  backgroundColor: '#f2f2f7',
   server: {
     androidScheme: 'https',
     cleartext: true,
@@ -11,8 +13,9 @@ const config: CapacitorConfig = {
   },
   plugins: {
     StatusBar: {
-      overlaysWebView: false,
+      overlaysWebView: true,
     },
+    SystemBars: { insetsHandling: 'css', initialViewportFitValueHint: 'cover' },
   },
 }
 

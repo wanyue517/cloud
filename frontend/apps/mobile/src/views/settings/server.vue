@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { CheckCircle2, Globe, RotateCcw, Server } from '@lucide/vue'
 import { setApiBaseUrl } from '@repo/session/request'
 import { MobileShell } from '@/components/common'
@@ -88,7 +89,7 @@ async function handleReset() {
 <template>
   <MobileShell title="服务器地址配置" fallback-path="/auth/login" padded>
     <div class="space-y-4 pb-6">
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
         <div class="flex items-center gap-2.5">
           <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
             <Server :size="20" />
@@ -113,14 +114,16 @@ async function handleReset() {
               inputmode="url"
               autocomplete="url"
               placeholder="例如：https://cloud.example.com 或 http://192.168.1.10:8000"
-              class="w-full h-11 rounded-xl border border-input bg-background pl-9 pr-3 text-sm text-foreground outline-none focus:border-primary"
+              class="w-full h-12 rounded-2xl border border-input bg-muted/40 pl-9 pr-3 text-sm text-foreground outline-none focus:border-primary"
             />
           </div>
         </div>
 
+        <div class="h-14">
         <div
           v-if="testResult"
-          class="flex items-start gap-2 rounded-xl px-3 py-2 text-xs"
+          role="status"
+          class="flex h-14 overflow-y-auto items-start gap-2 rounded-xl px-3 py-2 text-xs"
           :class="
             testResult.ok
               ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
@@ -130,9 +133,10 @@ async function handleReset() {
           <CheckCircle2 v-if="testResult.ok" :size="15" class="shrink-0 mt-0.5" />
           <span>{{ testResult.text }}</span>
         </div>
+        </div>
 
         <div class="flex gap-2 pt-1">
-          <VanButton
+          <IosButton
             block
             round
             plain
@@ -142,8 +146,8 @@ async function handleReset() {
             @click="handleTestConnection"
           >
             测试连接
-          </VanButton>
-          <VanButton
+          </IosButton>
+          <IosButton
             block
             round
             type="primary"
@@ -152,7 +156,7 @@ async function handleReset() {
             @click="handleSave"
           >
             保存配置
-          </VanButton>
+          </IosButton>
         </div>
 
         <button

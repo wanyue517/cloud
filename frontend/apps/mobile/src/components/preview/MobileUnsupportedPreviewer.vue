@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { Download, ExternalLink, FileQuestion } from '@lucide/vue'
 import { formatBytes, formatDateTime } from '@repo/drive-core/format'
 import { getExtension } from '@repo/drive-core/preview-registry'
@@ -80,14 +81,14 @@ async function handleOpenExternal() {
         </div>
       </dl>
 
-      <VanButton block round type="primary" :loading="props.downloading" @click="emit('download')">
+      <IosButton block round type="primary" :loading="props.downloading" @click="emit('download')">
         <span class="inline-flex items-center gap-1.5">
           <Download :size="15" />
           <span>下载文件</span>
         </span>
-      </VanButton>
+      </IosButton>
 
-      <VanButton
+      <IosButton
         v-if="mobileCapabilities.openWithExternalApp"
         block
         round
@@ -100,7 +101,7 @@ async function handleOpenExternal() {
           <ExternalLink :size="15" />
           <span>用其他应用打开</span>
         </span>
-      </VanButton>
+      </IosButton>
     </div>
   </div>
 </template>

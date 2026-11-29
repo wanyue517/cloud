@@ -58,7 +58,7 @@ async function handleUndo() {
       role="status"
       aria-live="polite"
       class="fixed left-3 right-3 z-40 mx-auto max-w-md overflow-hidden rounded-xl border border-border bg-foreground text-background shadow-xl"
-      style="bottom: calc(4.5rem + var(--safe-bottom))"
+      style="bottom: calc(var(--floating-bottom) + 122px)"
     >
       <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm">
         <span class="truncate flex-1">{{ mobileUi.undo.summary }}</span>

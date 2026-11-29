@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Button as VanButton, Switch as VanSwitch, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import IosSwitch from '@/components/ios/IosSwitch.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { CloudUpload, FolderOpen, Image as ImageIcon, RefreshCw, Trash2, Wifi } from '@lucide/vue'
 import { formatDateTime } from '@repo/drive-core/format'
 import { MobileShell } from '@/components/common'
@@ -119,7 +121,7 @@ async function handleResetLedger() {
 <template>
   <MobileShell title="相册自动增量备份" fallback-path="/me" padded>
     <div class="space-y-4 pb-6">
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
@@ -132,7 +134,7 @@ async function handleResetLedger() {
               </p>
             </div>
           </div>
-          <VanSwitch
+          <IosSwitch
             :model-value="config.enabled"
             size="22px"
             @update:model-value="v => updateConfig({ enabled: Boolean(v) })"
@@ -146,7 +148,7 @@ async function handleResetLedger() {
       </section>
 
       <!-- 备份目标与条件 -->
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
         <button
           type="button"
           class="w-full flex items-center justify-between gap-3 text-left"
@@ -170,7 +172,7 @@ async function handleResetLedger() {
               <p class="text-xs text-muted-foreground">使用蜂窝流量时自动暂停相册备份</p>
             </div>
           </div>
-          <VanSwitch
+          <IosSwitch
             :model-value="config.wifiOnly"
             size="20px"
             @update:model-value="v => updateConfig({ wifiOnly: Boolean(v) })"
@@ -182,7 +184,7 @@ async function handleResetLedger() {
             <p class="text-sm font-medium text-foreground">仅充电时备份</p>
             <p class="text-xs text-muted-foreground">保护电池续航，仅在接入电源时后台传输</p>
           </div>
-          <VanSwitch
+          <IosSwitch
             :model-value="config.chargingOnly"
             size="20px"
             @update:model-value="v => updateConfig({ chargingOnly: Boolean(v) })"
@@ -191,7 +193,7 @@ async function handleResetLedger() {
       </section>
 
       <!-- 本地相册范围 -->
-      <section class="rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
         <div class="flex items-center gap-2">
           <ImageIcon :size="16" class="text-primary" />
           <h3 class="text-sm font-semibold text-foreground">需要备份的相册</h3>
@@ -228,7 +230,7 @@ async function handleResetLedger() {
           class="hidden"
           @change="handleBackupFilesSelected"
         />
-        <VanButton
+        <IosButton
           block
           round
           type="primary"
@@ -240,14 +242,14 @@ async function handleResetLedger() {
             <RefreshCw :size="15" />
             <span>选择相册媒体立即增量备份</span>
           </span>
-        </VanButton>
+        </IosButton>
 
-        <VanButton block round plain type="default" class="!h-10" @click="handleResetLedger">
+        <IosButton block round plain type="default" class="!h-10" @click="handleResetLedger">
           <span class="inline-flex items-center gap-1.5 text-xs">
             <Trash2 :size="14" />
             <span>重置本地增量指纹记录</span>
           </span>
-        </VanButton>
+        </IosButton>
       </div>
     </div>
 

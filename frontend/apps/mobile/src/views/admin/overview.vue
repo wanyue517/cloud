@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { AlertTriangle, ExternalLink, Files, HardDrive, Users } from '@lucide/vue'
 import { saveClientModePreference } from '@repo/drive-core/client-mode'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -97,7 +97,7 @@ function openDesktopAdmin() {
           <div
             v-for="card in metrics"
             :key="card.label"
-            class="rounded-2xl border border-border bg-card p-4 space-y-2.5"
+            class="ios-card rounded-2xl border border-border bg-card p-4 space-y-2.5"
           >
             <span class="flex h-9 w-9 items-center justify-center rounded-xl" :class="card.cls">
               <component :is="card.icon" :size="18" />
@@ -109,16 +109,16 @@ function openDesktopAdmin() {
           </div>
         </div>
 
-        <div class="rounded-2xl border border-border bg-card p-4 space-y-3">
+        <div class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
           <p class="text-xs text-muted-foreground">
             移动端仅提供核心运维指标只读查看；用户治理、存储路由、日志审计与系统参数配置请使用桌面端完整管理后台。
           </p>
-          <VanButton block round type="primary" @click="openDesktopAdmin">
+          <IosButton block round type="primary" @click="openDesktopAdmin">
             <span class="inline-flex items-center gap-1.5">
               <ExternalLink :size="15" />
               <span>前往桌面版完整管理后台</span>
             </span>
-          </VanButton>
+          </IosButton>
         </div>
       </template>
     </div>

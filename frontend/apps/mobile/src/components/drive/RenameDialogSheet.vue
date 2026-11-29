@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { mainFilenameRange } from '@repo/drive-core/path'
 import { BottomSheet } from '@/components/common'
 
@@ -84,7 +84,7 @@ function handleSubmit() {
       </div>
 
       <div class="flex gap-2">
-        <VanButton
+        <IosButton
           block
           round
           plain
@@ -93,8 +93,8 @@ function handleSubmit() {
           @click="emit('update:open', false)"
         >
           取消
-        </VanButton>
-        <VanButton
+        </IosButton>
+        <IosButton
           block
           round
           type="primary"
@@ -102,7 +102,7 @@ function handleSubmit() {
           :loading="props.submitting"
         >
           {{ props.mode === 'create-folder' ? '创建' : '保存' }}
-        </VanButton>
+        </IosButton>
       </div>
     </form>
   </BottomSheet>

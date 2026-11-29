@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import LoadingSurface from '@/components/ios/LoadingSurface.vue'
 import { computed, onMounted, ref } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Camera } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { accountApi } from '@/api/account'
 import { ActionSheet, MobileShell, type MobileActionItem } from '@/components/common'
@@ -101,6 +102,7 @@ async function saveProfile() {
 
 <template>
   <MobileShell title="个人资料" fallback-path="/me" padded>
+    <LoadingSurface :loading="userState.loading">
     <div class="space-y-6">
       <!-- 头像区域 -->
       <div class="flex flex-col items-center pt-2">
@@ -124,7 +126,7 @@ async function saveProfile() {
       <input ref="cameraInput" type="file" accept="image/*" capture="user" class="hidden" @change="onFileSelected" />
 
       <!-- 表单 -->
-      <div class="rounded-2xl border border-border bg-card p-4 space-y-4">
+      <div class="ios-card rounded-2xl border border-border bg-card p-4 space-y-4">
         <div class="space-y-1.5">
           <label for="profile-name" class="block text-xs font-medium text-foreground">显示昵称</label>
           <input
@@ -133,11 +135,11 @@ async function saveProfile() {
             type="text"
             maxlength="64"
             placeholder="请输入昵称"
-            class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+            class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none focus:border-primary"
           />
         </div>
 
-        <VanButton
+        <IosButton
           type="primary"
           block
           round
@@ -147,7 +149,7 @@ async function saveProfile() {
           @click="saveProfile"
         >
           保存修改
-        </VanButton>
+        </IosButton>
       </div>
     </div>
 
@@ -157,5 +159,6 @@ async function saveProfile() {
       :actions="avatarActions"
       @select="handleAvatarAction"
     />
+      </LoadingSurface>
   </MobileShell>
 </template>

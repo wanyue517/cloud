@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { createApp, watch } from 'vue'
 import '@/styles/index.css'
 import App from './App.vue'
 import router from './router'
@@ -36,6 +36,7 @@ async function bootstrap() {
 
   initMobileTheme()
   void syncNativeStatusBar(isDarkTheme.value)
+  watch(isDarkTheme, dark => { void syncNativeStatusBar(dark) })
   initNetworkGuard()
 
   createApp(App).use(router).mount('#app')

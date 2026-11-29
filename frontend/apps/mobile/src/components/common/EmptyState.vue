@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { FolderOpen } from '@lucide/vue'
-import { Button } from '@repo/ui/button'
+import IosButton from '@/components/ios/IosButton.vue'
 
 withDefaults(
   defineProps<{
@@ -31,7 +31,7 @@ const emit = defineEmits<{
     <p v-if="description" class="mt-1 text-xs text-muted-foreground max-w-xs">{{ description }}</p>
     <div v-if="actionText || $slots.action" class="mt-4">
       <slot name="action">
-        <Button size="sm" @click="emit('action')">{{ actionText }}</Button>
+        <IosButton size="sm" @click="emit('action')">{{ actionText }}</IosButton>
       </slot>
     </div>
   </div>

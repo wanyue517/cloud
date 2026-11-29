@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Button as VanButton, Switch as VanSwitch, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import IosSwitch from '@/components/ios/IosSwitch.vue'
+import { showToast } from '@/lib/feedback'
 import {
   ChevronRight,
   Eye,
@@ -371,7 +373,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
           <p v-if="unlockError" class="text-xs text-destructive mt-1.5">{{ unlockError }}</p>
         </div>
 
-        <VanButton
+        <IosButton
           v-if="biometricInfo.available && biometricVaultEnabled"
           block
           round
@@ -384,7 +386,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
             <Fingerprint :size="15" />
             <span>使用{{ biometricInfo.label }}快速验证</span>
           </span>
-        </VanButton>
+        </IosButton>
 
         <div class="flex items-center justify-between text-xs text-muted-foreground">
           <span>空闲自动锁定</span>
@@ -406,9 +408,9 @@ function previewHiddenItem(item: PrivateNodeItem) {
           </div>
         </div>
 
-        <VanButton block round type="primary" native-type="submit" :loading="unlocking">
+        <IosButton block round type="primary" native-type="submit" :loading="unlocking">
           验证并进入
-        </VanButton>
+        </IosButton>
       </form>
     </div>
 
@@ -567,7 +569,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
           <Transition name="m-slide-down">
             <form
               v-if="createSpaceOpen"
-              class="flex items-center gap-2 rounded-2xl border border-border bg-card p-2.5"
+              class="flex items-center gap-2 ios-card rounded-2xl border border-border bg-card p-2.5"
               @submit.prevent="createPrivateSpace"
             >
               <input
@@ -577,9 +579,9 @@ function previewHiddenItem(item: PrivateNodeItem) {
                 placeholder="输入新私密空间名称"
                 class="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none"
               />
-              <VanButton size="small" round type="primary" native-type="submit" :loading="creatingSpace">
+              <IosButton size="small" round type="primary" native-type="submit" :loading="creatingSpace">
                 创建
-              </VanButton>
+              </IosButton>
             </form>
           </Transition>
 
@@ -593,7 +595,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
               v-for="sp in privateOnlySpaces"
               :key="sp.id"
               type="button"
-              class="w-full flex items-center justify-between gap-3 rounded-2xl border border-border bg-card p-3.5 text-left active:bg-accent/50"
+              class="w-full flex items-center justify-between gap-3 ios-card rounded-2xl border border-border bg-card p-3.5 text-left active:bg-accent/50"
               @click="openSpace(sp)"
             >
               <div class="flex items-center gap-3 min-w-0">
@@ -615,14 +617,14 @@ function previewHiddenItem(item: PrivateNodeItem) {
           <!-- 个人空间私密属性开关 -->
           <div v-if="privateSpaces.length > 0" class="space-y-2 pt-2">
             <p class="text-xs font-medium text-muted-foreground">空间私密保护设置</p>
-            <div class="divide-y divide-border rounded-2xl border border-border bg-card px-3.5">
+            <div class="divide-y divide-border ios-card rounded-2xl border border-border bg-card px-3.5">
               <div
                 v-for="sp in privateSpaces"
                 :key="`toggle-${sp.id}`"
                 class="flex items-center justify-between gap-3 py-3"
               >
                 <span class="text-sm text-foreground truncate">{{ sp.name }}</span>
-                <VanSwitch
+                <IosSwitch
                   :model-value="sp.privateEnabled"
                   size="20"
                   @update:model-value="val => toggleSpacePrivate(sp, val)"
@@ -638,7 +640,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
             title="暂无隐藏文件或文件夹"
             description="在普通目录更多菜单中可将文件设为隐藏"
           />
-          <div v-else class="divide-y divide-border rounded-2xl border border-border bg-card px-3.5">
+          <div v-else class="divide-y divide-border ios-card rounded-2xl border border-border bg-card px-3.5">
             <div
               v-for="item in hiddenItems"
               :key="item.id"

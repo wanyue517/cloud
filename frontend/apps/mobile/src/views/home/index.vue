@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { kPage } from 'konsta/vue'
+import { siteConfig } from '@/composables/useSiteConfig'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -10,7 +12,7 @@ import {
   UploadCloud,
   X,
 } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -108,13 +110,14 @@ async function unfavoriteItem(node: DriveNode) {
 </script>
 
 <template>
-  <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
-    <!-- 顶部吸顶搜索栏 -->
+  <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
+    <!-- iOS 大标题与搜索，保持刷新时头部位置稳定 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-3.5 py-2.5 safe-top">
+      <div class="flex items-end justify-between pt-5 pb-4"><div><p class="text-xs text-muted-foreground mb-1">你的文件，随时在身边</p><h1 class="ios-large-title">{{ siteConfig.siteName }}</h1></div><span class="text-xs text-muted-foreground pb-1">个人云盘</span></div>
       <div class="flex items-center gap-2">
         <button
           type="button"
-          class="flex-1 flex items-center gap-2 h-10 rounded-full border border-border bg-muted/60 px-3.5 text-sm text-muted-foreground active:bg-muted"
+          class="flex-1 flex items-center gap-2 h-11 rounded-2xl border border-transparent bg-muted/70 px-3.5 text-sm text-muted-foreground active:bg-muted"
           @click="router.push('/search')"
         >
           <Search :size="16" />
@@ -156,11 +159,11 @@ async function unfavoriteItem(node: DriveNode) {
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
       <SkeletonList v-if="loading" :count="6" />
 
-      <div v-else class="space-y-5 px-4 py-4 pb-8">
+      <div v-else class="space-y-7 px-5 py-6 pb-8">
         <!-- 快捷访问 -->
         <section class="space-y-2.5">
           <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold flex items-center gap-1.5 text-foreground">
+            <h2 class="text-lg font-semibold flex items-center gap-1.5 text-foreground">
               <Pin :size="15" class="text-primary" />
               <span>快捷访问</span>
             </h2>
@@ -171,7 +174,7 @@ async function unfavoriteItem(node: DriveNode) {
             <div
               v-for="item in quickItems"
               :key="item.id"
-              class="relative w-36 shrink-0 rounded-xl border border-border bg-card p-3 flex flex-col gap-1.5"
+              class="relative w-40 shrink-0 rounded-[22px] border border-transparent bg-card p-4 flex flex-col gap-1.5"
             >
               <button
                 type="button"
@@ -207,14 +210,14 @@ async function unfavoriteItem(node: DriveNode) {
         <!-- 我的收藏 -->
         <section class="space-y-2.5">
           <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold flex items-center gap-1.5 text-foreground">
+            <h2 class="text-lg font-semibold flex items-center gap-1.5 text-foreground">
               <Star :size="15" class="text-amber-500" />
               <span>我的收藏</span>
             </h2>
             <span class="text-xs text-muted-foreground">{{ favoriteItems.length }} 项</span>
           </div>
 
-          <div v-if="favoriteItems.length > 0" class="rounded-2xl border border-border bg-card divide-y divide-border">
+          <div v-if="favoriteItems.length > 0" class="ios-card rounded-2xl border border-border bg-card divide-y divide-border">
             <div
               v-for="node in favoriteItems"
               :key="node.id"
@@ -255,14 +258,14 @@ async function unfavoriteItem(node: DriveNode) {
         <!-- 最近使用 -->
         <section class="space-y-2.5">
           <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold flex items-center gap-1.5 text-foreground">
+            <h2 class="text-lg font-semibold flex items-center gap-1.5 text-foreground">
               <Clock :size="15" class="text-primary" />
               <span>最近使用</span>
             </h2>
             <span class="text-xs text-muted-foreground">{{ recentItems.length }} 项</span>
           </div>
 
-          <div v-if="recentItems.length > 0" class="rounded-2xl border border-border bg-card divide-y divide-border">
+          <div v-if="recentItems.length > 0" class="ios-card rounded-2xl border border-border bg-card divide-y divide-border">
             <button
               v-for="item in recentItems"
               :key="item.id"
@@ -290,5 +293,5 @@ async function unfavoriteItem(node: DriveNode) {
         </section>
       </div>
     </PullRefresh>
-  </div>
+  </k-page>
 </template>

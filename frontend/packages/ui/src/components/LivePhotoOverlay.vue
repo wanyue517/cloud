@@ -205,6 +205,10 @@ onBeforeUnmount(() => {
   />
   <div ref="controls" :style="{ top: controlsOffset ?? '0.75rem' }" class="absolute left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 text-white"
     @click.stop @pointerdown.stop @touchstart.stop @touchmove.stop @touchend.stop>
+    <input v-if="state && !state.livePhoto && uploadVideo" ref="input" type="file" accept=".mov,.mp4,.m4v,video/quicktime,video/mp4" class="hidden" @change="upload" />
+    <slot name="controls" :state="state" :busy="busy" :playing="playing" :muted="muted" :saving="saving" :exporting="exporting"
+      :play="play" :toggle-muted="() => { muted = !muted }" :save="props.saveNative ? saveNative : undefined"
+      :export-motion="props.exportMotion ? exportMotion : undefined" :choose-video="props.uploadVideo ? () => input?.click() : undefined">
     <button v-if="state?.livePhoto" type="button" :disabled="busy"
       :aria-pressed="playing" class="rounded-full bg-black/65 px-3 py-2 text-xs shadow backdrop-blur disabled:opacity-60"
       @click="play">
@@ -222,12 +226,12 @@ onBeforeUnmount(() => {
       {{ exporting ? '正在生成动态照片…' : '下载安卓动态照片' }}
     </button>
     <template v-if="state && !state.livePhoto && uploadVideo">
-      <input ref="input" type="file" accept=".mov,.mp4,.m4v,video/quicktime,video/mp4" class="hidden" @change="upload" />
       <button type="button" :disabled="busy" class="rounded-full bg-black/65 px-3 py-2 text-xs disabled:opacity-60"
         title="上传配套视频并绑定当前照片版本，视频原件保留在当前目录" @click="input?.click()">
         {{ busy ? '正在上传配套视频…' : '添加实况视频' }}
       </button>
     </template>
+    </slot>
     <p v-if="message || state?.status === 'FAILED'" role="status" class="max-w-xs rounded-lg bg-black/75 p-2 text-xs">
       {{ message || state?.errorMessage || '实况视频处理失败，请重试' }}
     </p>

@@ -1,13 +1,366 @@
-@import "vant/lib/index.css";
-@import "@repo/ui/styles.css";
-@import "./vant-theme.css";
+@import '@repo/ui/styles.css';
+@import 'konsta/vue/theme.css';
 @source "../../../../packages/ui/src";
 
 :root {
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --safe-left: env(safe-area-inset-left, 0px);
-  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --safe-left: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px));
+  --safe-right: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px));
+  --background: #f2f2f7;
+  --foreground: #161619;
+  --card: #ffffff;
+  --card-foreground: #161619;
+  --muted: #e8e8ed;
+  --muted-foreground: #76767e;
+  --border: #3c3c4317;
+  --input: #3c3c4324;
+  --accent: #e9e9f0;
+  --accent-foreground: #161619;
+  --glass: #f9f9fbd9;
+  --floating-bottom: calc(18px + var(--safe-bottom));
+}
+
+:root.dark {
+  --background: #000000;
+  --foreground: #f5f5f7;
+  --card: #1c1c1e;
+  --card-foreground: #f5f5f7;
+  --muted: #2c2c2e;
+  --muted-foreground: #a1a1a8;
+  --border: #ffffff17;
+  --input: #ffffff26;
+  --accent: #2c2c2e;
+  --accent-foreground: #f5f5f7;
+  --glass: #242426d9;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+}
+.mobile-app {
+  isolation: isolate;
+  overflow-x: clip;
+  background: var(--background);
+}
+.ios-page {
+  position: relative !important;
+  overflow: visible !important;
+  height: auto !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+.ios-tab-layout {
+  --floating-bottom: calc(98px + var(--safe-bottom));
+}
+.ios-tab-content {
+  padding-bottom: calc(88px + var(--safe-bottom));
+}
+.ios-tab-content .ios-page {
+  min-height: calc(100dvh - 88px - var(--safe-bottom));
+}
+.ios-tabs-hidden {
+  --floating-bottom: calc(18px + var(--safe-bottom));
+}
+.ios-tabs-hidden .ios-tab-content {
+  padding-bottom: 0;
+}
+.ios-navbar,
+.mobile-app header.sticky {
+  background: var(--glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-bottom: 0.5px solid var(--border);
+}
+.ios-tabbar {
+  position: fixed;
+  z-index: 30;
+  bottom: calc(12px + var(--safe-bottom));
+  left: max(16px, var(--safe-left));
+  right: max(16px, var(--safe-right));
+  max-width: 480px;
+  margin-inline: auto;
+  padding: 4px 8px;
+  border-radius: 36px;
+  border: 1px solid #ffffff55;
+  background: var(--glass);
+  box-shadow:
+    0 6px 28px #00000012,
+    inset 0 1px #ffffff55;
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+}
+.ios-tabbar button {
+  min-height: 54px;
+  flex: 1;
+  border-radius: 28px;
+  cursor: pointer;
+}
+.ios-tabbar [aria-current='page'] {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.ios-badge {
+  position: absolute;
+  top: -5px;
+  right: -13px;
+  font-size: 10px;
+  line-height: 16px;
+  min-width: 16px;
+  border-radius: 10px;
+  padding: 0 3px;
+  background: #ff3b30;
+  color: white;
+}
+.ios-button {
+  position: relative;
+  min-height: 44px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.ios-button-danger {
+  --color-primary: var(--destructive);
+  color: var(--destructive);
+}
+.ios-button-danger-fill {
+  background: var(--destructive);
+  color: white;
+}
+.mobile-app.has-tabs {
+  --floating-bottom: calc(100px + var(--safe-bottom));
+}
+.ios-close {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.ios-sheet {
+  z-index: 11000 !important;
+  display: flex;
+  flex-direction: column;
+  border-radius: 30px 30px 0 0 !important;
+  background: var(--glass) !important;
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  padding-bottom: var(--safe-bottom);
+  color: var(--foreground);
+  box-shadow: 0 -10px 60px #00000020;
+}
+.ios-sheet > div {
+  max-height: inherit;
+}
+.ios-sheet:not(.ios-sheet-open) {
+  visibility: hidden;
+  box-shadow: none;
+  pointer-events: none;
+}
+.ios-sheet {
+  transition:
+    transform 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 280ms;
+}
+.ios-sheet-layer > .fixed:not(.k-sheet) {
+  z-index: 10999 !important;
+}
+.mobile-feedback > .fixed {
+  z-index: 12000 !important;
+}
+.ios-confirm {
+  z-index: 12001 !important;
+}
+.ios-settings-row button {
+  width: 100%;
+  text-align: left;
+}
+.ios-tabbar .k-glass {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.ios-tabbar .k-toolbar > .pointer-events-none {
+  display: none;
+}
+.ios-auth {
+  padding-top: calc(var(--safe-top) + 12px);
+  padding-bottom: calc(var(--safe-bottom) + 12px);
+}
+.ios-auth-form form > [role='alert'],
+.ios-auth-form form > [role='status'] {
+  position: fixed;
+  z-index: 12000;
+  top: calc(var(--safe-top) + 12px);
+  left: 16px;
+  right: 16px;
+  max-height: 25dvh;
+  overflow: auto;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 4px 20px #0001;
+}
+.ios-auth-form form > [role='status'] {
+  top: auto;
+  bottom: calc(var(--safe-bottom) + 16px);
+}
+.ios-card {
+  border-color: transparent;
+  box-shadow: 0 1px 2px #00000003;
+}
+.ios-live-controls .ios-button {
+  background: #252525a8;
+  color: white;
+  backdrop-filter: blur(20px);
+  border: 1px solid #ffffff26;
+}
+.ios-live-controls .ios-button > span {
+  font-size: 12px;
+}
+:root[data-density='compact'] .ios-settings-row {
+  min-height: 46px;
+}
+:root[data-density='compact'] .ios-settings-row button {
+  min-height: 46px;
+}
+.ios-actions > * {
+  border-radius: 14px;
+  min-height: 54px;
+  height: auto;
+}
+.ios-actions > * + * {
+  border-top: 0.5px solid var(--border);
+}
+.ios-list-group {
+  margin: 0 !important;
+}
+.ios-list-group ul {
+  border-radius: 22px !important;
+  background: var(--card) !important;
+}
+.ios-settings-row {
+  min-height: 54px;
+  font-size: 15px;
+}
+.ios-settings-row a {
+  min-height: 54px;
+}
+.ios-settings-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 9%, var(--card));
+}
+.ios-settings-icon svg {
+  margin: 0 !important;
+}
+.ios-route-status,
+.ios-refresh {
+  position: fixed;
+  z-index: 12000;
+  top: calc(var(--safe-top) + 64px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  min-height: 40px;
+  border-radius: 28px;
+  background: var(--glass);
+  box-shadow: 0 4px 24px #0002;
+  backdrop-filter: blur(20px);
+  font-size: 13px;
+}
+.ios-refresh {
+  position: absolute;
+  top: 8px;
+  z-index: 15;
+}
+.ios-offline-banner {
+  top: calc(var(--safe-top) + 6px);
+  left: 12px;
+  right: 12px;
+  border-radius: 18px;
+  box-shadow: 0 4px 20px #0002;
+}
+.ios-toast {
+  top: calc(var(--safe-top) + 12px) !important;
+  bottom: auto !important;
+  z-index: 13000 !important;
+}
+.mobile-app input:not([type='checkbox']):not([type='radio']):not([type='range']),
+.mobile-app textarea,
+.ios-sheet input:not([type='checkbox']):not([type='radio']),
+.ios-sheet textarea {
+  font-size: 16px;
+}
+.mobile-app :where(section, div, button).bg-card.rounded-2xl {
+  border-color: transparent;
+  border-radius: 22px;
+}
+.mobile-app h2 {
+  letter-spacing: -0.02em;
+}
+.mobile-app :focus-visible,
+.ios-sheet :focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.ios-large-title {
+  font-size: 32px;
+  line-height: 1.2;
+  letter-spacing: -0.045em;
+  font-weight: 750;
+}
+.mobile-app .ios-shared-header {
+  padding-top: calc(var(--safe-top) + 24px);
+}
+.ios-skeleton {
+  background: linear-gradient(100deg, var(--muted) 25%, var(--card) 45%, var(--muted) 65%);
+  background-size: 200% 100%;
+  animation: ios-shimmer 1.8s ease-in-out infinite;
+}
+@keyframes ios-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+.ios-motion-forward { animation: ios-page-forward 220ms cubic-bezier(.2,.8,.2,1); }
+.ios-motion-back { animation: ios-page-back 220ms cubic-bezier(.2,.8,.2,1); }
+@keyframes ios-page-forward { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes ios-page-back { from { opacity: 0; transform: translateX(-16px); } to { opacity: 1; transform: translateX(0); } }
+.ios-forward-enter-active,
+.ios-back-enter-active {
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ios-forward-leave-active,
+.ios-back-leave-active {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.ios-forward-enter-from {
+  opacity: 0;
+  transform: translateX(20px);
+}
+.ios-back-enter-from {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+.ios-forward-leave-to,
+.ios-back-leave-to {
+  opacity: 0;
 }
 
 html,
@@ -28,10 +381,13 @@ body,
 
 /* 移动端轻过渡动效与触控按压反馈 */
 .tap-press {
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, opacity 150ms ease;
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    opacity 150ms ease;
 }
 .tap-press:active {
-  transform: scale(0.975);
+  opacity: 0.72;
 }
 
 .m-fade-enter-active,
@@ -44,10 +400,14 @@ body,
 }
 
 .m-slide-up-enter-active {
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
 }
 .m-slide-up-leave-active {
-  transition: transform 160ms ease-in, opacity 150ms ease-in;
+  transition:
+    transform 160ms ease-in,
+    opacity 150ms ease-in;
 }
 .m-slide-up-enter-from,
 .m-slide-up-leave-to {
@@ -56,10 +416,14 @@ body,
 }
 
 .m-slide-down-enter-active {
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
 }
 .m-slide-down-leave-active {
-  transition: transform 150ms ease-in, opacity 140ms ease-in;
+  transition:
+    transform 150ms ease-in,
+    opacity 140ms ease-in;
 }
 .m-slide-down-enter-from,
 .m-slide-down-leave-to {
@@ -68,10 +432,14 @@ body,
 }
 
 .m-pop-enter-active {
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
 }
 .m-pop-leave-active {
-  transition: transform 140ms ease-in, opacity 130ms ease-in;
+  transition:
+    transform 140ms ease-in,
+    opacity 130ms ease-in;
 }
 .m-pop-enter-from,
 .m-pop-leave-to {
@@ -80,6 +448,14 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
   .tap-press,
   .m-fade-enter-active,
   .m-fade-leave-active,

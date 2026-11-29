@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { showToast } from 'vant'
+import { showToast } from '@/lib/feedback'
 import { ChevronLeft, ChevronRight, Download, RotateCcw, RotateCw, ZoomIn } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
+import IosButton from '@/components/ios/IosButton.vue'
+import { kPreloader } from 'konsta/vue'
 import { triggerBlobDownload } from '@/lib/file-actions'
 import { supportsNativeLivePhoto, saveNativeLivePhoto } from '@/native/live-photo'
 
@@ -343,7 +345,7 @@ async function downloadOriginal() {
     @wheel.prevent="onWheel"
     @click="onStageClick"
   >
-    <div v-if="loading" class="text-white/80 text-sm">正在加载原图…</div>
+    <div v-if="loading" role="status" class="flex flex-col items-center gap-3 text-white/80 text-sm"><k-preloader class="!h-7 !w-7" />正在加载原图…</div>
 
     <div v-else-if="errorText" class="px-6 text-center text-white/85 space-y-3" @click.stop>
       <p class="text-sm">{{ errorText }}</p>
@@ -371,10 +373,20 @@ async function downloadOriginal() {
       :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
       :inspect="retry => mobileDriveApi.livePhoto(props.node, props.versionId, retry)"
       :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId)"
-      controls-offset="calc(env(safe-area-inset-top) + 3.5rem)"
+      controls-offset="calc(var(--safe-top) + 4rem)"
       :save-native="supportsNativeLivePhoto() ? () => saveNativeLivePhoto(props.node, props.versionId) : undefined"
       :export-motion="downloadMotionPhoto"
-      :upload-video="props.versionId ? undefined : file => mobileDriveApi.attachLiveVideo(props.node, file)" />
+      :upload-video="props.versionId ? undefined : file => mobileDriveApi.attachLiveVideo(props.node, file)">
+      <template #controls="live">
+        <div class="ios-live-controls flex flex-wrap items-center gap-2">
+          <IosButton v-if="live.state?.livePhoto" size="small" :loading="live.busy" :aria-pressed="live.playing" @click="live.play">◉ LIVE · {{ live.playing ? '停止' : live.state.status === 'READY' ? '播放' : live.state.status === 'FAILED' ? '重试' : '处理中' }}</IosButton>
+          <IosButton v-if="live.playing" size="small" @click="live.toggleMuted">{{ live.muted ? '开启原声' : '静音' }}</IosButton>
+          <IosButton v-if="live.state?.livePhoto && live.save" size="small" :loading="live.saving" @click="live.save">保存实况到相册</IosButton>
+          <IosButton v-if="live.state?.status === 'READY' && live.exportMotion" size="small" :loading="live.exporting" @click="live.exportMotion">下载安卓动态照片</IosButton>
+          <IosButton v-if="live.state && !live.state.livePhoto && live.chooseVideo" size="small" :loading="live.busy" @click="live.chooseVideo">添加实况视频</IosButton>
+        </div>
+      </template>
+    </LivePhotoOverlay>
 
     <!-- 左右切换按钮（大屏/点击兜底） -->
     <button

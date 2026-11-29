@@ -1,59 +1,69 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Tabbar as VanTabbar, TabbarItem as VanTabbarItem } from 'vant'
+import { kTabbar, kTabbarLink } from 'konsta/vue'
 import { Folder, Home, Share2, User } from '@lucide/vue'
 import { mobileUi } from '@/stores/mobile-ui'
-
+import { navigation } from '@/router/navigation'
 const route = useRoute()
 const router = useRouter()
-
-const activeTab = computed({
-  get: () => String(route.meta.tab || 'home'),
-  set: (value: string) => {
-    const target = `/${value}`
-    if (route.path !== target) void router.push(target)
-  },
+const tabs = [
+  { name: 'home', label: '首页', icon: Home },
+  { name: 'files', label: '文件', icon: Folder },
+  { name: 'shared', label: '共享', icon: Share2 },
+  { name: 'me', label: '我的', icon: User },
+]
+const meBadge = computed(() => Math.min(99, mobileUi.unreadMessageCount + mobileUi.activeUploadCount))
+const routeMotion = ref('')
+watch(() => route.path, (to, from) => {
+  // Preserve the file view instance and its current state when animating between folders.
+  routeMotion.value = to.startsWith('/files/') && from.startsWith('/files') && navigation.transition
+    ? navigation.transition === 'ios-back' ? 'ios-motion-back' : 'ios-motion-forward'
+    : ''
 })
-
-const meBadge = computed(() => {
-  const total = mobileUi.unreadMessageCount + mobileUi.activeUploadCount
-  if (total <= 0) return undefined
-  return total > 99 ? '99+' : total
-})
+async function selectTab(name: string) {
+  const target = `/${name}`
+  if (route.path === target) return
+  navigation.instant = true
+  try {
+    await router.push(target)
+  } finally {
+    navigation.instant = false
+  }
+}
 </script>
-
 <template>
-  <div class="min-h-dvh flex flex-col bg-background text-foreground">
-    <div class="flex-1 min-h-0 flex flex-col pb-14">
-      <RouterView />
+  <div
+    class="ios-tab-layout min-h-dvh flex flex-col bg-background text-foreground"
+    :class="{ 'ios-tabs-hidden': mobileUi.tabBarHidden }"
+  >
+    <div class="ios-tab-content relative flex-1 min-h-0 flex flex-col" :class="routeMotion" @animationend="routeMotion = ''">
+      <RouterView v-slot="{ Component }">
+        <Transition :name="navigation.transition"><component :is="Component" /></Transition>
+      </RouterView>
     </div>
-
-    <VanTabbar v-show="!mobileUi.tabBarHidden" v-model="activeTab" fixed safe-area-inset-bottom :border="true">
-      <VanTabbarItem name="home">
-        <template #icon="{ active }">
-          <Home :size="20" :stroke-width="active ? 2.2 : 1.8" />
-        </template>
-        首页
-      </VanTabbarItem>
-      <VanTabbarItem name="files">
-        <template #icon="{ active }">
-          <Folder :size="20" :stroke-width="active ? 2.2 : 1.8" />
-        </template>
-        文件
-      </VanTabbarItem>
-      <VanTabbarItem name="shared">
-        <template #icon="{ active }">
-          <Share2 :size="20" :stroke-width="active ? 2.2 : 1.8" />
-        </template>
-        共享
-      </VanTabbarItem>
-      <VanTabbarItem name="me" :badge="meBadge">
-        <template #icon="{ active }">
-          <User :size="20" :stroke-width="active ? 2.2 : 1.8" />
-        </template>
-        我的
-      </VanTabbarItem>
-    </VanTabbar>
+    <nav v-show="!mobileUi.tabBarHidden" class="ios-tabbar" aria-label="主导航">
+      <k-tabbar labels icons :outline="false" class="!relative !bg-transparent !p-0">
+        <k-tabbar-link
+          v-for="tab in tabs"
+          :key="tab.name"
+          component="button"
+          :active="route.meta.tab === tab.name"
+          :label="tab.label"
+          :aria-current="route.meta.tab === tab.name ? 'page' : undefined"
+          @click="selectTab(tab.name)"
+        >
+          <template #icon
+            ><span class="relative"
+              ><component
+                :is="tab.icon"
+                :size="23"
+                :stroke-width="route.meta.tab === tab.name ? 2.2 : 1.7"
+              /><span v-if="tab.name === 'me' && meBadge" class="ios-badge">{{ meBadge }}</span></span
+            ></template
+          >
+        </k-tabbar-link>
+      </k-tabbar>
+    </nav>
   </div>
 </template>

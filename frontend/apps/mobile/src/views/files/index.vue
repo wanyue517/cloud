@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { kPage } from 'konsta/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Checkbox as VanCheckbox, showConfirmDialog, showDialog, showToast } from 'vant'
+import IosCheckbox from '@/components/ios/IosCheckbox.vue'
+import { showConfirmDialog, showDialog, showToast } from '@/lib/feedback'
 import {
   ArrowUpDown,
   CheckSquare,
@@ -1143,10 +1145,10 @@ async function confirmTrashNode(node: DriveNode) {
 </script>
 
 <template>
-  <div class="flex-1 min-h-0 flex flex-col bg-background text-foreground">
+  <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部空间切换栏 / 多选顶栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur safe-top">
-      <div v-if="selecting" class="flex items-center justify-between gap-2 px-3.5 py-3">
+      <div v-if="selecting" class="flex h-14 items-center justify-between gap-2 px-3.5 py-3">
         <button
           type="button"
           class="rounded-lg px-2 py-1 text-sm text-muted-foreground active:bg-accent"
@@ -1233,7 +1235,7 @@ async function confirmTrashNode(node: DriveNode) {
 
       <!-- 面包屑条 -->
       <nav
-        v-if="currentSpace && (ancestors.length > 0 || routeFolderId !== '0')"
+        v-if="ancestors.length > 0 || routeFolderId !== '0'"
         ref="breadcrumbRef"
         aria-label="目录路径"
         class="flex items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 pb-2 text-xs text-muted-foreground no-scrollbar"
@@ -1244,7 +1246,7 @@ async function confirmTrashNode(node: DriveNode) {
           :class="ancestors.length === 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
           @click="goBreadcrumb()"
         >
-          {{ currentSpace.name }}
+          {{ currentSpace?.name || '目录' }}
         </button>
         <template v-for="(anc, idx) in ancestors" :key="anc.id">
           <ChevronRight :size="13" class="shrink-0 opacity-60" />
@@ -1261,8 +1263,8 @@ async function confirmTrashNode(node: DriveNode) {
 
       <!-- 目录分类统计胶囊条 -->
       <div
-        v-if="currentSpace && categoryPills.length > 1"
-        class="flex items-center gap-1.5 overflow-x-auto px-3.5 pb-2 no-scrollbar"
+        class="flex min-h-10 items-center gap-1.5 overflow-x-auto px-3.5 pb-2 no-scrollbar"
+        :class="{ invisible: !currentSpace }"
       >
         <button
           v-for="pill in categoryPills"
@@ -1289,8 +1291,8 @@ async function confirmTrashNode(node: DriveNode) {
 
       <!-- 工具条：排序 / 隐藏项 / 视图切换 -->
       <div
-        v-if="currentSpace"
-        class="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-border/60 bg-muted/20 text-xs"
+        class="flex min-h-11 items-center justify-between gap-2 px-3.5 py-1.5 border-t border-border/60 bg-muted/20 text-xs"
+        :class="{ invisible: !currentSpace }"
       >
         <div class="flex items-center gap-2 min-w-0">
           <button
@@ -1330,14 +1332,14 @@ async function confirmTrashNode(node: DriveNode) {
     <Transition name="m-slide-down">
       <div
         v-if="uploadingHint"
-        class="bg-primary/10 text-primary text-xs px-4 py-2 flex items-center justify-between border-b border-primary/20"
+        class="ios-route-status text-primary"
       >
         <span class="truncate">{{ uploadingHint }}</span>
       </div>
     </Transition>
 
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <SkeletonList v-if="initialLoading" :count="7" />
+      <SkeletonList v-if="initialLoading" :count="7" :variant="viewMode" />
       <ErrorState v-else-if="error" :message="error" @retry="loadDirectory(true)" />
       <EmptyState
         v-else-if="!currentSpace"
@@ -1386,18 +1388,18 @@ async function confirmTrashNode(node: DriveNode) {
         @load="onLoadMore"
       >
         <!-- 列表视图 -->
-        <div v-if="viewMode === 'list'" class="divide-y divide-border px-3.5 pb-24">
+        <div v-if="viewMode === 'list'" class="ios-file-list divide-y divide-border mx-4 mt-3 rounded-[22px] bg-card px-3 pb-2">
           <div
             v-for="node in nodes"
             :key="node.id"
-            class="flex items-center gap-3 py-2.5 select-none active:bg-accent/50 rounded-lg"
+            class="flex items-center gap-3 min-h-[68px] py-3 select-none active:bg-accent/50 rounded-lg"
             @click="openNode(node)"
             @touchstart.passive="onItemTouchStart(node)"
             @touchmove.passive="clearLongPress"
             @touchend.passive="clearLongPress"
             @touchcancel.passive="clearLongPress"
           >
-            <VanCheckbox
+            <IosCheckbox
               v-if="selecting"
               :model-value="selectedNodeIds.has(node.id)"
               @click.stop
@@ -1456,7 +1458,7 @@ async function confirmTrashNode(node: DriveNode) {
                 class="absolute top-1.5 left-1.5 rounded-full bg-background/90 p-0.5"
                 @click.stop
               >
-                <VanCheckbox
+                <IosCheckbox
                   :model-value="selectedNodeIds.has(node.id)"
                   icon-size="16"
                   @update:model-value="toggleNodeSelection(node.id)"
@@ -1726,5 +1728,5 @@ async function confirmTrashNode(node: DriveNode) {
       :submitting="pickerSubmitting"
       @confirm="handleTransferConfirm"
     />
-  </div>
+  </k-page>
 </template>

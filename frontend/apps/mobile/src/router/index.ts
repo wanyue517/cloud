@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { getAccessToken } from '@repo/session/auth'
 import { resolveMobileRouteGuard } from './guard'
+import { navigation, beginNavigation, finishNavigation, failNavigation } from './navigation'
 
 export const mobileRoutes: RouteRecordRaw[] = [
   { path: '/', redirect: '/home' },
@@ -214,7 +215,10 @@ const router = createRouter({
   },
 })
 
-router.beforeEach(to => {
+router.beforeEach((to, from) => {
+  const isTab = navigation.instant || (from.path === '/files' && to.name === 'mobile-space')
+  const back = typeof window !== 'undefined' && window.history.state?.forward === from.fullPath
+  beginNavigation(to.fullPath, isTab || !from.name ? '' : back ? 'ios-back' : 'ios-forward')
   return resolveMobileRouteGuard(
     {
       fullPath: to.fullPath,
@@ -229,10 +233,13 @@ router.beforeEach(to => {
 })
 
 router.afterEach(to => {
+  finishNavigation()
   const title = typeof to.meta.title === 'string' ? to.meta.title : 'Cloudlane'
   if (typeof document !== 'undefined') {
     document.title = `${title} · Cloudlane`
   }
 })
+
+router.onError(failNavigation)
 
 export default router

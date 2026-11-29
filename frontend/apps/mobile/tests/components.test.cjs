@@ -6,21 +6,16 @@ const { pathToFileURL } = require('node:url')
 
 const mobileRoot = path.resolve(__dirname, '..')
 
-test('M004: Vant 4 is installed and bridged to Cloudlane theme tokens', () => {
+test('mobile uses the pinned Konsta iOS foundation and safe area bridge', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf8'))
-  assert.ok(pkg.dependencies.vant, 'Expected vant dependency in @cloud/mobile')
-
-  const indexCss = fs.readFileSync(path.join(mobileRoot, 'src/styles/index.css'), 'utf8')
-  assert.match(indexCss, /vant\/lib\/index\.css/)
-  assert.match(indexCss, /\.\/vant-theme\.css/)
-
-  const bridgeCss = fs.readFileSync(path.join(mobileRoot, 'src/styles/vant-theme.css'), 'utf8')
-  assert.match(bridgeCss, /--van-primary-color:\s*var\(--primary\)/)
-  assert.match(bridgeCss, /--van-background:\s*var\(--background\)/)
-  assert.match(bridgeCss, /van-theme-dark/)
-
-  const themeSync = fs.readFileSync(path.join(mobileRoot, 'src/lib/theme-sync.ts'), 'utf8')
-  assert.match(themeSync, /van-theme-dark/)
+  assert.equal(pkg.dependencies.konsta, '5.6.0')
+  assert.equal(pkg.dependencies.vant, undefined)
+  const css = fs.readFileSync(path.join(mobileRoot, 'src/styles/index.css'), 'utf8')
+  assert.match(css, /konsta\/vue\/theme\.css/)
+  assert.match(css, /max\(var\(--safe-area-inset-top, 0px\), env\(safe-area-inset-top/)
+  const app = fs.readFileSync(path.join(mobileRoot, 'src/App.vue'), 'utf8')
+  assert.match(app, /<k-app\s+theme="ios"/)
+  assert.match(app, /FeedbackHost/)
 })
 
 test('M004: all required mobile foundation components exist and are exported', () => {

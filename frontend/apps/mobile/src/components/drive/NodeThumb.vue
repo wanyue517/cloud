@@ -41,6 +41,8 @@ const props = withDefaults(
 
 const rootEl = ref<HTMLElement | null>(null)
 const thumbUrl = ref<string | null>(null)
+const imageReady = ref(false)
+watch(thumbUrl, () => { imageReady.value = false })
 const visible = ref(false)
 let observer: IntersectionObserver | null = null
 let ephemeralObjectUrl: string | null = null
@@ -205,11 +207,14 @@ onBeforeUnmount(() => {
       :src="thumbUrl"
       :alt="props.node.name"
       class="h-full w-full object-cover transition-opacity duration-200"
+      :class="{ 'opacity-0': !imageReady }"
+      @load="imageReady = true"
       loading="lazy"
       @error="thumbUrl = null"
     />
     <component :is="iconMeta.icon" v-else :size="props.variant === 'grid' ? 30 : 20" />
 
+    <span v-if="thumbUrl && !imageReady" class="ios-skeleton absolute inset-0" aria-hidden="true" />
     <!-- 视频缩略图播放角标 -->
     <span
       v-if="thumbUrl && isVideo"

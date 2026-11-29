@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button as VanButton, Switch as VanSwitch, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import IosSwitch from '@/components/ios/IosSwitch.vue'
+import { showToast } from '@/lib/feedback'
 import { Copy, Dices, Link2, QrCode } from '@lucide/vue'
 import QRCode from 'qrcode'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -177,18 +179,18 @@ function copyWechatCode() {
       </div>
 
       <div class="flex gap-2">
-        <VanButton block round plain type="primary" @click="copyText(fullShareUrl, '已复制链接')">
+        <IosButton block round plain type="primary" @click="copyText(fullShareUrl, '已复制链接')">
           <span class="inline-flex items-center gap-1">
             <Link2 :size="14" />
             <span>复制链接</span>
           </span>
-        </VanButton>
-        <VanButton block round type="primary" @click="copyWechatCode">
+        </IosButton>
+        <IosButton block round type="primary" @click="copyWechatCode">
           <span class="inline-flex items-center gap-1">
             <Copy :size="14" />
             <span>复制口令</span>
           </span>
-        </VanButton>
+        </IosButton>
       </div>
     </div>
 
@@ -240,7 +242,7 @@ function copyWechatCode() {
           <p class="text-sm font-medium text-foreground">允许访客下载</p>
           <p class="text-[11px] text-muted-foreground">关闭后仅允许在线预览</p>
         </div>
-        <VanSwitch v-model="allowDownload" size="22" />
+        <IosSwitch v-model="allowDownload" size="22" />
       </div>
 
       <div class="space-y-1.5">
@@ -254,9 +256,9 @@ function copyWechatCode() {
         />
       </div>
 
-      <VanButton block round type="primary" native-type="submit" :loading="submitting">
+      <IosButton block round type="primary" native-type="submit" :loading="submitting">
         生成分享链接与二维码
-      </VanButton>
+      </IosButton>
     </form>
   </BottomSheet>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { ChevronRight, Folder, FolderPlus, Users } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode, type Space } from '@/api/drive'
@@ -258,9 +259,9 @@ function handleConfirm() {
           placeholder="输入新文件夹名称"
           class="flex-1 min-w-0 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
         />
-        <VanButton size="small" type="primary" native-type="submit" :loading="creatingBusy">
+        <IosButton size="small" type="primary" native-type="submit" :loading="creatingBusy">
           创建
-        </VanButton>
+        </IosButton>
       </form>
 
       <!-- 目录列表 -->
@@ -313,7 +314,7 @@ function handleConfirm() {
 
     <template #footer>
       <div class="flex gap-2">
-        <VanButton
+        <IosButton
           block
           round
           plain
@@ -321,8 +322,8 @@ function handleConfirm() {
           @click="emit('update:open', false)"
         >
           取消
-        </VanButton>
-        <VanButton
+        </IosButton>
+        <IosButton
           block
           round
           type="primary"
@@ -331,7 +332,7 @@ function handleConfirm() {
           @click="handleConfirm"
         >
           {{ props.mode === 'MOVE' ? '移动到此处' : '复制到此处' }}
-        </VanButton>
+        </IosButton>
       </div>
     </template>
   </BottomSheet>

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { kPage } from 'konsta/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import {
   ChevronRight,
   CloudDownload,
@@ -239,7 +241,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 </script>
 
 <template>
-  <div class="min-h-dvh flex flex-col bg-background text-foreground">
+  <k-page class="ios-page min-h-dvh flex flex-col bg-background text-foreground">
     <!-- 极简公开页顶栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 py-3 safe-top flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -298,9 +300,9 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
             <p v-if="verifyError" class="text-xs text-destructive text-center mt-1.5">{{ verifyError }}</p>
           </div>
 
-          <VanButton block round type="primary" native-type="submit" :loading="verifying">
+          <IosButton block round type="primary" native-type="submit" :loading="verifying">
             提取文件
-          </VanButton>
+          </IosButton>
         </form>
       </div>
 
@@ -320,17 +322,17 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           </div>
 
           <div class="space-y-2 pt-1">
-            <VanButton
+            <IosButton
               block
               round
               type="primary"
               @click="openInlinePreview({ id: meta.nodeId, name: meta.nodeName, size: meta.size, mimeType: meta.mimeType })"
             >
               在线预览
-            </VanButton>
+            </IosButton>
 
             <div class="grid grid-cols-2 gap-2">
-              <VanButton
+              <IosButton
                 block
                 round
                 plain
@@ -342,13 +344,13 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
                   <Download :size="14" />
                   <span>{{ meta.allowDownload ? '下载' : '禁止下载' }}</span>
                 </span>
-              </VanButton>
-              <VanButton block round plain type="primary" @click="startSaveToDrive()">
+              </IosButton>
+              <IosButton block round plain type="primary" @click="startSaveToDrive()">
                 <span class="inline-flex items-center gap-1">
                   <FolderPlus :size="14" />
                   <span>一键转存</span>
                 </span>
-              </VanButton>
+              </IosButton>
             </div>
           </div>
         </div>
@@ -363,12 +365,12 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               {{ meta.expiresAt ? `有效期至 ${formatDateTime(meta.expiresAt)}` : '永久有效' }}
             </p>
           </div>
-          <VanButton size="small" round type="primary" @click="startSaveToDrive()">
+          <IosButton size="small" round type="primary" @click="startSaveToDrive()">
             <span class="inline-flex items-center gap-1">
               <CloudDownload :size="14" />
               <span>转存全部</span>
             </span>
-          </VanButton>
+          </IosButton>
         </div>
 
         <!-- 面包屑 -->
@@ -467,7 +469,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           </p>
 
           <div class="grid grid-cols-2 gap-2 pt-1">
-            <VanButton
+            <IosButton
               block
               round
               plain
@@ -476,10 +478,10 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               @click="downloadItem(previewItem)"
             >
               {{ meta?.allowDownload ? '下载文件' : '禁止下载' }}
-            </VanButton>
-            <VanButton block round type="primary" @click="startSaveToDrive(previewItem.id)">
+            </IosButton>
+            <IosButton block round type="primary" @click="startSaveToDrive(previewItem.id)">
               转存到网盘
-            </VanButton>
+            </IosButton>
           </div>
         </template>
       </div>
@@ -494,5 +496,5 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       :submitting="saving"
       @confirm="handleSaveConfirm"
     />
-  </div>
+  </k-page>
 </template>

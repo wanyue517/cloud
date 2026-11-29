@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button as VanButton, showConfirmDialog, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Eye, History, RotateCcw } from '@lucide/vue'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import { isConflictError, normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -133,13 +134,13 @@ async function handleRestore(ver: FileVersion) {
           </div>
 
           <div class="flex items-center justify-end gap-2 pt-1 border-t border-border/60">
-            <VanButton size="mini" round plain type="primary" @click="previewVersion(ver)">
+            <IosButton size="mini" round plain type="primary" @click="previewVersion(ver)">
               <span class="inline-flex items-center gap-1">
                 <Eye :size="12" />
                 <span>预览</span>
               </span>
-            </VanButton>
-            <VanButton
+            </IosButton>
+            <IosButton
               v-if="writable && props.node?.currentVersionId !== ver.id"
               size="mini"
               round
@@ -151,7 +152,7 @@ async function handleRestore(ver: FileVersion) {
                 <RotateCcw :size="12" />
                 <span>恢复此版本</span>
               </span>
-            </VanButton>
+            </IosButton>
           </div>
         </div>
       </div>

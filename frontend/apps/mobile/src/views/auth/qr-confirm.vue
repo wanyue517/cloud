@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { Camera, CheckCircle2, Monitor, QrCode } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { request } from '@repo/session/request'
@@ -164,7 +165,7 @@ async function confirmPcLogin() {
         </span>
         <h2 class="text-base font-semibold text-foreground">PC 端已确认登录</h2>
         <p class="text-xs text-muted-foreground">电脑浏览器将在 2 秒内自动进入 Cloudlane 网盘。</p>
-        <VanButton block round type="primary" @click="router.replace('/home')">返回首页</VanButton>
+        <IosButton block round type="primary" @click="router.replace('/home')">返回首页</IosButton>
       </div>
 
       <!-- 已识别 qrId：确认授权页 -->
@@ -185,7 +186,7 @@ async function confirmPcLogin() {
         </p>
 
         <div class="space-y-2 pt-1">
-          <VanButton
+          <IosButton
             block
             round
             type="primary"
@@ -194,15 +195,15 @@ async function confirmPcLogin() {
             @click="confirmPcLogin"
           >
             确认登录 PC 端
-          </VanButton>
-          <VanButton
+          </IosButton>
+          <IosButton
             block
             round
             plain
             @click="qrId = ''; errorText = ''; manualInput = ''"
           >
             取消
-          </VanButton>
+          </IosButton>
         </div>
       </div>
 
@@ -223,14 +224,14 @@ async function confirmPcLogin() {
 
         <div v-if="scanning" class="space-y-2">
           <video ref="videoRef" playsinline muted class="w-full rounded-2xl bg-black aspect-square object-cover" />
-          <VanButton block size="small" round plain @click="stopCamera">关闭摄像头</VanButton>
+          <IosButton block size="small" round plain @click="stopCamera">关闭摄像头</IosButton>
         </div>
-        <VanButton v-else block round type="primary" @click="startCameraScan">
+        <IosButton v-else block round type="primary" @click="startCameraScan">
           <span class="inline-flex items-center gap-1.5">
             <Camera :size="16" />
             <span>打开相机扫码</span>
           </span>
-        </VanButton>
+        </IosButton>
 
         <form class="space-y-2.5 pt-2 border-t border-border" @submit.prevent="applyManualCode">
           <label class="block text-xs font-medium text-muted-foreground">或手动输入 PC 端确认码</label>
@@ -240,9 +241,9 @@ async function confirmPcLogin() {
             placeholder="粘贴或输入 PC 端二维码下方确认码"
             class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
           />
-          <VanButton block round plain type="primary" native-type="submit">
+          <IosButton block round plain type="primary" native-type="submit">
             下一步确认授权
-          </VanButton>
+          </IosButton>
         </form>
       </div>
     </div>

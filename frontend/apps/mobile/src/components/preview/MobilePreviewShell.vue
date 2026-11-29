@@ -1,23 +1,28 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import { showToast } from 'vant'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { showToast } from '@/lib/feedback'
 import { ArrowLeft, Download, Info, MoreHorizontal, Share2, Star } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { previewKindLabel, resolvePreviewKind } from '@repo/drive-core/preview-registry'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { triggerBlobDownload } from '@/lib/file-actions'
+import PreviewLoading from '@/components/ios/PreviewLoading.vue'
+import PreviewLoadError from '@/components/ios/PreviewLoadError.vue'
+import { useOverlayLock } from '@/lib/overlay'
+import { syncNativeStatusBar } from '@/native/lifecycle'
+import { isDarkTheme } from '@/lib/theme-sync'
 import MobileImagePreviewer from './MobileImagePreviewer.vue'
 import MobileUnsupportedPreviewer from './MobileUnsupportedPreviewer.vue'
 
 // 重型渲染依赖（markdown-it / KaTeX / highlight.js / mermaid / pdfjs / xgplayer）按需懒加载
-const MobileMarkdownPreviewer = defineAsyncComponent(() => import('./MobileMarkdownPreviewer.vue'))
-const MobileTextCodePreviewer = defineAsyncComponent(() => import('./MobileTextCodePreviewer.vue'))
-const MobilePdfPreviewer = defineAsyncComponent(() => import('./MobilePdfPreviewer.vue'))
-const MobileOfficePreviewer = defineAsyncComponent(() => import('./MobileOfficePreviewer.vue'))
-const MobileExcelPreviewer = defineAsyncComponent(() => import('./MobileExcelPreviewer.vue'))
-const MobileVideoPreviewer = defineAsyncComponent(() => import('./MobileVideoPreviewer.vue'))
-const MobileAudioPreviewer = defineAsyncComponent(() => import('./MobileAudioPreviewer.vue'))
-const MobileArchivePreviewer = defineAsyncComponent(() => import('./MobileArchivePreviewer.vue'))
+const MobileMarkdownPreviewer = defineAsyncComponent({ loader: () => import('./MobileMarkdownPreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobileTextCodePreviewer = defineAsyncComponent({ loader: () => import('./MobileTextCodePreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobilePdfPreviewer = defineAsyncComponent({ loader: () => import('./MobilePdfPreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobileOfficePreviewer = defineAsyncComponent({ loader: () => import('./MobileOfficePreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobileExcelPreviewer = defineAsyncComponent({ loader: () => import('./MobileExcelPreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobileVideoPreviewer = defineAsyncComponent({ loader: () => import('./MobileVideoPreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobileAudioPreviewer = defineAsyncComponent({ loader: () => import('./MobileAudioPreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
+const MobileArchivePreviewer = defineAsyncComponent({ loader: () => import('./MobileArchivePreviewer.vue'), loadingComponent: PreviewLoading, errorComponent: PreviewLoadError, delay: 0, timeout: 30000 })
 
 const props = withDefaults(
   defineProps<{
@@ -43,6 +48,7 @@ const emit = defineEmits<{
   more: [node: DriveNode]
 }>()
 
+useOverlayLock(computed(() => props.open))
 const chromeVisible = ref(true)
 const downloading = ref(false)
 
@@ -87,6 +93,9 @@ watch(
   },
   { immediate: true },
 )
+
+watch(() => [props.open, isDarkBackdrop.value, isDarkTheme.value], () => { void syncNativeStatusBar(props.open && isDarkBackdrop.value ? true : isDarkTheme.value) }, { immediate: true })
+onBeforeUnmount(() => { void syncNativeStatusBar(isDarkTheme.value) })
 
 function goPrevImage() {
   if (!hasPrevImage.value) return

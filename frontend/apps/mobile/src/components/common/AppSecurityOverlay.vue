@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Fingerprint, Lock, ShieldCheck } from '@lucide/vue'
 import { getAccessToken } from '@repo/session/auth'
 import { setVaultToken } from '@repo/session/request'
@@ -121,7 +121,7 @@ onBeforeUnmount(() => {
         {{ errorText }}
       </p>
 
-      <VanButton
+      <IosButton
         v-if="biometricInfo.available"
         block
         round
@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
           <Fingerprint :size="18" />
           <span>使用{{ biometricInfo.label }}解锁</span>
         </span>
-      </VanButton>
+      </IosButton>
 
       <form class="space-y-3 pt-1" @submit.prevent="handlePasswordUnlock">
         <input
@@ -143,7 +143,7 @@ onBeforeUnmount(() => {
           placeholder="输入登录密码解锁"
           class="w-full h-11 rounded-xl border border-input bg-card px-3.5 text-sm text-foreground outline-none focus:border-primary"
         />
-        <VanButton
+        <IosButton
           block
           round
           :plain="biometricInfo.available"
@@ -153,7 +153,7 @@ onBeforeUnmount(() => {
           class="!h-10"
         >
           使用密码解锁
-        </VanButton>
+        </IosButton>
       </form>
     </div>
   </div>

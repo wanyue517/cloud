@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button as VanButton, showToast } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
+import { showToast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import type { DriveNode, Space } from '@/api/drive'
 import { mobileShareApi } from '@/api/share'
@@ -115,9 +116,9 @@ async function submit() {
         </div>
       </div>
 
-      <VanButton block round type="primary" native-type="submit" :loading="submitting">
+      <IosButton block round type="primary" native-type="submit" :loading="submitting">
         发送共享
-      </VanButton>
+      </IosButton>
     </form>
   </BottomSheet>
 </template>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { Button as VanButton } from 'vant'
+import IosButton from '@/components/ios/IosButton.vue'
 import { Eye, EyeOff, KeyRound, Lock, Mail } from '@lucide/vue'
-import { toast } from '@repo/ui/toast'
+import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { registerWithEmail, sendRegisterEmailCode } from '@/api/auth'
 import { useCooldown } from '@/composables/useCooldown'
@@ -101,12 +101,12 @@ async function handleSubmit() {
     <div v-if="!siteConfig.allowRegister" class="space-y-4 text-center py-2">
       <p class="text-sm font-medium text-foreground">管理员已关闭公开注册</p>
       <p class="text-xs text-muted-foreground">如需账号请联系站点管理员开通。</p>
-      <VanButton type="primary" block round to="/auth/login" class="!h-10 !text-sm">返回登录</VanButton>
+      <IosButton type="primary" block round to="/auth/login" class="!h-10 !text-sm">返回登录</IosButton>
     </div>
 
     <form v-else class="space-y-4" novalidate @submit.prevent="handleSubmit">
       <div
-        v-if="submitError"
+        v-show="submitError"
         role="alert"
         class="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
       >
@@ -123,7 +123,7 @@ async function handleSubmit() {
       <div class="space-y-1.5">
         <label for="reg-email" class="block text-xs font-medium text-foreground">邮箱地址</label>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.email ? 'border-destructive' : 'border-input'"
         >
           <Mail :size="16" class="text-muted-foreground shrink-0" />
@@ -139,14 +139,14 @@ async function handleSubmit() {
             @input="fieldErrors.email = ''"
           />
         </div>
-        <p v-if="fieldErrors.email" class="text-xs text-destructive">{{ fieldErrors.email }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.email }}</p>
       </div>
 
       <div class="space-y-1.5">
         <label for="reg-code" class="block text-xs font-medium text-foreground">邮箱验证码</label>
         <div class="flex items-center gap-2">
           <div
-            class="flex flex-1 items-center gap-2 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+            class="flex flex-1 min-w-0 items-center gap-2 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
             :class="fieldErrors.code ? 'border-destructive' : 'border-input'"
           >
             <KeyRound :size="16" class="text-muted-foreground shrink-0" />
@@ -162,7 +162,7 @@ async function handleSubmit() {
               @input="fieldErrors.code = ''"
             />
           </div>
-          <VanButton
+          <IosButton
             type="primary"
             plain
             size="small"
@@ -172,15 +172,15 @@ async function handleSubmit() {
             @click="handleSendCode"
           >
             {{ cooldown.isCoolingDown.value ? `${cooldown.secondsLeft.value}s` : '获取验证码' }}
-          </VanButton>
+          </IosButton>
         </div>
-        <p v-if="fieldErrors.code" class="text-xs text-destructive">{{ fieldErrors.code }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.code }}</p>
       </div>
 
       <div class="space-y-1.5">
         <label for="reg-password" class="block text-xs font-medium text-foreground">设置密码</label>
         <div
-          class="flex items-center gap-2.5 h-11 rounded-xl border bg-background px-3 transition-colors focus-within:border-primary"
+          class="flex items-center gap-2.5 h-12 rounded-2xl border bg-muted/40 px-3 transition-colors focus-within:border-primary"
           :class="fieldErrors.password ? 'border-destructive' : 'border-input'"
         >
           <Lock :size="16" class="text-muted-foreground shrink-0" />
@@ -203,10 +203,10 @@ async function handleSubmit() {
             <Eye v-else :size="16" />
           </button>
         </div>
-        <p v-if="fieldErrors.password" class="text-xs text-destructive">{{ fieldErrors.password }}</p>
+        <p class="min-h-4 text-xs text-destructive" aria-live="polite">{{ fieldErrors.password }}</p>
       </div>
 
-      <VanButton
+      <IosButton
         type="primary"
         native-type="submit"
         block
@@ -216,7 +216,7 @@ async function handleSubmit() {
         class="!h-11 !text-sm !font-medium !mt-5"
       >
         完成注册
-      </VanButton>
+      </IosButton>
     </form>
 
     <template #footer>
