@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -63,6 +64,13 @@ function contentUrl(nodeId?: string, download = false) {
   if (password.value.trim()) params.set('password', password.value.trim())
   if (nodeId) params.set('nodeId', nodeId)
   return `/api/v1/public/shares/${encodeURIComponent(token.value)}/content?${params.toString()}`
+}
+
+function publicImageUrl(nodeId?: string) {
+  const params = new URLSearchParams()
+  if (password.value.trim()) params.set('password', password.value.trim())
+  if (nodeId) params.set('nodeId', nodeId)
+  return `/api/v1/public/shares/${encodeURIComponent(token.value)}/live-photo/image?${params}`
 }
 
 function detectPreviewType(name: string, mime: string): 'image' | 'pdf' | 'video' | 'audio' | 'html' | 'text' | 'none' {
@@ -386,9 +394,12 @@ onMounted(() => {
         <div v-else class="flex flex-1 flex-col p-4 sm:p-6">
           <div
             v-if="singleFilePreviewType === 'image'"
-            class="flex flex-1 items-center justify-center rounded-xl border border-border/75 bg-muted/30 p-4"
+            class="relative select-none touch-none flex flex-1 items-center justify-center rounded-xl border border-border/75 bg-muted/30 p-4"
           >
-            <img :src="contentUrl(undefined, false)" :alt="meta.nodeName" class="max-h-[68vh] rounded-lg object-contain shadow-xs" />
+            <img :src="publicImageUrl()" :alt="meta.nodeName" class="max-h-[68vh] rounded-lg object-contain shadow-xs" draggable="false" />
+            <LivePhotoOverlay :identity="`${token}:${meta.nodeId}`"
+              :inspect="(retry) => shareApi.publicLivePhoto(token, password || undefined, undefined, retry)"
+              :address="() => shareApi.publicLiveAddress(token, password || undefined)" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'pdf'" class="flex-1">
@@ -462,10 +473,10 @@ onMounted(() => {
           <div class="max-h-[72vh] overflow-auto">
             <div
               v-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'image'"
-              class="flex justify-center rounded-xl border border-border/75 bg-muted/30 p-3"
+              class="relative select-none touch-none flex justify-center rounded-xl border border-border/75 bg-muted/30 p-3"
             >
               <img
-                :src="contentUrl(previewTarget.nodeId, false)"
+                :src="publicImageUrl(previewTarget.nodeId)"
                 :alt="previewTarget.name"
                 class="max-h-[66vh] rounded-lg object-contain"
               />

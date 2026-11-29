@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
+import { saveNativeLivePhotoFromParts, supportsNativeLivePhoto } from '@/native/live-photo'
 import { kPage } from 'konsta/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -170,11 +172,9 @@ async function openInlinePreview(item: { id?: string; name: string; size: number
 
   previewLoading.value = true
   try {
-    const blob = await mobileShareApi.publicShareContent(token.value, {
-      password: unlockedPassword.value || undefined,
-      nodeId: item.id,
-      download: false,
-    })
+    const blob = kind === 'image'
+      ? await mobileShareApi.publicImage(token.value, unlockedPassword.value || undefined, item.id)
+      : await mobileShareApi.publicShareContent(token.value, { password: unlockedPassword.value || undefined, nodeId: item.id, download: false })
     if (kind === 'markdown' || kind === 'code' || kind === 'text') {
       previewText.value = await blob.text()
     } else {
@@ -194,12 +194,34 @@ async function downloadItem(item: { id?: string; name: string }) {
   }
   try {
     showToast('正在准备下载…')
+    let live = /\.(jpe?g|hei[cf])$/i.test(item.name)
+      ? await mobileShareApi.publicLivePhoto(token.value, unlockedPassword.value || undefined, item.id)
+      : null
+    if (live?.livePhoto && supportsNativeLivePhoto()) {
+      const grant = await mobileShareApi.publicLiveDownloadTicket(token.value, unlockedPassword.value || undefined, item.id)
+      await saveNativeLivePhotoFromParts(async () => ({
+        photo: await mobileShareApi.publicLivePart(grant.ticket, 'photo'),
+        video: await mobileShareApi.publicLivePart(grant.ticket, 'video'),
+      }))
+      showToast('已保存到系统相册')
+      return
+    }
+    if (live?.livePhoto && /Android/i.test(navigator.userAgent)) {
+      for (let attempt = 0; live.status !== 'READY' && attempt < 90; attempt++) {
+        if (live.status === 'FAILED') throw new Error(live.errorMessage || '实况处理失败')
+        await new Promise(resolve => setTimeout(resolve, 1500))
+        live = await mobileShareApi.publicLivePhoto(token.value, unlockedPassword.value || undefined, item.id)
+      }
+    }
     const blob = await mobileShareApi.publicShareContent(token.value, {
       password: unlockedPassword.value || undefined,
       nodeId: item.id,
       download: true,
     })
-    triggerBlobDownload(blob, item.name)
+    const name = live?.livePhoto && /Android/i.test(navigator.userAgent) && blob.type.includes('jpeg')
+      ? item.name.replace(/\.[^.]+$/, '') + 'MP.jpg'
+      : blob.type.includes('zip') && !/\.zip$/i.test(item.name) ? item.name.replace(/\.[^.]+$/, '') + '.zip' : item.name
+    triggerBlobDownload(blob, name)
   } catch (err) {
     showToast(normalizeErrorMessage(err, '下载失败'))
   }
@@ -435,12 +457,12 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         <div v-if="previewLoading" class="py-12 text-center text-sm text-muted-foreground">正在加载预览…</div>
         <div v-else-if="previewError" class="py-8 text-center text-xs text-destructive">{{ previewError }}</div>
         <template v-else-if="previewItem">
-          <img
-            v-if="previewKind === 'image' && previewBlobUrl"
-            :src="previewBlobUrl"
-            :alt="previewItem.name"
-            class="w-full max-h-[60vh] object-contain rounded-xl bg-muted"
-          />
+          <div v-if="previewKind === 'image' && previewBlobUrl" class="relative select-none touch-none">
+            <img :src="previewBlobUrl" :alt="previewItem.name" class="w-full max-h-[60vh] object-contain rounded-xl bg-muted" draggable="false" />
+            <LivePhotoOverlay v-if="previewOpen" :identity="`${token}:${previewItem.id ?? meta?.nodeId}`"
+              :inspect="(retry) => mobileShareApi.publicLivePhoto(token, unlockedPassword || undefined, previewItem?.id, retry)"
+              :address="() => mobileShareApi.publicLiveAddress(token, unlockedPassword || undefined, previewItem?.id)" />
+          </div>
           <video
             v-else-if="previewKind === 'video' && previewBlobUrl"
             :src="previewBlobUrl"

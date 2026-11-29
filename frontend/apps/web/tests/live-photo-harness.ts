@@ -5,19 +5,13 @@ import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 const identity = ref('photo-1')
 let mode = 'ready'
 let addressCalls = 0
-let saveCalls = 0
-let exportCalls = 0
-let saveFailed = false
 let pendingAddress: ((value: string) => void) | undefined
 Object.assign(window, {
   liveQA: {
     setMode(value: string) { mode = value; identity.value = `photo-${Date.now()}` },
     changePhoto() { identity.value = 'photo-next' },
-    resolveAddress() { pendingAddress?.('data:video/mp4;base64,AAAA') },
+    resolveAddress() { pendingAddress?.('/qa-live.mp4') },
     get addressCalls() { return addressCalls },
-    get saveCalls() { return saveCalls },
-    get exportCalls() { return exportCalls },
-    failSaving() { saveFailed = true },
   },
 })
 
@@ -26,14 +20,13 @@ createApp({
     return () => h('div', { style: 'position:relative;width:600px;height:500px;background:#222' }, [
       h(LivePhotoOverlay, {
         identity: identity.value,
-        inspect: async () => ({ livePhoto: mode !== 'none', status: mode === 'pending' ? 'PROCESSING' : 'READY' }),
+        inspect: async () => ({ livePhoto: mode !== 'none', status: mode === 'none' ? 'NONE' : mode === 'pending' ? 'PROCESSING' : 'READY' }),
         address: async () => {
           addressCalls++
           if (mode === 'deferred') return new Promise<string>(resolve => { pendingAddress = resolve })
-          throw new Error('Fixture network failure')
+          if (mode === 'network') throw new Error('Fixture network failure')
+          return '/qa-live.mp4'
         },
-        saveNative: async () => { saveCalls++; if (saveFailed) throw new Error('相册权限被拒绝') },
-        exportMotion: async () => { exportCalls++ },
       }),
     ])
   },

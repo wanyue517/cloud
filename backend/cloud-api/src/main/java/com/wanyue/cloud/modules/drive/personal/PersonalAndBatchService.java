@@ -144,7 +144,7 @@ public class PersonalAndBatchService {
                         + "  AND (m.expires_at IS NULL OR m.expires_at > UTC_TIMESTAMP(3)) "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
-                        + "WHERE n.hidden=TRUE AND n.deleted_at IS NULL "
+                        + "WHERE n.live_photo_owner_id IS NULL AND n.hidden=TRUE AND n.deleted_at IS NULL "
                         + "  AND (s.owner_user_id=? OR (s.kind='SHARED' AND m.role IN ('OWNER','MANAGER','EDITOR'))) "
                         + "ORDER BY n.updated_at DESC, n.id DESC LIMIT 500",
                 (r, i) -> new PrivateNodeItem(
@@ -258,11 +258,12 @@ public class PersonalAndBatchService {
                     long nid = Long.parseLong(rawId);
                     DriveModels.Node n = drive.getNode(spaceId, nid, false);
                     if ("FILE".equals(n.nodeType())) {
-                        DriveModels.Content c = drive.content(user, spaceId, nid, null);
+                        var source = drive.mediaSource(user, spaceId, nid, null);
+                        DriveModels.Content c = drive.completeContentByVerifiedTicket(spaceId, nid, source.versionId());
                         if (totalWritten + c.size() > MAX_ZIP_BYTES) {
                             throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "打包总大小超出 500 MB 上限");
                         }
-                        String entryName = uniqueZipName(n.name(), usedNames);
+                        String entryName = uniqueZipName(c.name(), usedNames);
                         zos.putNextEntry(new ZipEntry(entryName));
                         try (InputStream in = Files.newInputStream(c.path())) {
                             in.transferTo(zos);
@@ -352,7 +353,7 @@ public class PersonalAndBatchService {
                         + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, r.accessed_at "
                         + "FROM user_recent_access r "
                         + "JOIN space s ON s.id=r.space_id AND s.deleted=0 AND s.status='ACTIVE' AND s.kind IN ('PERSONAL','SHARED') "
-                        + "JOIN file_node n ON n.id=r.node_id AND n.deleted_at IS NULL AND n.hidden=FALSE "
+                        + "JOIN file_node n ON n.id=r.node_id AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE r.user_id=? ORDER BY r.accessed_at DESC LIMIT 50",

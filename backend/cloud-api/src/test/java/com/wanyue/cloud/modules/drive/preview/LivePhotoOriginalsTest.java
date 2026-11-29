@@ -61,4 +61,27 @@ class LivePhotoOriginalsTest {
         assertThrows(BizException.class, () -> service.motionExport(1, 2, 3, 4L));
         verify(assets, never()).resolveReadyAssetPath(anyLong(), anyString());
     }
+
+    @Test void imagePreviewUsesThePosterWithoutMaterializingEitherOriginalTrack() throws Exception {
+        pair();
+        var content=new DriveModels.Content(directory.resolve("poster.jpg"),10,"poster.jpg","image/jpeg");
+        when(drive.materializeMediaSource(poster)).thenReturn(content);
+        assertEquals(content,service.imagePreview(1,2,3,4L).content());
+        verify(drive,never()).materializeMediaSource(photo);
+        verify(drive,never()).materializeMediaSource(video);
+    }
+
+    @Test void motionJpegPreviewOnlyTransfersTheImageBytes() throws Exception {
+        var image=directory.resolve("photo.jpg");
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(16,16,java.awt.image.BufferedImage.TYPE_INT_RGB),"jpg",image.toFile());
+        var movie=directory.resolve("clip.mp4");
+        Files.write(movie,new byte[]{0,0,0,20,'f','t','y','p','i','s','o','m',0,0,0,0,'i','s','o','m'});
+        var original=new DriveModels.Content(image,Files.size(image),"photo.jpg","image/jpeg");
+        var motion=directory.resolve("motion.jpg");
+        try(var output=Files.newOutputStream(motion)) { MotionPhotoWriter.write(new LivePhotoService.Part(original,0,original.size(),original.name(),original.mimeType()),movie,output); }
+        var source=new DriveModels.MediaSource(4,1,"motion",Files.size(motion),"motion.jpg","image/jpeg","");
+        when(drive.mediaSource(1,2,3,4L)).thenReturn(source);
+        when(drive.materializeMediaSource(source)).thenReturn(new DriveModels.Content(motion,source.size(),source.name(),source.mimeType()));
+        assertEquals(Files.size(motion)-Files.size(movie),service.imagePreview(1,2,3,4L).length());
+    }
 }

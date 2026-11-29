@@ -150,6 +150,18 @@ export const mobileShareApi = {
   ) => request.post<CreatedShareLink>(`/v1/spaces/${spaceId}/nodes/${nodeId}/share-links`, payload),
   listMyShareLinks: () => request.get<ShareLinkItem[]>('/v1/share-links'),
   disableShareLink: (id: string) => request.post<void>(`/v1/share-links/${id}/disable`),
+  publicLivePhoto: (token: string, password?: string, nodeId?: string, retry = false) =>
+    request.get<{ livePhoto: boolean; status: string; errorMessage?: string | null }>(`/v1/public/shares/${encodeURIComponent(token)}/live-photo`, { password, nodeId, retry }, { skipAuth: true, skipRefresh: true, silent: true }),
+  publicLiveAddress: async (token: string, password?: string, nodeId?: string) => {
+    const result = await request.post<{ streamUrl: string }>(`/v1/public/shares/${encodeURIComponent(token)}/live-photo/ticket`, undefined, { params: { password, nodeId }, skipAuth: true, skipRefresh: true, silent: true })
+    return resolveServerAssetUrl(result.streamUrl)
+  },
+  publicImage: (token: string, password?: string, nodeId?: string) =>
+    request.download(`/v1/public/shares/${encodeURIComponent(token)}/live-photo/image`, { password, nodeId }, { skipAuth: true, skipRefresh: true, silent: true }),
+  publicLiveDownloadTicket: (token: string, password?: string, nodeId?: string) =>
+    request.post<{ ticket: string }>(`/v1/public/shares/${encodeURIComponent(token)}/live-photo/download-ticket`, undefined, { params: { password, nodeId }, skipAuth: true, skipRefresh: true }),
+  publicLivePart: (ticket: string, kind: 'photo' | 'video') =>
+    request.download('/v1/public/live-photo/part', { ticket, kind }, { skipAuth: true, skipRefresh: true, timeout: 300_000 }),
   publicShareMeta: (token: string, password?: string) =>
     request.get<PublicShareMeta>(
       `/v1/public/shares/${encodeURIComponent(token)}`,

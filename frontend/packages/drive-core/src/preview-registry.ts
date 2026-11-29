@@ -18,7 +18,7 @@ export interface TocHeading {
   text: string
 }
 
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg'])
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg', 'heic', 'heif'])
 const PDF_EXTS = new Set(['pdf'])
 const WORD_EXTS = new Set(['doc', 'docx', 'odt', 'rtf'])
 const PPT_EXTS = new Set(['ppt', 'pptx', 'odp'])

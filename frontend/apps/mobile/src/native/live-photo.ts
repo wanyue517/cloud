@@ -4,8 +4,10 @@ import { mobileDriveApi, uploadFileDirect, type DriveNode } from '@/api/drive'
 
 interface Resource { path: string; name: string; mimeType: string }
 interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
+type MediaSelection = (Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }
 interface LivePhotoBridge {
   pick(): Promise<Selection>
+  pickMedia(): Promise<{ items: MediaSelection[]; errors: string[] }>
   save(options: { sessionId: string; photoName: string; videoName: string }): Promise<void>
   cleanup(options: { sessionId: string }): Promise<void>
 }
@@ -14,10 +16,10 @@ export function supportsNativeLivePhoto(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios' && Capacitor.isPluginAvailable('LivePhoto')
 }
 
-async function resourceFile(resource: Resource, name: string): Promise<File> {
+async function resourceFile(resource: Resource, name: string, maxBytes = 64 * 1024 * 1024): Promise<File> {
   // Read the native file URL directly: WebView file serving can fail before upload starts.
   const { size } = await Filesystem.stat({ path: resource.path })
-  if (size <= 0 || size > 64 * 1024 * 1024) throw new Error('实况原件须在 64 MB 以内')
+  if (size <= 0 || size > maxBytes) throw new Error(`原件为空或超出大小限制（${Math.round(maxBytes / 1024 / 1024)} MB）`)
   const chunks: BlobPart[] = []
   const chunkSize = 768 * 1024
   for (let offset = 0; offset < size; offset += chunkSize) {
@@ -31,6 +33,35 @@ async function resourceFile(resource: Resource, name: string): Promise<File> {
     chunks.push(bytes)
   }
   return new File(chunks, name, { type: resource.mimeType })
+}
+
+/** Ordinary videos can be much larger than live tracks: keep only one upload chunk in memory. */
+async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void): Promise<void> {
+  const { size } = await Filesystem.stat({ path: resource.path })
+  if (size <= 0 || size > 10 * 1024 ** 3) throw new Error('原件为空或超过上传大小限制')
+  const readPart = async (start: number, end: number) => {
+    const { data } = await Filesystem.readFile({ path: resource.path, offset: start, length: end - start })
+    if (typeof data !== 'string') throw new Error('相册临时文件格式无效')
+    const binary = atob(data)
+    if (binary.length !== end - start) throw new Error('相册临时文件不完整，请重新选择')
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+    return new Blob([bytes], { type: resource.mimeType })
+  }
+  let session = await mobileDriveApi.createUploadSession({ spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType })
+  if (session.status !== 'COMPLETED') {
+    session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, undefined, readPart)
+    const received = new Set(session.received ?? [])
+    for (let index = 0; index < session.chunkCount; index++) {
+      if (!received.has(index)) {
+        const chunk = await readPart(index * session.chunkSize, Math.min(size, (index + 1) * session.chunkSize))
+        await mobileDriveApi.uploadChunk(session.id, index, chunk, resource.name, () => {})
+      }
+      progress(Math.min(99, Math.round((index + 1) / session.chunkCount * 100)))
+    }
+    await mobileDriveApi.completeUploadSession(session.id)
+  }
+  progress(100)
 }
 
 /** Upload all original tracks before publishing the immutable pairing. Partial files are retained for recovery. */
@@ -53,6 +84,11 @@ async function performUpload(
   if (!supportsNativeLivePhoto()) throw new Error('请在支持实况的 Cloudlane iOS App 中使用')
   progress('正在从相册导出实况原件…')
   const selection = await bridge.pick()
+  return uploadSelection(selection, spaceId, parentId, progress, confirm)
+}
+
+async function uploadSelection(selection: Selection, spaceId: string, parentId: string,
+  progress: (message: string) => void, confirm: (bytes: number) => Promise<boolean>): Promise<boolean> {
   const uploaded: string[] = []
   try {
     const stem = `Live-${new Date().toISOString().replace(/[:.]/g, '-')}-${selection.sessionId.slice(0, 8)}`
@@ -81,6 +117,43 @@ async function performUpload(
   }
 }
 
+/** The native picker preserves Live Photo tracks before classifying ordinary images/videos. */
+export async function uploadNativeMedia(spaceId: string, parentId: string,
+  progress: (message: string) => void, confirm: (bytes: number) => Promise<boolean>) {
+  if (!supportsNativeLivePhoto()) throw new Error('当前设备不支持原生相册选择')
+  if (uploadInProgress) throw new Error('已有照片正在上传，请稍候')
+  uploadInProgress = true
+  const items: MediaSelection[] = []
+  try {
+    const selection = await bridge.pickMedia()
+    items.push(...selection.items)
+    const errors = [...selection.errors]
+    let total = 0
+    for (const item of items) {
+      const resources = item.kind === 'live' ? [item.photo, item.video, item.poster] : [item.file]
+      for (const resource of resources) total += (await Filesystem.stat({ path: resource.path })).size
+    }
+    if (!await confirm(total)) return { uploaded: 0, errors, cancelled: true }
+    let uploaded = 0
+    for (const [index, item] of items.entries()) {
+      const report = (message: string) => progress(`${index + 1}/${items.length} · ${message}`)
+      try {
+        if (item.kind === 'live') {
+          await uploadSelection(item, spaceId, parentId, report, async () => true)
+        } else {
+          await uploadResource(item.file, spaceId, parentId, value => report(`正在上传 ${value}%`))
+        }
+        uploaded++
+      } catch (error) { errors.push(error instanceof Error ? error.message : '上传失败') }
+      finally { await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {}) }
+    }
+    return { uploaded, errors, cancelled: false }
+  } finally {
+    await Promise.all(items.map(item => bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})))
+    uploadInProgress = false
+  }
+}
+
 async function stageBlob(sessionId: string, name: string, blob: Blob) {
   if (blob.size <= 0 || blob.size > 64 * 1024 * 1024) throw new Error('实况原件须在 64 MB 以内')
   // Decode each base64 chunk on the native side rather than retaining multiple full-size copies in JS.
@@ -96,13 +169,19 @@ async function stageBlob(sessionId: string, name: string, blob: Blob) {
 }
 
 export async function saveNativeLivePhoto(node: DriveNode, versionId?: string): Promise<void> {
-  if (!supportsNativeLivePhoto()) throw new Error('请在 Cloudlane iOS App 中保存实况照片')
   // Pin the photo version before any asynchronous download or navigation.
   const version = versionId ?? node.currentVersionId ?? undefined
+  return saveNativeLivePhotoFromParts(async () => ({
+    photo: await mobileDriveApi.livePhotoPart(node, 'photo', version),
+    video: await mobileDriveApi.livePhotoPart(node, 'video', version),
+  }))
+}
+
+export async function saveNativeLivePhotoFromParts(load: () => Promise<{ photo: Blob; video: Blob }>): Promise<void> {
+  if (!supportsNativeLivePhoto()) throw new Error('请在 Cloudlane iOS App 中保存实况照片')
   const sessionId = crypto.randomUUID()
   try {
-    const photo = await mobileDriveApi.livePhotoPart(node, 'photo', version)
-    const video = await mobileDriveApi.livePhotoPart(node, 'video', version)
+    const { photo, video } = await load()
     const photoName = /hei[cf]/i.test(photo.type) ? 'photo.heic' : 'photo.jpg'
     await stageBlob(sessionId, photoName, photo)
     await stageBlob(sessionId, 'paired.mov', video)

@@ -105,7 +105,7 @@ public class SearchIndexService {
     @Transactional
     public void reindexNode(long spaceId, long nodeId) {
         var rows = db.queryForList(
-                "SELECT n.id, n.space_id, n.parent_id, n.name, n.node_type, n.hidden, n.deleted_at, n.current_version_id, "
+                "SELECT n.id, n.space_id, n.parent_id, n.name, n.node_type, n.hidden, n.live_photo_owner_id, n.deleted_at, n.current_version_id, "
                         + "COALESCE(b.storage_profile_id, 1) storage_profile_id, b.storage_key, COALESCE(b.size_bytes, 0) size_bytes "
                         + "FROM file_node n "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
@@ -117,7 +117,7 @@ public class SearchIndexService {
             return;
         }
         var row = rows.get(0);
-        if (row.get("deleted_at") != null || Boolean.TRUE.equals(row.get("hidden"))) {
+        if (row.get("live_photo_owner_id") != null || row.get("deleted_at") != null || Boolean.TRUE.equals(row.get("hidden"))) {
             deleteNodeIndex(nodeId);
             return;
         }

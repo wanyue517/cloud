@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { Camera, FolderPlus, ImagePlus, Mic, Upload, Video } from '@lucide/vue'
 import { BottomSheet } from '@/components/common'
-import { supportsNativeLivePhoto } from '@/native/live-photo'
 
 const props = defineProps<{
   open: boolean
@@ -11,7 +10,6 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   'create-folder': []
   'upload-media': []
-  'upload-live': []
   'capture-photo': []
   'capture-video': []
   'record-voice': []
@@ -22,7 +20,6 @@ function pick(
   event:
     | 'create-folder'
     | 'upload-media'
-    | 'upload-live'
     | 'capture-photo'
     | 'capture-video'
     | 'record-voice'
@@ -31,7 +28,6 @@ function pick(
   emit('update:open', false)
   if (event === 'create-folder') emit('create-folder')
   else if (event === 'upload-media') emit('upload-media')
-  else if (event === 'upload-live') emit('upload-live')
   else if (event === 'capture-photo') emit('capture-photo')
   else if (event === 'capture-video') emit('capture-video')
   else if (event === 'record-voice') emit('record-voice')
@@ -46,12 +42,6 @@ function pick(
     @update:open="emit('update:open', $event)"
   >
     <div class="grid grid-cols-3 gap-2.5 pt-1 pb-2">
-      <button v-if="supportsNativeLivePhoto()" type="button"
-        class="create-action-card text-emerald-600 dark:text-emerald-400"
-        @click="pick('upload-live')">
-        <ImagePlus :size="34" :stroke-width="1.8" class="text-emerald-600 dark:text-emerald-400" />
-        <span class="text-xs font-medium text-foreground">实况照片</span>
-      </button>
       <button
         type="button"
         class="create-action-card text-primary"

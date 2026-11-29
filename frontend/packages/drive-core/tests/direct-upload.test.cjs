@@ -6,6 +6,20 @@ const load = () => import(pathToFileURL(path.resolve(__dirname, '../src/direct-u
 const session = { id: '1', uploadMode: 'DIRECT', status: 'UPLOADING', chunkSize: 5, chunkCount: 4 }
 const file = new Blob(['abcdefghijklmnopqrst'])
 
+test('native sources read only missing byte ranges without materializing the whole file', async () => {
+  const { executeDirectUpload } = await load()
+  const ranges = [], sent = []
+  await executeDirectUpload({
+    info: async () => ({ received: [0, 1], concurrency: 1, fallbackAllowed: false }),
+    presign: async (_, index) => ({ uploadUrl: String(index) }),
+    fallback: async () => assert.fail(),
+  }, session, { size: 20, slice: () => assert.fail('must use native range reader') }, undefined, undefined,
+  async (url, blob) => { sent.push([url, await blob.text()]) },
+  async (start, end) => { ranges.push([start, end]); return file.slice(start, end) })
+  assert.deepEqual(ranges, [[10, 15], [15, 20]])
+  assert.deepEqual(sent, [['2', 'klmno'], ['3', 'pqrst']])
+})
+
 test('direct multipart upload resumes remote parts and respects concurrency', async () => {
   const { executeDirectUpload } = await load()
   let running = 0, peak = 0

@@ -10,11 +10,13 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     public let jsName = "LivePhoto"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "pick", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pickMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise)
     ]
     private var pickerCall: CAPPluginCall?
     private var saving = false
+    private var mixedSelection = false
     static let maxBytes = 64 * 1024 * 1024
 
     static func directory(_ session: String, create: Bool = false) throws -> URL {
@@ -39,15 +41,24 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     }
 
     @objc func pick(_ call: CAPPluginCall) {
+        presentPicker(call, mixed: false)
+    }
+
+    @objc func pickMedia(_ call: CAPPluginCall) {
+        presentPicker(call, mixed: true)
+    }
+
+    private func presentPicker(_ call: CAPPluginCall, mixed: Bool) {
         DispatchQueue.main.async {
             guard self.pickerCall == nil, !self.saving else { call.reject("正在处理另一张实况照片", "BUSY"); return }
             guard let controller = self.bridge?.viewController, controller.presentedViewController == nil else {
                 call.reject("相册暂时无法打开，请关闭当前弹窗后重试"); return
             }
             self.pickerCall = call
+            self.mixedSelection = mixed
             var configuration = PHPickerConfiguration()
-            configuration.filter = .livePhotos
-            configuration.selectionLimit = 1
+            configuration.filter = mixed ? .any(of: [.images, .videos]) : .livePhotos
+            configuration.selectionLimit = mixed ? 20 : 1
             configuration.preferredAssetRepresentationMode = .current
             let picker = PHPickerViewController(configuration: configuration)
             picker.delegate = self
@@ -59,6 +70,21 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         picker.dismiss(animated: true)
         guard let call = pickerCall else { return }
         guard let result = results.first else { pickerCall = nil; call.reject("已取消选择", "CANCELLED"); return }
+        if mixedSelection {
+            Task {
+                var items = [[String: Any]]()
+                var errors = [String]()
+                for item in results {
+                    do { items.append(try await self.exportPickedItem(item)) }
+                    catch { errors.append(error.localizedDescription) }
+                }
+                DispatchQueue.main.async {
+                    self.pickerCall = nil
+                    call.resolve(["items": items, "errors": errors])
+                }
+            }
+            return
+        }
         guard result.itemProvider.canLoadObject(ofClass: PHLivePhoto.self) else {
             pickerCall = nil; call.reject("所选资源不包含完整实况照片"); return
         }
@@ -111,6 +137,64 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                 else { continuation.resume() }
             }
         }
+    }
+
+    private func exportPickedItem(_ result: PHPickerResult) async throws -> [String: Any] {
+        let provider = result.itemProvider
+        let session = UUID().uuidString
+        let directory = try Self.directory(session, create: true)
+        do {
+            if provider.canLoadObject(ofClass: PHLivePhoto.self) {
+                let live: PHLivePhoto = try await withCheckedThrowingContinuation { continuation in
+                    provider.loadObject(ofClass: PHLivePhoto.self) { object, error in
+                        if let live = object as? PHLivePhoto { continuation.resume(returning: live) }
+                        else { continuation.resume(throwing: error ?? Self.failure("实况原件读取失败，请确认 iCloud 原件已下载")) }
+                    }
+                }
+                let resources = PHAssetResource.assetResources(for: live)
+                guard let photo = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
+                      let video = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
+                    throw Self.failure("实况照片缺少原件，未作为普通图片上传")
+                }
+                let type = UTType(photo.uniformTypeIdentifier)
+                let photoURL = directory.appendingPathComponent("photo.\(type?.preferredFilenameExtension ?? "heic")")
+                let videoURL = directory.appendingPathComponent("paired.mov")
+                let posterURL = directory.appendingPathComponent("poster.jpg")
+                try await export(photo, to: photoURL)
+                try await export(video, to: videoURL)
+                _ = try Self.checkedFile(directory, photoURL.lastPathComponent)
+                _ = try Self.checkedFile(directory, videoURL.lastPathComponent)
+                try LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
+                return ["kind": "live", "sessionId": session,
+                        "photo": resource(photoURL, type?.preferredMIMEType ?? "image/heic"),
+                        "video": resource(videoURL, "video/quicktime"), "poster": resource(posterURL, "image/jpeg")]
+            }
+            guard let type = provider.registeredTypeIdentifiers.compactMap({ UTType($0) }).first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) }) else {
+                throw Self.failure("无法读取所选照片或视频")
+            }
+            let url = directory.appendingPathComponent("media.\(type.preferredFilenameExtension ?? "bin")")
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, error in
+                    guard let source = source else { continuation.resume(throwing: error ?? Self.failure("相册原件导出失败")); return }
+                    do {
+                        // NSItemProvider deletes its temporary URL after this callback returns.
+                        try FileManager.default.copyItem(at: source, to: url)
+                        continuation.resume()
+                    } catch { continuation.resume(throwing: error) }
+                }
+            }
+            var file = resource(url, type.preferredMIMEType ?? "application/octet-stream")
+            let suggested = (provider.suggestedName ?? "Media") as NSString
+            file["name"] = suggested.deletingPathExtension + "." + (type.preferredFilenameExtension ?? "bin")
+            return ["kind": "file", "sessionId": session, "file": file]
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    private func resource(_ url: URL, _ mime: String) -> [String: String] {
+        ["path": url.absoluteString, "name": url.lastPathComponent, "mimeType": mime]
     }
 
     @objc func save(_ call: CAPPluginCall) {

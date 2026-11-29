@@ -34,6 +34,16 @@ public class LivePhotoController {
     public ResponseEntity<StreamingResponseBody> originalPart(Authentication auth, @PathVariable long space, @PathVariable long id,
             @PathVariable String kind, @RequestParam(required = false) Long versionId) throws IOException {
         var part = service.part(((UserIdPrincipal) auth.getPrincipal()).userId(), space, id, versionId, kind);
+        return partResponse(part, false);
+    }
+
+    @GetMapping("/image")
+    public ResponseEntity<StreamingResponseBody> imagePreview(Authentication auth, @PathVariable long space, @PathVariable long id,
+            @RequestParam(required = false) Long versionId) throws IOException {
+        return partResponse(service.imagePreview(((UserIdPrincipal) auth.getPrincipal()).userId(), space, id, versionId), true);
+    }
+
+    private ResponseEntity<StreamingResponseBody> partResponse(LivePhotoService.Part part, boolean inline) {
         StreamingResponseBody body = output -> {
             try (var input = new java.io.RandomAccessFile(part.content().path().toFile(), "r")) {
                 input.seek(part.offset());
@@ -47,10 +57,10 @@ public class LivePhotoController {
                 }
             }
         };
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentLength(part.length())
+        return ResponseEntity.ok().cacheControl(inline ? CacheControl.noCache().cachePrivate() : CacheControl.noStore()).contentLength(part.length())
                 .contentType(MediaType.parseMediaType(part.mimeType()))
                 .header("X-Content-Type-Options", "nosniff")
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(part.name(), StandardCharsets.UTF_8).build().toString())
+                .header(HttpHeaders.CONTENT_DISPOSITION, (inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(part.name(), StandardCharsets.UTF_8).build().toString())
                 .body(body);
     }
 
@@ -63,5 +73,37 @@ public class LivePhotoController {
                 .header("X-Content-Type-Options", "nosniff")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename("Cloudlane-" + id + "MP.jpg").build().toString())
                 .body(body);
+    }
+
+    /** One download contains both untouched originals, including when transcoding is unavailable. */
+    @GetMapping("/originals")
+    public ResponseEntity<StreamingResponseBody> originals(Authentication auth, @PathVariable long space, @PathVariable long id,
+            @RequestParam(required = false) Long versionId) throws IOException {
+        long user = ((UserIdPrincipal) auth.getPrincipal()).userId();
+        var photo = service.part(user, space, id, versionId, "photo");
+        var video = service.part(user, space, id, versionId, "video");
+        StreamingResponseBody body = output -> {
+            var zip = new java.util.zip.ZipOutputStream(output, StandardCharsets.UTF_8);
+            for (var part : java.util.List.of(photo, video)) {
+                String extension = com.wanyue.cloud.modules.drive.DriveService.originalExtension(part.name(),part.mimeType());
+                zip.putNextEntry(new java.util.zip.ZipEntry((part == photo ? "photo." : "paired.") + extension));
+                try (var input = new java.io.RandomAccessFile(part.content().path().toFile(), "r")) {
+                    input.seek(part.offset());
+                    byte[] buffer = new byte[64 * 1024];
+                    long remaining = part.length();
+                    while (remaining > 0) {
+                        int n = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                        if (n < 0) throw new java.io.EOFException("实况原件不完整");
+                        zip.write(buffer, 0, n);
+                        remaining -= n;
+                    }
+                }
+                zip.closeEntry();
+            }
+            zip.finish();
+        };
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("application/zip"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename("Live-" + id + ".zip").build().toString())
+                .header("X-Content-Type-Options", "nosniff").body(body);
     }
 }

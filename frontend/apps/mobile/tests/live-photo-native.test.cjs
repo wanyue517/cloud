@@ -5,7 +5,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const ts = require('typescript')
 
-function fixture({ failureAt = 0, approve = true, native = true, readFailure = false, truncated = false, resourceSize } = {}) {
+function fixture({ failureAt = 0, approve = true, native = true, readFailure = false, truncated = false, resourceSize, mixed = false } = {}) {
   const calls = []
   const staged = new Map()
   const originalVideo = Buffer.alloc(900_000, 37)
@@ -15,6 +15,14 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     ['file:///poster', Buffer.from('poster-original')],
   ])
   const bridge = {
+    pickMedia: async () => ({ items: [
+      { kind: 'file', sessionId: 'ordinary', file: { path: 'file:///photo', name: 'ordinary.heic', mimeType: 'image/heic' } },
+      { kind: 'live', sessionId: 'live-session',
+        photo: { path: 'file:///photo', name: 'photo.heic', mimeType: 'image/heic' },
+        video: { path: 'file:///video', name: 'paired.mov', mimeType: 'video/quicktime' },
+        poster: { path: 'file:///poster', name: 'poster.jpg', mimeType: 'image/jpeg' } },
+      { kind: 'file', sessionId: 'video-session', file: { path: 'file:///video', name: 'ordinary.mov', mimeType: 'video/quicktime' } },
+    ], errors: [] }),
     pick: async () => ({ sessionId: '7dc68cf5-70f5-49c0-9eb8-5afcc2e572fe',
       photo: { path: 'file:///photo', name: 'photo.heic', mimeType: 'image/heic' },
       video: { path: 'file:///video', name: 'paired.mov', mimeType: 'video/quicktime' },
@@ -34,15 +42,32 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     appendFile: async input => { staged.set(input.path, Buffer.concat([staged.get(input.path), Buffer.from(input.data, 'base64')])) },
   }
   let uploads = 0
+  const nativeUploads = new Map()
   const api = {
     uploadFileDirect: async (space, parent, file) => {
       uploads++
       calls.push(['upload', space, parent, file.type, file.name])
-      assert.deepEqual(Buffer.from(await file.arrayBuffer()), [...originals.values()][uploads - 1])
+      const expected = mixed ? originals.get(file.type === 'image/heic' ? 'file:///photo' : file.type === 'image/jpeg' ? 'file:///poster' : 'file:///video') : [...originals.values()][uploads - 1]
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()), expected)
       if (uploads === failureAt) throw new Error('network failure')
       return String(10 + uploads)
     },
     mobileDriveApi: {
+      createUploadSession: async input => {
+        uploads++
+        calls.push(['upload', input.spaceId, input.parentId, input.mimeType, input.name])
+        if (uploads === failureAt) throw new Error('network failure')
+        const id = String(10 + uploads)
+        nativeUploads.set(id, { type: input.mimeType, chunks: [] })
+        return { id, status: 'UPLOADING', uploadMode: 'PROXY', chunkSize: 262144, chunkCount: Math.ceil(input.size / 262144), received: [] }
+      },
+      uploadDirect: async session => session,
+      uploadChunk: async (id, index, blob) => { nativeUploads.get(id).chunks[index] = Buffer.from(await blob.arrayBuffer()) },
+      completeUploadSession: async id => {
+        const input = nativeUploads.get(id)
+        assert.deepEqual(Buffer.concat(input.chunks), originals.get(input.type === 'image/heic' ? 'file:///photo' : 'file:///video'))
+        return id
+      },
       versions: async () => [{ id: '9007199254741009' }],
       pairLivePhoto: async (...args) => { calls.push(['pair', ...args]) },
       livePhotoPart: async (node, kind, version) => {
@@ -65,7 +90,8 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     File, Blob, Uint8Array, Error, Date, crypto, btoa, atob,
   })
   return { api: module.exports, calls, staged, originalVideo,
-    upload: () => module.exports.uploadNativeLivePhoto('10', '20', () => {}, async () => approve) }
+    upload: () => module.exports.uploadNativeLivePhoto('10', '20', () => {}, async () => approve),
+    uploadMixed: () => module.exports.uploadNativeMedia('10', '20', () => {}, async () => approve) }
 }
 
 test('native selection uploads untouched original tracks and a poster before pairing immutable versions', async () => {
@@ -132,4 +158,31 @@ test('empty and oversized originals are rejected before loading their bytes into
     await assert.rejects(f.upload(), /64 MB/)
     assert.deepEqual(f.calls.map(call => call[0]), ['cleanup'])
   }
+})
+
+test('one native selection classifies ordinary photos, complete live pairs and videos', async () => {
+  const f = fixture({ mixed: true })
+  const result = await f.uploadMixed()
+  assert.equal(result.uploaded, 3)
+  assert.equal(result.errors.length, 0)
+  assert.equal(f.calls.filter(call => call[0] === 'upload').length, 5)
+  assert.equal(f.calls.filter(call => call[0] === 'pair').length, 1)
+  for (const sessionId of ['ordinary', 'live-session', 'video-session'])
+    assert.ok(f.calls.some(call => call[0] === 'cleanup' && call[1].sessionId === sessionId))
+})
+
+test('mixed selection continues after a failed item without publishing an incomplete live pair', async () => {
+  const f = fixture({ mixed: true, failureAt: 3 })
+  const result = await f.uploadMixed()
+  assert.equal(result.uploaded, 2)
+  assert.equal(result.errors.length, 1)
+  assert.equal(f.calls.some(call => call[0] === 'pair'), false)
+})
+
+test('declining a mixed selection releases every session without any upload', async () => {
+  const f = fixture({ mixed: true, approve: false })
+  const result = await f.uploadMixed()
+  assert.equal(result.cancelled, true)
+  assert.equal(f.calls.some(call => call[0] === 'upload'), false)
+  assert.equal(f.calls.filter(call => call[0] === 'cleanup').length, 3)
 })

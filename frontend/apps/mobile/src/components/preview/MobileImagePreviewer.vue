@@ -4,10 +4,7 @@ import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
-import IosButton from '@/components/ios/IosButton.vue'
 import { kPreloader } from 'konsta/vue'
-import { triggerBlobDownload } from '@/lib/file-actions'
-import { supportsNativeLivePhoto, saveNativeLivePhoto } from '@/native/live-photo'
 
 const props = withDefaults(
   defineProps<{
@@ -33,12 +30,6 @@ const errorText = ref('')
 const imageUrl = ref<string | null>(null)
 const retiredUrls = new Map<string, ReturnType<typeof setTimeout>>()
 
-async function downloadMotionPhoto() {
-  const node = props.node
-  const blob = await mobileDriveApi.motionPhoto(node, props.versionId ?? node.currentVersionId ?? undefined)
-  triggerBlobDownload(blob, `${node.name.replace(/\.[^.]+$/, '')}MP.jpg`)
-}
-
 // Transform state
 const scale = ref(1)
 const rotateDeg = ref(0)
@@ -49,6 +40,7 @@ const isInteracting = ref(false)
 
 // Gesture tracking
 let loadSeq = 0
+let liveGestureUntil = 0
 let lastTapAt = 0
 let lastTouchEndAt = 0
 let singleTapTimer: ReturnType<typeof setTimeout> | null = null
@@ -111,21 +103,7 @@ async function loadImage() {
   clearSingleTapTimer()
   resetTransform()
   try {
-    const blob = await (/\.hei[cf]$/i.test(props.node.name)
-      ? mobileDriveApi
-          .livePhotoPart(props.node, 'poster', props.versionId ?? props.node.currentVersionId ?? undefined)
-          .catch(() =>
-            mobileDriveApi.downloadContent(
-              props.node.spaceId,
-              props.node.id,
-              props.versionId ?? props.node.currentVersionId ?? undefined,
-            ),
-          )
-      : mobileDriveApi.downloadContent(
-          props.node.spaceId,
-          props.node.id,
-          props.versionId ?? props.node.currentVersionId ?? undefined,
-        ))
+    const blob = await mobileDriveApi.imagePreview(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)
     if (seq !== loadSeq) return
     const url = URL.createObjectURL(blob)
     try {
@@ -276,7 +254,7 @@ function onTouchEnd(e: TouchEvent) {
     }
   }
 
-  if (!moved && !wasPinching) {
+  if (!moved && !wasPinching && Date.now() >= liveGestureUntil) {
     const now = Date.now()
     if (now - lastTapAt < 260) {
       lastTapAt = 0
@@ -401,58 +379,12 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom })
     </div>
 
     <LivePhotoOverlay
-      v-if="!loading && !errorText && imageUrl"
       :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
-      :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId, retry)"
-      :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId)"
+      :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
+      :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"
       controls-offset="calc(var(--safe-top) + 4rem)"
-      :save-native="
-        supportsNativeLivePhoto() ? () => saveNativeLivePhoto(props.node, props.versionId) : undefined
-      "
-      :export-motion="downloadMotionPhoto"
-    >
-      <template #controls="live">
-        <div v-show="chromeVisible" class="ios-live-controls flex flex-wrap items-center gap-2">
-          <IosButton
-            v-if="live.state?.livePhoto"
-            size="small"
-            :loading="live.busy"
-            :aria-pressed="live.playing"
-            @click="live.play"
-          >
-            ◉ LIVE ·
-            {{
-              live.playing
-                ? '停止'
-                : live.state.status === 'READY'
-                  ? '播放'
-                  : live.state.status === 'FAILED'
-                    ? '重试'
-                    : '处理中'
-            }}
-          </IosButton>
-          <IosButton v-if="live.playing" size="small" @click="live.toggleMuted">
-            {{ live.muted ? '开启原声' : '静音' }}
-          </IosButton>
-          <IosButton
-            v-if="live.state?.livePhoto && live.save"
-            size="small"
-            :loading="live.saving"
-            @click="live.save"
-          >
-            保存实况到相册
-          </IosButton>
-          <IosButton
-            v-if="live.state?.status === 'READY' && live.exportMotion"
-            size="small"
-            :loading="live.exporting"
-            @click="live.exportMotion"
-          >
-            下载安卓动态照片
-          </IosButton>
-        </div>
-      </template>
-    </LivePhotoOverlay>
+      @gesture="(until) => { liveGestureUntil = until; clearSingleTapTimer() }"
+    />
 
     <!-- 左右切换按钮（大屏/点击兜底） -->
     <button

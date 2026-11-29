@@ -134,7 +134,7 @@ public class MediaTimelineService {
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "LEFT JOIN media_metadata m ON m.version_id=n.current_version_id "
-                        + "WHERE n.node_type='FILE' AND n.deleted_at IS NULL AND n.hidden=FALSE "
+                        + "WHERE n.live_photo_owner_id IS NULL AND n.node_type='FILE' AND n.deleted_at IS NULL AND n.hidden=FALSE "
                         + "AND (s.owner_user_id=? OR sm.id IS NOT NULL) ");
         List<Object> args = new ArrayList<>();
         args.add(user);

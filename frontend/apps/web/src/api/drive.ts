@@ -37,6 +37,10 @@ export type Version = Required<ApiSchemas['DriveModels_Version']>
 export type Upload = Omit<Required<ApiSchemas['DriveModels_Upload']>, 'fileId'> & { fileId: ResourceId | null; uploadMode?: string }
 export type LivePhotoState = { livePhoto: boolean; status: string; errorMessage?: string | null }
 export const drive = {
+  imagePreview: (node: DriveNode, versionId?: string) =>
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/image`, { versionId }, { silent: true, timeout: 300_000 }),
+  livePhotoOriginals: (node: DriveNode, versionId?: string) =>
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/originals`, { versionId }, { timeout: 300_000, silent: true }),
   motionPhoto: (node: DriveNode, versionId?: string) =>
     request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/motion-photo`, { versionId }, { timeout: 300_000, silent: true }),
   livePhotoPoster: (node: DriveNode, versionId?: string) =>

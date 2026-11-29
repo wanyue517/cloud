@@ -213,6 +213,10 @@ export interface ArchiveListing {
 }
 
 export const mobileDriveApi = {
+  imagePreview: (node: DriveNode, versionId?: string) =>
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/image`, { versionId }, { silent: true, timeout: 300_000 }),
+  livePhotoOriginals: (node: DriveNode, versionId?: string) =>
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/originals`, { versionId }, { timeout: 300_000, silent: true }),
   motionPhoto: (node: DriveNode, versionId?: string) =>
     request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/motion-photo`, { versionId }, { timeout: 300_000, silent: true }),
   livePhotoPart: (node: DriveNode, kind: 'photo' | 'video' | 'poster', versionId?: string) =>
@@ -485,12 +489,12 @@ export const mobileDriveApi = {
     }>('/v1/media/timeline', params),
 
   // Server upload sessions
-  uploadDirect: <T extends DirectSession>(session: T, file: Pick<File, 'size' | 'slice'>, progress?: (percent: number, message?: string) => void, signal?: AbortSignal) =>
+  uploadDirect: <T extends DirectSession>(session: T, file: Pick<File, 'size' | 'slice'>, progress?: (percent: number, message?: string) => void, signal?: AbortSignal, readPart?: (start: number, end: number) => Promise<Blob>) =>
     executeDirectUpload({
       info: (id, sig) => request.post(`/v1/uploads/${id}/direct`, undefined, { signal: sig }),
       presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig }),
       fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig }),
-    }, session, file, progress, signal),
+    }, session, file, progress, signal, undefined, readPart),
   listUploads: () => request.get<UploadSession[]>('/v1/uploads'),
   getUploadSession: (uploadId: string, signal?: AbortSignal) =>
     request.get<UploadSession>(`/v1/uploads/${uploadId}`, undefined, { signal, silent: true }),

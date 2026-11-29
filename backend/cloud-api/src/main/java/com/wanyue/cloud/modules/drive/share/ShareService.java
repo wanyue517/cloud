@@ -264,6 +264,7 @@ public class ShareService {
 
     @Transactional
     public String shareFolder(long user, long spaceId, long nodeId, FolderShareInput input) {
+        drive.requireIndependentNode(nodeId);
         String myRole = drive.resolveSpaceRole(user, spaceId, true);
         if (!"OWNER".equals(myRole) && !"MANAGER".equals(myRole)) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "仅空间所有者或管理员可共享文件夹");
@@ -341,7 +342,7 @@ public class ShareService {
                         + "rs.permission, rs.source_type, rs.created_at "
                         + "FROM resource_share rs "
                         + "JOIN space s ON s.id=rs.space_id "
-                        + "JOIN file_node n ON n.id=rs.node_id "
+                        + "JOIN file_node n ON n.id=rs.node_id AND n.live_photo_owner_id IS NULL "
                         + "LEFT JOIN sys_user uo ON uo.id=rs.owner_user_id "
                         + "LEFT JOIN sys_user ut ON ut.id=rs.target_user_id "
                         + where,

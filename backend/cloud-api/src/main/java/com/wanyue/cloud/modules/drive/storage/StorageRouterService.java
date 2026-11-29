@@ -29,6 +29,7 @@ public class StorageRouterService {
     private final SecretCipher cipher;
     private final Path materializeCacheDir;
     private final long cacheMaxBytes;
+    private final Object[] materializeLocks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
 
     public StorageRouterService(
             JdbcTemplate db,
@@ -192,10 +193,14 @@ public class StorageRouterService {
     public Path resolveReadablePath(long profileId, String storageKey) {
         StorageProfileMeta profile = getProfile(profileId);
         if ("DB".equalsIgnoreCase(profile.provider())) {
-            return materializeDbObject(profileId, storageKey);
+            synchronized (materializeLocks[Math.floorMod(java.util.Objects.hash(profileId, storageKey), materializeLocks.length)]) {
+                return materializeDbObject(profileId, storageKey);
+            }
         }
         if ("S3".equalsIgnoreCase(profile.provider())) {
-            return materializeS3Object(profile, storageKey);
+            synchronized (materializeLocks[Math.floorMod(java.util.Objects.hash(profileId, storageKey), materializeLocks.length)]) {
+                return materializeS3Object(profile, storageKey);
+            }
         }
         if (profile.id() == 1L || profile.rootPath().isBlank()) {
             return defaultLocal.resolve(storageKey);

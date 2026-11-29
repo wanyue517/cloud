@@ -56,7 +56,7 @@ import java.util.zip.ZipFile;
  */
 @Service
 public class ThumbnailService {
-    private static final Set<String> IMAGE_EXTS = Set.of("png", "jpg", "jpeg", "gif", "bmp", "webp");
+    private static final Set<String> IMAGE_EXTS = Set.of("png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "heif");
     private static final Set<String> VIDEO_EXTS = Set.of("mp4", "webm", "mov", "mkv", "avi", "m4v", "flv", "wmv", "ogv");
     private static final Set<String> AUDIO_EXTS = Set.of("mp3", "flac", "m4a", "ogg", "opus", "aac", "wav");
     private static final Set<String> SHEET_EXTS = Set.of("xlsx", "xls", "csv");
@@ -125,7 +125,7 @@ public class ThumbnailService {
     @PreDestroy public void close() { videoWorkers.shutdownNow(); }
 
     private Optional<Path> getOrGenerate(long versionId, String fileName, Path localPath, String input, int requestedWidth) {
-        int width = requestedWidth <= 240 ? 240 : (requestedWidth <= 480 ? 480 : 640);
+        int width = requestedWidth == 2048 ? 2048 : requestedWidth <= 240 ? 240 : (requestedWidth <= 480 ? 480 : 640);
         Path cached = thumbDir.resolve(versionId + "_" + width + ".jpg").normalize();
         if (Files.isRegularFile(cached)) {
             return Optional.of(cached);

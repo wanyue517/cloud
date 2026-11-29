@@ -97,7 +97,7 @@ public class VersionPinUndoService {
     public List<QuickAccessItem> listQuickAccess(long user) {
         var rows = db.queryForList(
                 "SELECT qa.id, qa.space_id, qa.node_id, COALESCE(s.name, '') space_name, "
-                        + "n.name, n.node_type, n.hidden, n.deleted_at, COALESCE(b.size_bytes, 0) size_bytes, n.updated_at "
+                        + "n.name, n.node_type, n.hidden, n.live_photo_owner_id, n.deleted_at, COALESCE(b.size_bytes, 0) size_bytes, n.updated_at "
                         + "FROM user_quick_access qa "
                         + "LEFT JOIN space s ON s.id=qa.space_id AND s.deleted=0 AND s.status='ACTIVE' "
                         + "LEFT JOIN file_node n ON n.id=qa.node_id "
@@ -111,7 +111,7 @@ public class VersionPinUndoService {
             long qaId = ((Number) r.get("id")).longValue();
             long spaceId = ((Number) r.get("space_id")).longValue();
             long nodeId = ((Number) r.get("node_id")).longValue();
-            boolean missingOrHidden = r.get("name") == null || r.get("deleted_at") != null || Boolean.TRUE.equals(r.get("hidden"));
+            boolean missingOrHidden = r.get("name") == null || r.get("live_photo_owner_id") != null || r.get("deleted_at") != null || Boolean.TRUE.equals(r.get("hidden"));
             if (missingOrHidden) {
                 staleIds.add(qaId);
                 continue;

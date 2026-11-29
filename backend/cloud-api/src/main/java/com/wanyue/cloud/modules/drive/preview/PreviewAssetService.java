@@ -92,6 +92,19 @@ public class PreviewAssetService {
         }
         Optional<PreviewAsset> existing = findAsset(versionId, normalizedType);
         if (existing.isPresent()) {
+            if ("LIVE_PHOTO_MP4".equals(normalizedType)) {
+                var asset = existing.get();
+                if ("READY".equals(asset.status())) {
+                    try { resolveReadyAssetPath(versionId, normalizedType); return asset; }
+                    catch (BizException missing) {
+                        db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='READY'", Long.parseLong(asset.id()));
+                    }
+                }
+                if ("PROCESSING".equals(asset.status()))
+                    db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL WHERE id=? AND status='PROCESSING' AND updated_at<TIMESTAMPADD(SECOND,-?,UTC_TIMESTAMP(3))", Long.parseLong(asset.id()), videoTranscodeTimeoutSeconds + 60);
+                submitAsync(asset.id(), versionId, normalizedType, source);
+                return findAsset(versionId, normalizedType).orElse(asset);
+            }
             return existing.get();
         }
         long id = IdWorker.getId();
@@ -119,6 +132,8 @@ public class PreviewAssetService {
         }
         PreviewAsset asset = existing.get();
         if (sourceSize > ("VIDEO_MP4".equals(normalizedType) ? videoMaxSourceBytes : maxSourceBytes)) throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "文件体积超出在线转换上限，请下载后查看");
+        if ("LIVE_PHOTO_MP4".equals(normalizedType) && "READY".equals(asset.status()))
+            return getOrTriggerAsset(fileId, versionId, normalizedType, sourceSize, source);
         if ("READY".equals(asset.status()) || "PROCESSING".equals(asset.status())) {
             return asset;
         }
@@ -414,6 +429,7 @@ public class PreviewAssetService {
         drainer.join(2000);
         if (process.exitValue() != 0 || !Files.isRegularFile(temp)) {
             Files.deleteIfExists(temp);
+            org.slf4j.LoggerFactory.getLogger(PreviewAssetService.class).warn("FFmpeg failed for version {} ({}): {}", versionId, assetType, output.toString(StandardCharsets.UTF_8));
             throw new IOException("FFmpeg 转码失败，退出码: " + process.exitValue());
         }
         Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);

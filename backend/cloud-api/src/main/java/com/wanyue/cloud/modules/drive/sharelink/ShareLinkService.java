@@ -63,6 +63,7 @@ public class ShareLinkService {
 
     @Transactional
     public CreatedShareLink create(long user, long spaceId, long nodeId, CreateShareLinkInput input) {
+        drive.requireIndependentNode(nodeId);
         drive.resolveNodeAccess(user, spaceId, nodeId, true, false);
         DriveModels.Node node = drive.getNode(spaceId, nodeId, false);
         if (node.hidden()) {
@@ -204,7 +205,7 @@ public class ShareLinkService {
         List<PublicNode> items = db.query(
                 "SELECT n.id, n.parent_id, n.name, n.node_type, COALESCE(b.size_bytes,0) size_bytes, COALESCE(v.mime_type,'') mime_type, n.updated_at "
                         + "FROM file_node n LEFT JOIN file_version v ON v.id=n.current_version_id LEFT JOIN blob_object b ON b.id=v.blob_id "
-                        + "WHERE n.space_id=? AND n.parent_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE ORDER BY n.node_type DESC, n.name ASC",
+                        + "WHERE n.space_id=? AND n.parent_id=? AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE ORDER BY n.node_type DESC, n.name ASC",
                 (r, i) -> new PublicNode(
                         r.getString("id"),
                         r.getString("parent_id"),
@@ -218,6 +219,21 @@ public class ShareLinkService {
     }
 
     private record SharedBlobMeta(long profileId, String storageKey, long sizeBytes, String name, String mimeType, String sha256) {}
+
+    public record PublicLiveAccess(long user, long space, long node, long version) {}
+
+    public PublicLiveAccess publicLiveAccess(String token, String password, Long fileNodeId) {
+        var link = loadActiveLink(token);
+        checkPasswordIfNeeded(link, password);
+        long space = ((Number) link.get("space_id")).longValue();
+        long root = ((Number) link.get("node_id")).longValue();
+        long node = fileNodeId == null ? root : fileNodeId;
+        Integer inside = db.queryForObject("SELECT COUNT(*) FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id WHERE c.space_id=? AND c.ancestor_id=? AND c.descendant_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL", Integer.class, space, root, node);
+        if (inside == null || inside == 0) throw BizException.notFound("文件不存在或超出分享范围");
+        var target = drive.getNode(space, node, false);
+        if (!"FILE".equals(target.nodeType()) || target.currentVersionId() == null) throw BizException.notFound("文件不存在");
+        return new PublicLiveAccess(((Number) link.get("creator_user_id")).longValue(), space, node, Long.parseLong(target.currentVersionId()));
+    }
 
     public DriveModels.Content publicContent(String token, String password, Long fileNodeId, boolean download) {
         var link = loadActiveLink(token);
@@ -246,7 +262,7 @@ public class ShareLinkService {
         var rows = db.query(
                 "SELECT n.name, n.node_type, n.hidden, b.storage_key, b.storage_profile_id, b.size_bytes, v.mime_type, b.sha256 "
                         + "FROM file_node n JOIN file_version v ON v.id=n.current_version_id JOIN blob_object b ON b.id=v.blob_id "
-                        + "WHERE n.space_id=? AND n.id=? AND n.deleted_at IS NULL AND n.hidden=FALSE",
+                        + "WHERE n.space_id=? AND n.id=? AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE",
                 (r, i) -> new SharedBlobMeta(
                         r.getObject("storage_profile_id") == null ? 1L : r.getLong("storage_profile_id"),
                         r.getString("storage_key"),
@@ -265,6 +281,8 @@ public class ShareLinkService {
         }
         if (download) {
             db.update("UPDATE share_link SET download_count=download_count+1 WHERE id=?", ((Number) link.get("id")).longValue());
+            var pairs = db.queryForList("SELECT n.current_version_id FROM file_node n JOIN live_photo_pair p ON p.photo_version_id=n.current_version_id WHERE n.id=? AND n.space_id=?", targetFileId, spaceId);
+            if (!pairs.isEmpty()) return drive.completeContentByVerifiedTicket(spaceId, targetFileId, ((Number) pairs.get(0).get("current_version_id")).longValue());
         }
         return new DriveModels.Content(path, meta.sizeBytes(), meta.name(), meta.mimeType(), meta.sha256());
     }

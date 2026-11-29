@@ -16,7 +16,7 @@ import {
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { previewKindLabel, resolvePreviewKind } from '@repo/drive-core/preview-registry'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
-import { triggerBlobDownload } from '@/lib/file-actions'
+import { downloadNode } from '@/lib/download-node'
 import PreviewLoading from '@/components/ios/PreviewLoading.vue'
 import PreviewLoadError from '@/components/ios/PreviewLoadError.vue'
 import { useOverlayLock } from '@/lib/overlay'
@@ -179,12 +179,7 @@ async function handleDownload() {
   downloading.value = true
   try {
     showToast('正在准备下载…')
-    const blob = await mobileDriveApi.downloadContent(
-      props.node.spaceId,
-      props.node.id,
-      props.versionId ?? props.node.currentVersionId ?? undefined,
-    )
-    triggerBlobDownload(blob, props.node.name)
+    await downloadNode(props.node, props.versionId)
   } catch (err) {
     showToast(normalizeErrorMessage(err, '下载失败'))
   } finally {

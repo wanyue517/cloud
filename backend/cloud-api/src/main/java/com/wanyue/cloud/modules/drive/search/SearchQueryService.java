@@ -75,7 +75,7 @@ public class SearchQueryService {
         sql.append("FROM file_node n JOIN space s ON s.id=n.space_id "
                 + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                 + "LEFT JOIN blob_object b ON b.id=v.blob_id "
-                + "WHERE n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' ");
+                + "WHERE n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' ");
 
         // Pre-filter scope predicate
         sql.append("AND (");

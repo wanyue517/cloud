@@ -6,97 +6,55 @@ const props = defineProps<{
   identity: string
   inspect: (retry?: boolean) => Promise<State>
   address: () => Promise<string>
-  saveNative?: () => Promise<void>
-  exportMotion?: () => Promise<void>
   controlsOffset?: string
 }>()
-const state = ref<State | null>(null)
-const message = ref('')
-const busy = ref(false)
-const playing = ref(false)
+const emit = defineEmits<{ gesture: [suppressUntil: number] }>()
+const anchor = ref<HTMLElement | null>(null)
 const video = ref<HTMLVideoElement | null>(null)
-const controls = ref<HTMLElement | null>(null)
+const state = ref<State | null>(null)
 const url = ref('')
-const muted = ref(true)
-const saving = ref(false)
-const exporting = ref(false)
+const playing = ref(false)
+const message = ref('')
+let stage: HTMLElement | null = null
 let generation = 0
-let timer: ReturnType<typeof setTimeout> | undefined
-let attempts = 0
 let disposed = false
-let playbackRequest = 0
-let holdTimer: ReturnType<typeof setTimeout> | undefined
 let held = false
+let holdGeneration = 0
+let ticketUntil = 0
+let preparing: Promise<void> | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
+let holdTimer: ReturnType<typeof setTimeout> | undefined
 let startX = 0
 let startY = 0
-let suppressTapUntil = 0
-let stage: HTMLElement | null = null
-
-function cancelHold() { clearTimeout(holdTimer) }
-function pointerDown(event: PointerEvent) {
-  cancelHold()
-  if (!event.isPrimary && held) { held = false; stop() }
-  if (!event.isPrimary || event.button !== 0 || state.value?.status !== 'READY' || playing.value
-    || (event.target as Element).closest('button,input')) return
-  startX = event.clientX
-  startY = event.clientY
-  holdTimer = setTimeout(() => { held = true; suppressTapUntil = Date.now() + 1000; void play() }, 400)
-}
-function pointerMove(event: PointerEvent) {
-  if (Math.hypot(event.clientX - startX, event.clientY - startY) > 8) {
-    cancelHold()
-    if (held) { held = false; stop() }
-  }
-}
-function pointerUp() {
-  cancelHold()
-  if (held) { held = false; suppressTapUntil = Date.now() + 500; stop() }
-}
-function suppressTap(event: Event) {
-  if (held || Date.now() < suppressTapUntil) event.stopPropagation()
-}
-onMounted(() => {
-  stage = controls.value?.parentElement ?? null
-  stage?.addEventListener('pointerdown', pointerDown, true)
-  stage?.addEventListener('pointermove', pointerMove, true)
-  stage?.addEventListener('pointerup', pointerUp, true)
-  stage?.addEventListener('pointercancel', pointerUp, true)
-  window.addEventListener('pointerup', pointerUp, true)
-  stage?.addEventListener('touchend', suppressTap, true)
-  stage?.addEventListener('click', suppressTap, true)
-})
+let pointerId: number | undefined
+let suppressUntil = 0
+let attempts = 0
 
 function stop() {
-  playbackRequest++
+  held = false
+  if (suppressUntil > Date.now() + 700) {
+    suppressUntil = Date.now() + 700
+    emit('gesture', suppressUntil)
+  }
   video.value?.pause()
   playing.value = false
-  busy.value = false
 }
 
-async function saveNative() {
-  if (!props.saveNative || saving.value) return
+async function prepare() {
+  if (url.value && Date.now() < ticketUntil) return
+  if (preparing) return preparing
   const current = generation
-  saving.value = true
-  message.value = '正在下载原件并保存实况照片…'
-  try {
-    await props.saveNative()
-    if (current === generation && !disposed) message.value = '已保存到系统相册'
-  } catch (error) {
-    if (current === generation && !disposed) message.value = error instanceof Error ? error.message : '实况照片保存失败'
-  } finally { saving.value = false }
-}
-
-async function exportMotion() {
-  if (!props.exportMotion || exporting.value) return
-  const current = generation
-  exporting.value = true
-  message.value = '正在生成安卓动态照片…'
-  try {
-    await props.exportMotion()
-    if (current === generation && !disposed) message.value = '已开始下载动态照片，请用支持 Motion Photo 的相册打开'
-  } catch (error) {
-    if (current === generation && !disposed) message.value = error instanceof Error ? error.message : '动态照片下载失败'
-  } finally { exporting.value = false }
+  const pending = (async () => {
+    const address = await props.address()
+    if (current !== generation || disposed) return
+    url.value = address
+    ticketUntil = Date.now() + 25 * 60_000
+    await nextTick()
+    if (current === generation && !disposed) video.value?.load()
+  })()
+  preparing = pending
+  try { await pending }
+  finally { if (preparing === pending) preparing = undefined }
 }
 
 async function inspect(retry = false) {
@@ -105,104 +63,133 @@ async function inspect(retry = false) {
     const result = await props.inspect(retry)
     if (current !== generation || disposed) return
     state.value = result
-    if (['PENDING', 'PROCESSING'].includes(result.status) && attempts++ < 120) {
+    if (result.status === 'READY') {
+      await prepare()
+    } else if (['PENDING', 'PROCESSING'].includes(result.status) && attempts++ < 150) {
       timer = setTimeout(() => { void inspect() }, 2000)
-    } else if (['PENDING', 'PROCESSING'].includes(result.status)) {
-      message.value = '实况视频仍在处理，可点击重新查询'
     }
-  } catch (e) {
-    if (current === generation && !disposed) message.value = e instanceof Error ? e.message : '实况信息加载失败'
+  } catch (error) {
+    if (current === generation && !disposed) message.value = error instanceof Error ? error.message : '实况暂时无法加载，请长按重试'
   }
 }
 
-async function play() {
-  if (busy.value) return
-  if (playing.value) { stop(); return }
-  if (state.value?.status !== 'READY') {
-    clearTimeout(timer)
-    attempts = 0
-    message.value = ''
-    await inspect(state.value?.status === 'FAILED')
-    return
-  }
+async function playHeld() {
   const current = generation
-  const request = ++playbackRequest
-  busy.value = true
+  const hold = holdGeneration
   message.value = ''
   try {
-    // Obtain a fresh ticket for each playback, including after a long idle.
-    const address = await props.address()
-    if (current !== generation || request !== playbackRequest || disposed) return
-    url.value = address
+    if (state.value?.status !== 'READY') {
+      clearTimeout(timer)
+      attempts = 0
+      await inspect(state.value?.status === 'FAILED')
+    }
+    if (!held || hold !== holdGeneration || current !== generation || disposed || state.value?.status !== 'READY') return
+    if (!url.value || Date.now() >= ticketUntil) await prepare()
+    if (!held || hold !== holdGeneration || current !== generation || disposed || !video.value) return
+    const player = video.value
+    player.currentTime = 0
     playing.value = true
     await nextTick()
-    await video.value?.play()
+    if (!held || hold !== holdGeneration || current !== generation || disposed || !video.value) return
+    await player.play()
+    if (!held || hold !== holdGeneration || current !== generation || disposed) { player.pause(); return }
   } catch {
-    if (current === generation && request === playbackRequest && !disposed) {
+    if (current === generation && hold === holdGeneration && !disposed) {
       stop()
-      message.value = '实况播放失败，请再次点击 LIVE 重试'
+      url.value = ''
+      ticketUntil = 0
+      message.value = '实况暂时无法播放，请长按重试'
     }
-  } finally { if (current === generation && request === playbackRequest && !disposed) busy.value = false }
+  }
+}
+
+function pointerDown(event: PointerEvent) {
+  clearTimeout(holdTimer)
+  if (!event.isPrimary || event.button !== 0) { pointerUp(); return }
+  if (!state.value?.livePhoto || (event.target as Element).closest('button,input,a')) return
+  pointerId = event.pointerId
+  startX = event.clientX
+  startY = event.clientY
+  holdTimer = setTimeout(() => {
+    held = true
+    suppressUntil = Date.now() + 60_000
+    emit('gesture', suppressUntil)
+    void playHeld()
+  }, 400)
+}
+function pointerMove(event: PointerEvent) {
+  if (event.pointerId === pointerId && Math.hypot(event.clientX - startX, event.clientY - startY) > 8) pointerUp()
+}
+function pointerUp() {
+  holdGeneration++
+  clearTimeout(holdTimer)
+  pointerId = undefined
+  if (held) {
+    suppressUntil = Date.now() + 700
+    emit('gesture', suppressUntil)
+  }
+  stop()
+}
+function suppressClick(event: Event) {
+  if (Date.now() < suppressUntil) { event.preventDefault(); event.stopPropagation() }
+}
+function mediaError() {
+  stop()
+  ticketUntil = 0
+  url.value = ''
+  message.value = '实况视频加载失败，请长按重试'
 }
 
 watch(() => props.identity, () => {
   generation++
-  cancelHold()
-  held = false
-  suppressTapUntil = 0
+  pointerUp()
   clearTimeout(timer)
-  stop()
+  preparing = undefined
   url.value = ''
+  ticketUntil = 0
   state.value = null
   message.value = ''
-  busy.value = false
   attempts = 0
+  suppressUntil = 0
   void inspect()
 }, { immediate: true })
+
+onMounted(() => {
+  stage = anchor.value?.parentElement ?? null
+  stage?.addEventListener('pointerdown', pointerDown, true)
+  stage?.addEventListener('pointermove', pointerMove, true)
+  stage?.addEventListener('click', suppressClick, true)
+  stage?.addEventListener('contextmenu', suppressClick, true)
+  window.addEventListener('pointerup', pointerUp, true)
+  window.addEventListener('pointercancel', pointerUp, true)
+  window.addEventListener('blur', pointerUp)
+})
 onBeforeUnmount(() => {
-  disposed = true; generation++; clearTimeout(timer); cancelHold(); stop()
+  disposed = true
+  generation++
+  clearTimeout(timer)
+  pointerUp()
   stage?.removeEventListener('pointerdown', pointerDown, true)
   stage?.removeEventListener('pointermove', pointerMove, true)
-  stage?.removeEventListener('pointerup', pointerUp, true)
-  stage?.removeEventListener('pointercancel', pointerUp, true)
+  stage?.removeEventListener('click', suppressClick, true)
+  stage?.removeEventListener('contextmenu', suppressClick, true)
   window.removeEventListener('pointerup', pointerUp, true)
-  stage?.removeEventListener('touchend', suppressTap, true)
-  stage?.removeEventListener('click', suppressTap, true)
+  window.removeEventListener('pointercancel', pointerUp, true)
+  window.removeEventListener('blur', pointerUp)
 })
 </script>
 
 <template>
-  <video
-    v-if="playing" ref="video" :src="url" :muted="muted" playsinline preload="none"
-    class="absolute inset-0 z-20 h-full w-full bg-black object-contain"
-    aria-label="实况照片视频" @ended="stop" @click.stop="stop"
-    @touchstart.stop @touchmove.stop @touchend.stop
-    @error="stop(); message = '实况视频无法播放，请重试'"
-  />
-  <div ref="controls" :style="{ top: controlsOffset ?? '0.75rem' }" class="absolute left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 text-white"
-    @click.stop @pointerdown.stop @touchstart.stop @touchmove.stop @touchend.stop>
-    <slot name="controls" :state="state" :busy="busy" :playing="playing" :muted="muted" :saving="saving" :exporting="exporting"
-      :play="play" :toggle-muted="() => { muted = !muted }" :save="props.saveNative ? saveNative : undefined"
-      :export-motion="props.exportMotion ? exportMotion : undefined">
-    <button v-if="state?.livePhoto" type="button" :disabled="busy"
-      :aria-pressed="playing" class="rounded-full bg-black/65 px-3 py-2 text-xs shadow backdrop-blur disabled:opacity-60"
-      @click="play">
-      {{ busy ? '正在加载…' : playing ? '◉ LIVE · 停止' : state.status === 'READY' ? '◉ LIVE · 播放' : state.status === 'FAILED' ? '◉ LIVE · 重试' : '◉ LIVE · 处理中' }}
-    </button>
-    <button v-if="playing" type="button" class="rounded-full bg-black/65 px-3 py-2 text-xs" @click="muted = !muted">
-      {{ muted ? '开启原声' : '静音' }}
-    </button>
-    <button v-if="state?.livePhoto && saveNative" type="button" :disabled="saving"
-      class="rounded-full bg-black/65 px-3 py-2 text-xs disabled:opacity-60" @click="saveNative">
-      {{ saving ? '正在保存实况…' : '保存实况到相册' }}
-    </button>
-    <button v-if="state?.status === 'READY' && exportMotion" type="button" :disabled="exporting"
-      class="rounded-full bg-black/65 px-3 py-2 text-xs disabled:opacity-60" @click="exportMotion">
-      {{ exporting ? '正在生成动态照片…' : '下载安卓动态照片' }}
-    </button>
-    </slot>
-    <p v-if="message || state?.status === 'FAILED'" role="status" class="max-w-xs rounded-lg bg-black/75 p-2 text-xs">
-      {{ message || state?.errorMessage || '实况视频处理失败，请重试' }}
+  <video v-if="url" v-show="playing" ref="video" :src="url" muted playsinline preload="auto"
+    disablepictureinpicture controlslist="nodownload noplaybackrate noremoteplayback"
+    class="pointer-events-none absolute inset-0 z-20 h-full w-full bg-black object-contain"
+    aria-label="实况照片" @ended="stop" @error="mediaError" />
+  <div ref="anchor" :style="{ top: controlsOffset ?? '0.75rem' }"
+    class="pointer-events-none absolute left-3 z-30 max-w-xs text-white">
+    <p v-if="message || state?.status === 'FAILED'" role="status" class="rounded-lg bg-black/75 p-2 text-xs">
+      {{ message || state?.errorMessage || '实况处理失败，请长按重试' }}
     </p>
+    <p v-else-if="state?.livePhoto && ['PENDING', 'PROCESSING'].includes(state.status)"
+      role="status" class="rounded-lg bg-black/65 px-3 py-2 text-xs">正在准备实况…</p>
   </div>
 </template>

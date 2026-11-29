@@ -19,6 +19,14 @@ import java.util.List;
 @RequestMapping("/api/v1")
 public class ShareLinkController {
     private final ShareLinkService service;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.drive.preview.LivePhotoService livePhotos;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.drive.preview.PreviewController previews;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.drive.preview.LivePhotoController liveController;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.auth.support.JwtTokenProvider jwt;
 
     public ShareLinkController(ShareLinkService service) {
         this.service = service;
@@ -77,8 +85,16 @@ public class ShareLinkController {
             @RequestParam(required = false) String password,
             @RequestParam(required = false) Long nodeId,
             @RequestParam(defaultValue = "true") boolean download,
+            @RequestHeader(value="User-Agent",required=false) String userAgent,
             WebRequest webRequest) {
         DriveModels.Content c = service.publicContent(token, passwordHeader != null ? passwordHeader : password, nodeId, download);
+        if (download && userAgent != null && userAgent.toLowerCase(java.util.Locale.ROOT).contains("android") && "application/zip".equals(c.mimeType())) {
+            var access=service.publicLiveAccess(token,passwordHeader != null ? passwordHeader : password,nodeId);
+            try {
+                if (livePhotos.inspect(access.user(),access.space(),access.node(),access.version(),false).livePhoto())
+                    c=livePhotos.motionDownload(access.user(),access.space(),access.node(),access.version());
+            } catch (java.io.IOException error) { throw BizException.conflict("动态照片生成失败，请稍后重试"); }
+        }
         String etag = (c.etag() != null && !c.etag().isBlank()) ? ("\"" + c.etag() + "\"") : ("\"" + c.size() + "-" + c.name().hashCode() + "\"");
         if (!download && webRequest.checkNotModified(etag)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(CacheControl.noCache().cachePrivate()).build();
@@ -96,6 +112,55 @@ public class ShareLinkController {
         }
         return builder.body(new FileSystemResource(c.path()));
     }
+
+    @GetMapping("/public/shares/{token}/live-photo")
+    public R<com.wanyue.cloud.modules.drive.preview.LivePhotoService.State> publicLivePhoto(@PathVariable String token,
+            @RequestParam(required=false) String password, @RequestParam(required=false) Long nodeId,
+            @RequestParam(defaultValue="false") boolean retry) throws java.io.IOException {
+        var access=service.publicLiveAccess(token,password,nodeId);
+        return R.ok(livePhotos.inspect(access.user(),access.space(),access.node(),access.version(),retry));
+    }
+
+    @PostMapping("/public/shares/{token}/live-photo/ticket")
+    public R<com.wanyue.cloud.modules.drive.preview.PreviewController.StreamTicketResponse> publicLiveTicket(@PathVariable String token,
+            @RequestParam(required=false) String password, @RequestParam(required=false) Long nodeId) {
+        var access=service.publicLiveAccess(token,password,nodeId);
+        Authentication grant=new org.springframework.security.authentication.UsernamePasswordAuthenticationToken((UserIdPrincipal)()->access.user(),null,List.of());
+        return previews.createStreamTicket(grant,access.space(),access.node(),access.version(),"LIVE_PHOTO_MP4",false);
+    }
+
+    @GetMapping("/public/shares/{token}/live-photo/image")
+    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> publicLiveImage(@PathVariable String token,
+            @RequestParam(required=false) String password, @RequestParam(required=false) Long nodeId) throws java.io.IOException {
+        var access=service.publicLiveAccess(token,password,nodeId);
+        Authentication grant=new org.springframework.security.authentication.UsernamePasswordAuthenticationToken((UserIdPrincipal)()->access.user(),null,List.of());
+        return liveController.imagePreview(grant,access.space(),access.node(),access.version());
+    }
+
+    @PostMapping("/public/shares/{token}/live-photo/download-ticket")
+    public R<java.util.Map<String,String>> publicLiveDownloadTicket(@PathVariable String token,
+            @RequestParam(required=false) String password, @RequestParam(required=false) Long nodeId) {
+        var access=service.publicLiveAccess(token,password,nodeId);
+        // Claim one download for the complete pair, not one count per internal track.
+        service.publicContent(token,password,nodeId,true);
+        String ticket=jwt.createMediaStreamTicket(access.user(),access.space(),access.node(),access.version(),"LIVE_PHOTO_ORIGINALS",600);
+        return R.ok(java.util.Map.of("ticket",ticket));
+    }
+
+    @GetMapping("/public/live-photo/part")
+    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> publicLiveOriginal(
+            @RequestParam String ticket,@RequestParam String kind) throws java.io.IOException {
+        com.wanyue.cloud.modules.auth.support.JwtTokenProvider.MediaStreamTicket access;
+        try {
+            access=jwt.verifyMediaStreamTicket(ticket);
+            if (!"LIVE_PHOTO_ORIGINALS".equals(access.assetType()) || !List.of("photo","video").contains(kind)) throw new IllegalArgumentException();
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException error) {
+            throw new BizException(HttpStatus.UNAUTHORIZED,401,"实况下载授权已过期，请重新下载");
+        }
+        Authentication grant=new org.springframework.security.authentication.UsernamePasswordAuthenticationToken((UserIdPrincipal)()->access.userId(),null,List.of());
+        return liveController.originalPart(grant,access.spaceId(),access.nodeId(),kind,access.versionId());
+    }
+
 
     @PostMapping("/public/shares/{token}/save")
     public R<DriveModels.Node> saveToMyDrive(

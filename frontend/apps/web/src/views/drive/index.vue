@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { downloadNode } from '@/lib/download-node'
 import { Button } from '@repo/ui/button'
 import { Checkbox } from '@repo/ui/checkbox'
 import { ColorPicker } from '@repo/ui/color-picker'
@@ -810,7 +811,7 @@ async function deleteSelection() {
     }
   }
 }
-async function download(node: DriveNode) { try { saveBlob(await drive.content(node), node.name) } catch (e) { fail(e) } }
+async function download(node: DriveNode) { try { await downloadNode(node) } catch (e) { fail(e) } }
 async function showVersions(node: DriveNode) { try { versions.value = await drive.versions(node); versionNode.value = node } catch (e) { fail(e) } }
 async function restoreVersion(version: Version) {
   if (!versionNode.value) return
@@ -1888,7 +1889,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                 </small>
               </span>
               <Button variant="outline" size="sm" @click="previewVersion = version; preview = versionNode">预览</Button>
-              <Button variant="outline" size="sm" @click="drive.content(versionNode, version.id).then(b => saveBlob(b, versionNode!.name)).catch(fail)">下载</Button>
+              <Button variant="outline" size="sm" @click="downloadNode(versionNode, version.id).catch(fail)">下载</Button>
               <Button variant="outline" size="sm" :disabled="version.id === versionNode.currentVersionId" @click="restoreVersion(version)">恢复</Button>
             </div>
           </div>

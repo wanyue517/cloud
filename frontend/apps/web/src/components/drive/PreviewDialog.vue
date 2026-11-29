@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, X } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@repo/ui/dialog'
-import { drive, type DriveNode, type Version } from '@/api/drive'
-import { saveBlob } from '@/utils/request'
+import { type DriveNode, type Version } from '@/api/drive'
+import { downloadNode } from '@/lib/download-node'
 import { previewKindLabel, resolvePreviewKind } from '@/lib/preview-registry'
 import { getPreviewComponent } from './preview/registry'
 
@@ -57,7 +57,7 @@ async function download() {
   downloading.value = true
   shellError.value = ''
   try {
-    saveBlob(await drive.content(props.node, props.version?.id), props.node.name)
+    await downloadNode(props.node, props.version?.id)
   } catch (e) {
     shellError.value = e instanceof Error ? e.message : '下载失败'
   } finally {

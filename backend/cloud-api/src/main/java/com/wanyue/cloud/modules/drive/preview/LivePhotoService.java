@@ -12,12 +12,19 @@ public class LivePhotoService {
     private final DriveService drive;
     private final JdbcTemplate db;
     private final PreviewAssetService assets;
+    private final ThumbnailService thumbnails;
     public record State(boolean livePhoto, String status, String errorMessage) {}
 
     public LivePhotoService(DriveService drive, JdbcTemplate db, PreviewAssetService assets) {
+        this(drive, db, assets, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public LivePhotoService(DriveService drive, JdbcTemplate db, PreviewAssetService assets, ThumbnailService thumbnails) {
         this.drive = drive;
         this.db = db;
         this.assets = assets;
+        this.thumbnails = thumbnails;
     }
 
     public State inspect(long user, long space, long node, Long version, boolean retry) throws IOException {
@@ -42,12 +49,16 @@ public class LivePhotoService {
         return new State(true, asset.status(), asset.errorMessage());
     }
 
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public State pair(long user, long space, long node, long version, long videoNode) throws IOException {
         return pair(user, space, node, version, videoNode, null);
     }
 
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public State pair(long user, long space, long node, long version, long videoNode, Long posterNode) throws IOException {
+        if (node == videoNode || (posterNode != null && (posterNode == node || posterNode == videoNode))) throw BizException.conflict("实况照片的原件必须互不相同");
         drive.resolveNodeAccess(user, space, node, true, false);
+        drive.requireIndependentNode(node);
         var photo = drive.mediaSource(user, space, node, version);
         var video = drive.mediaSource(user, space, videoNode, null);
         drive.resolveNodeAccess(user, space, videoNode, true, false);
@@ -68,14 +79,53 @@ public class LivePhotoService {
         int inserted = db.update("INSERT IGNORE INTO live_photo_pair(photo_version_id, video_node_id, video_version_id, poster_node_id, poster_version_id) VALUES (?, ?, ?, ?, ?)",
                 photo.versionId(), videoNode, video.versionId(), posterNode, poster == null ? null : poster.versionId());
         if (inserted == 0) {
-            var rows = db.queryForList("SELECT video_node_id, video_version_id FROM live_photo_pair WHERE photo_version_id=?", photo.versionId());
+            var rows = db.queryForList("SELECT video_node_id, video_version_id, poster_node_id FROM live_photo_pair WHERE photo_version_id=?", photo.versionId());
             var row = rows.get(0);
             if (((Number) row.get("video_node_id")).longValue() != videoNode || ((Number) row.get("video_version_id")).longValue() != video.versionId()) throw BizException.conflict("此照片版本已绑定实况视频");
+            Long existingPoster = row.get("poster_node_id") == null ? null : ((Number) row.get("poster_node_id")).longValue();
+            if (!java.util.Objects.equals(existingPoster, posterNode)) throw BizException.conflict("此照片版本的实况预览图已固定");
         }
-        return inspect(user, space, node, version, true);
+        drive.adoptLivePhotoComponent(user, space, node, videoNode);
+        if (posterNode != null) drive.adoptLivePhotoComponent(user, space, node, posterNode);
+        // Workers must not race the transaction which publishes the pair and its ownership.
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    // Leave the transaction-bound connection before inserting a preview job.
+                    // The immutable source was authorized above; the loader needs no vault headers.
+                    java.util.concurrent.CompletableFuture.runAsync(() -> {
+                        try { assets.getOrTriggerAsset(node, photo.versionId(), "LIVE_PHOTO_MP4", video.size(), () -> drive.materializeMediaSource(video)); }
+                        catch (Exception error) { org.slf4j.LoggerFactory.getLogger(LivePhotoService.class).warn("Live photo preparation failed for version {}", version, error); }
+                    });
+                }
+            });
+            return new State(true, "PENDING", null);
+        }
+        return inspect(user, space, node, version, false);
     }
 
     public record Part(DriveModels.Content content, long offset, long length, String name, String mimeType) {}
+
+    /** A preview never transfers the video trailer of a Motion JPEG to the image decoder. */
+    public Part imagePreview(long user, long space, long node, Long version) throws IOException {
+        var source = drive.mediaSource(user, space, node, version);
+        if (!"IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))
+                && !source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.(svg|ico)$")) throw BizException.notFound("文件不是照片");
+        if (source.size() > 64L * 1024 * 1024) throw BizException.conflict("图片超过 64 MB，请下载后查看");
+        var poster = posterSource(user, space, node, source.versionId());
+        if (poster.isPresent()) {
+            var content = poster.get();
+            return new Part(content, 0, content.size(), content.name(), content.mimeType());
+        }
+        var content = drive.materializeMediaSource(source);
+        if (source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.hei[cf]$") || source.mimeType().matches("image/hei[cf]")) {
+            var path = thumbnails.getOrGenerate(source.versionId(), content, 2048).orElseThrow(() -> BizException.conflict("此照片暂时无法生成兼容预览，请检查后端图像解码支持"));
+            var preview = new DriveModels.Content(path, java.nio.file.Files.size(path), "preview.jpg", "image/jpeg");
+            return new Part(preview, 0, preview.size(), preview.name(), preview.mimeType());
+        }
+        var segment = source.size() <= 64L * 1024 * 1024 ? MotionPhotoReader.find(content.path()) : java.util.Optional.<MotionPhotoReader.Segment>empty();
+        return new Part(content, 0, segment.map(MotionPhotoReader.Segment::offset).orElse(content.size()), content.name(), content.mimeType());
+    }
 
     /** Return original tracks, never the lossy browser derivative, for native Photos import. */
     public Part part(long user, long space, long node, Long version, String kind) throws IOException {
@@ -108,6 +158,20 @@ public class LivePhotoService {
     }
 
     public record MotionExport(Part photo, java.nio.file.Path video) {}
+
+    public DriveModels.Content motionDownload(long user, long space, long node, Long version) throws IOException {
+        var source = drive.mediaSource(user, space, node, version);
+        var export = motionExport(user, space, node, source.versionId());
+        var target = export.video().resolveSibling(source.versionId() + "MP.jpg");
+        if (!java.nio.file.Files.isRegularFile(target)) {
+            var temporary = java.nio.file.Files.createTempFile(target.getParent(), "motion-export-", ".tmp");
+            try {
+                try (var output = java.nio.file.Files.newOutputStream(temporary)) { MotionPhotoWriter.write(export.photo(), export.video(), output); }
+                java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally { java.nio.file.Files.deleteIfExists(temporary); }
+        }
+        return new DriveModels.Content(target, java.nio.file.Files.size(target), source.name().replaceFirst("\\.[^.]+$", "") + "MP.jpg", "image/jpeg");
+    }
 
     public MotionExport motionExport(long user, long space, long node, Long version) throws IOException {
         var source = drive.mediaSource(user, space, node, version);

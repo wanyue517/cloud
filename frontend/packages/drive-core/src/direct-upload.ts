@@ -45,6 +45,7 @@ export async function executeDirectUpload<T extends DirectSession>(
   progress?: (percent: number, message?: string) => void,
   signal?: AbortSignal,
   send = putDirectPart,
+  readPart?: (start: number, end: number) => Promise<Blob>,
 ): Promise<T> {
   if (session.uploadMode !== 'DIRECT' || ['COMPLETED', 'QUEUED', 'PROCESSING'].includes(session.status)) return session
   const controller = new AbortController()
@@ -65,7 +66,9 @@ export async function executeDirectUpload<T extends DirectSession>(
       while (next < session.chunkCount) {
         const index = next++
         if (received.has(index)) continue
-        const part = file.slice(index * session.chunkSize, Math.min(file.size, (index + 1) * session.chunkSize))
+        const start = index * session.chunkSize
+        const end = Math.min(file.size, (index + 1) * session.chunkSize)
+        const part = readPart ? await readPart(start, end) : file.slice(start, end)
         await withExponentialBackoff(async () => {
           const signed = await client.presign(session.id, index, controller.signal)
           loaded.set(index, 0)
