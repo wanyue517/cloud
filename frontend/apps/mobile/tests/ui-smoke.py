@@ -197,11 +197,14 @@ async def main():
         await listing.locator('.ios-file-list input[type=checkbox]').first.locator('..').click()
         await listing.get_by_text('已选 1 项', exact=True).wait_for()
         await listing.get_by_role('button', name='取消', exact=True).click()
-        await listing.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
+        scroll_page = listing.locator('.ios-tab-content > .ios-page')
+        assert await scroll_page.evaluate('el => el.scrollHeight > el.clientHeight')
+        await scroll_page.evaluate('el => el.scrollTo(0, el.scrollHeight)')
         await listing.get_by_text('文件夹 149', exact=True).wait_for()
         assert requests == [1, 2], requests
         report['checks'].append('one-tap selection and exactly one request per pagination page')
-        await listing.evaluate('window.scrollTo(0,0)')
+        await scroll_page.evaluate('el => el.scrollTo(0, 0)')
+        await listing.wait_for_function("document.querySelector('.ios-tab-content > .ios-page').scrollTop === 0")
         before_refresh = await listing.get_by_text('文件夹 100', exact=True).bounding_box()
         await listing.locator('.ios-file-list').evaluate("""el => {
           const touch = y => new Touch({identifier:1,target:el,clientX:100,clientY:y});
@@ -213,8 +216,10 @@ async def main():
         during_refresh = await listing.get_by_text('文件夹 100', exact=True).bounding_box()
         assert abs(before_refresh['y'] - during_refresh['y']) < 1
         await listing.get_by_role('status', name='正在刷新').wait_for(state='detached')
-        assert requests == [1, 2, 1], requests
-        report['checks'].append('pull refresh triggers once and does not push list content')
+        # Refresh reloads all already-loaded pages to preserve the visible list.
+        assert requests == [1, 2, 1, 2], requests
+        assert await listing.locator('.ios-file-list .file-node-row').count() == 50
+        report['checks'].append('pull refresh reloads each loaded page once and does not push list content')
         await paged.close()
 
         for dark in [False, True]:

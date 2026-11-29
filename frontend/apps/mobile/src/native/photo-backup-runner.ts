@@ -44,7 +44,7 @@ export async function runPhotoBackup() {
     if (!await allowed()) return
     const spaces = await mobileDriveApi.spaces()
     const target = spaces.find(s => s.id === config.targetSpaceId)
-    if (!target || target.kind === 'PRIVATE' || target.privateEnabled || !canWriteInRole(target.role)) {
+    if (!target || target.kind === 'PRIVATE' || !canWriteInRole(target.role)) {
       backupRun.message = '备份目标不可写或属于私密空间，请重新选择'; return
     }
     const ledgerScope = backupLedgerScope(scope, config.targetSpaceId, config.targetParentId)

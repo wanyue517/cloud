@@ -3,7 +3,7 @@ name: Build iOS IPA for local signing
 on:
   workflow_dispatch:
   push:
-    branches: [feat/live-photo, feat/mobile-konsta-ios]
+    branches: [feat/live-photo, feat/mobile-konsta-ios, fix/mobile-app-polish]
     paths:
       - 'frontend/apps/mobile/**'
       - 'frontend/packages/**'
