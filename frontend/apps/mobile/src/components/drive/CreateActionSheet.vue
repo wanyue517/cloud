@@ -45,78 +45,94 @@ function pick(
     title="新建与上传"
     @update:open="emit('update:open', $event)"
   >
-    <div class="grid grid-cols-3 gap-2.5 pb-2">
+    <div class="grid grid-cols-3 gap-2.5 pt-1 pb-2">
       <button v-if="supportsNativeLivePhoto()" type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('upload-live')">
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600"><ImagePlus :size="22" /></span>
+        <ImagePlus :size="34" :stroke-width="1.8" class="text-emerald-600 dark:text-emerald-400" />
         <span class="text-xs font-medium text-foreground">实况照片</span>
       </button>
       <button
         type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('create-folder')"
       >
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-          <FolderPlus :size="22" />
-        </span>
+        <FolderPlus :size="34" :stroke-width="1.8" class="text-primary" />
         <span class="text-xs font-medium text-foreground">新建文件夹</span>
       </button>
 
       <button
         type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('upload-media')"
       >
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-          <ImagePlus :size="22" />
-        </span>
+        <ImagePlus :size="34" :stroke-width="1.8" class="text-emerald-600 dark:text-emerald-400" />
         <span class="text-xs font-medium text-foreground">照片/视频</span>
       </button>
 
       <button
         type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('upload-files')"
       >
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-500/10 text-sky-600 dark:text-sky-400">
-          <Upload :size="22" />
-        </span>
+        <Upload :size="34" :stroke-width="1.8" class="text-sky-600 dark:text-sky-400" />
         <span class="text-xs font-medium text-foreground">本地文件</span>
       </button>
 
       <button
         type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('capture-photo')"
       >
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
-          <Camera :size="22" />
-        </span>
+        <Camera :size="34" :stroke-width="1.8" class="text-amber-600 dark:text-amber-400" />
         <span class="text-xs font-medium text-foreground">拍照上传</span>
       </button>
 
       <button
         type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('capture-video')"
       >
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-purple-500/10 text-purple-600 dark:text-purple-400">
-          <Video :size="22" />
-        </span>
+        <Video :size="34" :stroke-width="1.8" class="text-purple-600 dark:text-purple-400" />
         <span class="text-xs font-medium text-foreground">录像上传</span>
       </button>
 
       <button
         type="button"
-        class="flex flex-col items-center gap-2 rounded-2xl border border-border bg-background p-3.5 active:bg-accent"
+        class="create-action-card"
         @click="pick('record-voice')"
       >
-        <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-pink-500/10 text-pink-600 dark:text-pink-400">
-          <Mic :size="22" />
-        </span>
+        <Mic :size="34" :stroke-width="1.8" class="text-pink-600 dark:text-pink-400" />
         <span class="text-xs font-medium text-foreground">语音备忘录</span>
       </button>
     </div>
   </BottomSheet>
 </template>
+
+<style scoped>
+.create-action-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 92px;
+  padding: 14px 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  transition: transform 220ms var(--motion-ease), background-color 180ms ease;
+}
+.create-action-card > svg {
+  flex-shrink: 0;
+}
+.create-action-card > span {
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.create-action-card:active {
+  transform: scale(0.97);
+  background: var(--accent);
+}
+</style>
