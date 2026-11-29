@@ -494,6 +494,21 @@ body,
 }
 
 /* One motion policy for page navigation, sheets and component slide transitions. */
+.mobile-app button.file-card-more {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+.mobile-app button.file-card-more::after { content: ''; position: absolute; inset: -8px; }
+.mobile-app button.file-card-more:active { background: var(--muted); }
+.mobile-app button.file-card-more > svg { min-width: 16px; min-height: 16px; }
+
 .mobile-app button.file-filter-button {
   min-width: 28px;
   min-height: 28px;

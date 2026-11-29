@@ -1471,23 +1471,25 @@ async function confirmTrashNode(node: DriveNode) {
                 :size="13"
                 class="absolute top-1.5 right-1.5 text-amber-500 fill-amber-500 drop-shadow"
               />
+            </div>
+            <div class="flex items-center gap-1 px-2.5 pt-1.5 pb-2">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
+                  {{ node.name }}
+                </p>
+                <p class="mt-0.5 truncate text-[10px] text-muted-foreground">
+                  {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
+                </p>
+              </div>
               <button
                 v-if="!selecting"
                 type="button"
-                class="absolute bottom-1 right-1 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/85 text-foreground shadow-xs"
+                class="file-card-more relative inline-flex shrink-0 items-center justify-center"
                 aria-label="更多操作"
                 @click.stop="openNodeMenu(node)"
               >
-                <MoreVertical :size="14" />
+                <MoreVertical :size="16" />
               </button>
-            </div>
-            <div class="px-2.5 pt-1.5 pb-2">
-            <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
-              {{ node.name }}
-            </p>
-            <p class="mt-0.5 text-[10px] text-muted-foreground truncate">
-              {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
-            </p>
             </div>
           </div>
         </div>
