@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { resolveServerAssetUrl } from '@/native/server-config'
 import { computed, onMounted, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { AlertTriangle, ExternalLink, Files, HardDrive, Users } from '@lucide/vue'
@@ -76,7 +77,7 @@ onMounted(async () => {
 
 function openDesktopAdmin() {
   saveClientModePreference('desktop')
-  window.location.href = '/admin'
+  window.location.href = resolveServerAssetUrl('/admin')
 }
 </script>
 

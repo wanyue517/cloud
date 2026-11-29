@@ -410,7 +410,6 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom })
         supportsNativeLivePhoto() ? () => saveNativeLivePhoto(props.node, props.versionId) : undefined
       "
       :export-motion="downloadMotionPhoto"
-      :upload-video="props.versionId ? undefined : (file) => mobileDriveApi.attachLiveVideo(props.node, file)"
     >
       <template #controls="live">
         <div v-show="chromeVisible" class="ios-live-controls flex flex-wrap items-center gap-2">
@@ -450,14 +449,6 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom })
             @click="live.exportMotion"
           >
             下载安卓动态照片
-          </IosButton>
-          <IosButton
-            v-if="live.state && !live.state.livePhoto && live.chooseVideo"
-            size="small"
-            :loading="live.busy"
-            @click="live.chooseVideo"
-          >
-            添加实况视频
           </IosButton>
         </div>
       </template>

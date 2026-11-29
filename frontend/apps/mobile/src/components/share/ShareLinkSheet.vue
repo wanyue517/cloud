@@ -15,6 +15,7 @@ import {
   generateExtractCode,
 } from '@/lib/share-helpers'
 import { BottomSheet } from '@/components/common'
+import { getServerOrigin } from '@/native/server-config'
 
 const props = defineProps<{
   open: boolean
@@ -45,7 +46,7 @@ const blockedReason = computed(() => {
 
 const fullShareUrl = computed(() => {
   if (!createdLink.value) return ''
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const origin = getServerOrigin()
   return buildMobileShareUrl(origin, createdLink.value.token)
 })
 
@@ -114,7 +115,7 @@ async function handleCreate() {
     })
     createdLink.value = res
     createdPassword.value = trimmedPwd
-    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const origin = getServerOrigin()
     const url = buildMobileShareUrl(origin, res.token)
     qrDataUrl.value = await QRCode.toDataURL(url, { width: 240, margin: 2 }).catch(() => '')
     emit('created', res)

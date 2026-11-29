@@ -41,7 +41,7 @@ test('M037: normalizeServerOrigin validates HTTP/HTTPS origins and builds API ba
 })
 
 test('packaged media URLs resolve proxy and transcoded streams against the server and preserve signed URLs', async () => {
-  const { resolveServerAssetUrl } = await import(
+  const { resolveServerAssetUrl, getServerOrigin } = await import(
     pathToFileURL(path.join(mobileRoot, 'src/native/server-config.ts')).href
   )
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -58,6 +58,16 @@ test('packaged media URLs resolve proxy and transcoded streams against the serve
     const direct = 'https://storage.example.com/movie.mov?signature=abc%2B123&expires=999'
     assert.equal(resolveServerAssetUrl(direct), direct)
     assert.equal(resolveServerAssetUrl('/api/v1/public/assets/123'), origin + '/api/v1/public/assets/123')
+    assert.equal(resolveServerAssetUrl('/api/v1/messages/events'), origin + '/api/v1/messages/events')
+    assert.equal(resolveServerAssetUrl('/api/v1/shares/events'), origin + '/api/v1/shares/events')
+    assert.equal(resolveServerAssetUrl('/app'), origin + '/app')
+    assert.equal(resolveServerAssetUrl('/admin'), origin + '/admin')
+    assert.equal(resolveServerAssetUrl('//cdn.example.com/logo.png'), 'https://cdn.example.com/logo.png')
+    assert.equal(resolveServerAssetUrl('blob:capacitor://localhost/preview'), 'blob:capacitor://localhost/preview')
+    assert.equal(resolveServerAssetUrl('data:image/png;base64,AAAA'), 'data:image/png;base64,AAAA')
+    assert.equal(getServerOrigin(), origin)
+    const { buildMobileShareUrl } = await import(pathToFileURL(path.join(mobileRoot, 'src/lib/share-helpers.ts')).href)
+    assert.equal(buildMobileShareUrl(getServerOrigin(), 'share-token'), origin + '/m/s/share-token')
     origin = ''
     assert.equal(resolveServerAssetUrl('/api/v1/media/stream?ticket=h5'), '/api/v1/media/stream?ticket=h5')
   } finally {

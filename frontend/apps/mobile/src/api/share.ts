@@ -1,4 +1,5 @@
 import { getAccessToken } from '@repo/session/auth'
+import { resolveServerAssetUrl } from '@/native/server-config'
 import { request } from '@repo/session/request'
 
 export type SpaceRole = 'OWNER' | 'MANAGER' | 'EDITOR' | 'VIEWER'
@@ -214,7 +215,7 @@ export function subscribeSseWithBackoff(
 
     controller = new AbortController()
     try {
-      const resp = await fetch(url, {
+      const resp = await fetch(resolveServerAssetUrl(url), {
         method: 'GET',
         headers: {
           Accept: 'text/event-stream',

@@ -5,10 +5,15 @@ const path = require('node:path')
 const vm = require('node:vm')
 const ts = require('typescript')
 
-function fixture({ failureAt = 0, approve = true, native = true } = {}) {
+function fixture({ failureAt = 0, approve = true, native = true, readFailure = false, truncated = false, resourceSize } = {}) {
   const calls = []
   const staged = new Map()
   const originalVideo = Buffer.alloc(900_000, 37)
+  const originals = new Map([
+    ['file:///photo', Buffer.from('photo-original')],
+    ['file:///video', originalVideo],
+    ['file:///poster', Buffer.from('poster-original')],
+  ])
   const bridge = {
     pick: async () => ({ sessionId: '7dc68cf5-70f5-49c0-9eb8-5afcc2e572fe',
       photo: { path: 'file:///photo', name: 'photo.heic', mimeType: 'image/heic' },
@@ -18,6 +23,13 @@ function fixture({ failureAt = 0, approve = true, native = true } = {}) {
     save: async input => { calls.push(['save', input]) },
   }
   const Filesystem = {
+    stat: async input => ({ size: resourceSize ?? originals.get(input.path).length }),
+    readFile: async input => {
+      calls.push(['read', input.path, input.offset, input.length])
+      if (readFailure) throw new Error('Native file unavailable')
+      const bytes = originals.get(input.path).subarray(input.offset, input.offset + input.length)
+      return { data: (truncated ? bytes.subarray(1) : bytes).toString('base64') }
+    },
     writeFile: async input => { staged.set(input.path, Buffer.from(input.data, 'base64')) },
     appendFile: async input => { staged.set(input.path, Buffer.concat([staged.get(input.path), Buffer.from(input.data, 'base64')])) },
   }
@@ -26,6 +38,7 @@ function fixture({ failureAt = 0, approve = true, native = true } = {}) {
     uploadFileDirect: async (space, parent, file) => {
       uploads++
       calls.push(['upload', space, parent, file.type, file.name])
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()), [...originals.values()][uploads - 1])
       if (uploads === failureAt) throw new Error('network failure')
       return String(10 + uploads)
     },
@@ -48,8 +61,8 @@ function fixture({ failureAt = 0, approve = true, native = true } = {}) {
       if (name === '@/api/drive') return api
       throw new Error(`Unexpected dependency ${name}`)
     },
-    fetch: async value => ({ ok: true, blob: async () => new Blob([value]) }),
-    File, Blob, Uint8Array, Error, Date, crypto, btoa,
+    fetch: async () => { throw new Error('WebView file serving unavailable') },
+    File, Blob, Uint8Array, Error, Date, crypto, btoa, atob,
   })
   return { api: module.exports, calls, staged, originalVideo,
     upload: () => module.exports.uploadNativeLivePhoto('10', '20', () => {}, async () => approve) }
@@ -66,7 +79,8 @@ test('native selection uploads untouched original tracks and a poster before pai
 test('declining the network prompt releases native resources without uploading anything', async () => {
   const f = fixture({ approve: false })
   assert.equal(await f.upload(), false)
-  assert.deepEqual(f.calls.map(call => call[0]), ['cleanup'])
+  assert.equal(f.calls.some(call => call[0] === 'upload'), false)
+  assert.equal(f.calls.at(-1)[0], 'cleanup')
 })
 
 test('partial upload failure preserves recoverable originals and never publishes an incomplete pair', async () => {
@@ -93,4 +107,29 @@ test('web callers cannot invoke native Photos operations', async () => {
   await assert.rejects(f.upload(), /iOS App/)
   await assert.rejects(f.api.saveNativeLivePhoto({ id: '11' }), /iOS App/)
   assert.equal(f.calls.length, 0)
+})
+
+test('native file reads preserve a multi-chunk video even when WebView file serving is unavailable', async () => {
+  const f = fixture()
+  assert.equal(await f.upload(), true)
+  assert.deepEqual(f.calls.filter(call => call[0] === 'read' && call[1] === 'file:///video'), [
+    ['read', 'file:///video', 0, 786432], ['read', 'file:///video', 786432, 113568],
+  ])
+})
+
+test('unreadable or truncated native originals release the session without uploading or pairing', async () => {
+  for (const options of [{ readFailure: true }, { truncated: true }]) {
+    const f = fixture(options)
+    await assert.rejects(f.upload(), /Native file unavailable|临时文件不完整/)
+    assert.equal(f.calls.some(call => ['upload', 'pair'].includes(call[0])), false)
+    assert.equal(f.calls.at(-1)[0], 'cleanup')
+  }
+})
+
+test('empty and oversized originals are rejected before loading their bytes into JS', async () => {
+  for (const resourceSize of [0, 64 * 1024 * 1024 + 1]) {
+    const f = fixture({ resourceSize })
+    await assert.rejects(f.upload(), /64 MB/)
+    assert.deepEqual(f.calls.map(call => call[0]), ['cleanup'])
+  }
 })

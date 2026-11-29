@@ -43,16 +43,12 @@ with sync_playwright() as p:
         expect(page.locator('video')).to_have_count(0)
 
         page.evaluate("window.liveQA.setMode('none')")
-        expect(page.get_by_role('button', name='添加实况视频')).to_be_visible()
-        page.locator('input[type=file]').set_input_files(dict(name='wrong.txt', mimeType='text/plain', buffer=b'bad'))
-        expect(page.get_by_role('status')).to_contain_text('MOV 或 MP4')
-        assert page.evaluate('window.liveQA.uploaded') is False
-        page.locator('input[type=file]').set_input_files(dict(name='paired.mov', mimeType='video/quicktime', buffer=b'fixture'))
-        expect(page.get_by_role('button', name='◉ LIVE · 处理中')).to_be_visible()
-        assert page.evaluate('window.liveQA.uploaded') is True
+        expect(page.get_by_role('button', name='添加实况视频')).to_have_count(0)
+        expect(page.locator('input[type=file]')).to_have_count(0)
+        expect(live).to_have_count(0)
         page.evaluate("window.liveQA.setMode('ready')")
         expect(live).to_be_visible()
         assert not errors, errors
         page.close()
     browser.close()
-print('PASS: desktop/mobile LIVE state, native-save/export actions, permission failure, stale requests, long-press release, file validation and upload')
+print('PASS: desktop/mobile LIVE state, native-save/export actions, permission failure, stale requests, long-press release, absence of manual video upload')

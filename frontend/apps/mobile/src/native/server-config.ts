@@ -44,8 +44,13 @@ export function getSavedServerOrigin(): string {
 export function resolveServerAssetUrl(raw: string | null | undefined): string {
   const value = raw?.trim() || ''
   const origin = getSavedServerOrigin()
-  if (!value || !origin || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(value)) return value
+  if (!value || !origin || /^[a-z][a-z\d+.-]*:/i.test(value)) return value
   return new URL(value, `${origin}/`).href
+}
+
+/** Public links must use the hosted site, rather than capacitor://localhost. */
+export function getServerOrigin(): string {
+  return getSavedServerOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
 }
 
 export function persistServerOriginLocal(origin: string): string {

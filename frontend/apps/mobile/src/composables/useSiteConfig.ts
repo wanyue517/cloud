@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { request } from '@repo/session/request'
+import { resolveServerAssetUrl } from '@/native/server-config'
 
 export interface PublicSiteConfig {
   siteName: string
@@ -31,7 +32,7 @@ export async function loadSiteConfig(force = false): Promise<PublicSiteConfig> {
         siteConfig.siteName = data.siteName.trim()
       }
       if (typeof data?.siteLogoUrl === 'string') {
-        siteConfig.siteLogoUrl = data.siteLogoUrl
+        siteConfig.siteLogoUrl = resolveServerAssetUrl(data.siteLogoUrl)
       }
       if (typeof data?.allowRegister === 'boolean') {
         siteConfig.allowRegister = data.allowRegister

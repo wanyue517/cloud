@@ -141,8 +141,7 @@ onBeforeUnmount(() => {
       :identity="`${node.spaceId}:${node.id}:${version?.id ?? node.currentVersionId}`"
       :inspect="retry => drive.livePhoto(node, version?.id, retry)"
       :address="() => drive.livePhotoAddress(node, version?.id)"
-      :export-motion="downloadMotionPhoto"
-      :upload-video="version ? undefined : file => drive.attachLiveVideo(node, file)" />
+      :export-motion="downloadMotionPhoto" />
     <div v-if="!loading && !error && objectUrl" class="pointer-events-none absolute inset-x-3 bottom-5 z-10 flex justify-center">
       <div class="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-full bg-background/90 px-3 py-2 shadow-lg backdrop-blur" role="toolbar" aria-label="图片操作">
         <Button variant="ghost" size="icon-sm" class="rounded-full" title="缩小" aria-label="缩小" @click="zoomOut"><ZoomOut :size="15" /></Button>

@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { Cloud, Monitor } from '@lucide/vue'
 import { loadSiteConfig, siteConfig } from '@/composables/useSiteConfig'
 import { mapMobilePathToWeb, saveClientModePreference } from '@repo/drive-core/client-mode'
+import { resolveServerAssetUrl } from '@/native/server-config'
 
 defineProps<{
   title: string
@@ -18,7 +19,7 @@ onMounted(() => {
 
 function switchToDesktop() {
   saveClientModePreference('desktop')
-  window.location.assign(mapMobilePathToWeb(`/m${route.fullPath}`))
+  window.location.assign(resolveServerAssetUrl(mapMobilePathToWeb(`/m${route.fullPath}`)))
 }
 </script>
 

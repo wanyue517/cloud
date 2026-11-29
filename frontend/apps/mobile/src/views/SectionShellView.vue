@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Monitor } from '@lucide/vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { mapMobilePathToWeb, saveClientModePreference } from '@repo/drive-core/client-mode'
+import { resolveServerAssetUrl } from '@/native/server-config'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,7 +22,7 @@ function goBack() {
 
 function switchToDesktop() {
   saveClientModePreference('desktop')
-  window.location.assign(mapMobilePathToWeb(`/m${route.fullPath}`))
+  window.location.assign(resolveServerAssetUrl(mapMobilePathToWeb(`/m${route.fullPath}`)))
 }
 </script>
 

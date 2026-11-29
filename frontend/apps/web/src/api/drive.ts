@@ -48,13 +48,6 @@ export const drive = {
       { params: { versionId, assetType: 'LIVE_PHOTO_MP4' }, silent: true })
     return result.streamUrl
   },
-  attachLiveVideo: async (node: DriveNode, file: File, versionId?: string) => {
-    const photoVersion = versionId ?? node.currentVersionId
-    if (!photoVersion) throw new Error('照片版本不存在，请刷新后重试')
-    const videoNodeId = await uploadFile(node.spaceId, node.parentId, file, () => {})
-    return request.post<LivePhotoState>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo`,
-      { versionId: photoVersion, videoNodeId }, { silent: true })
-  },
   spaces: () => request.get<Space[]>('/v1/spaces'),
   createSpace: (name: string, extra: { kind?: 'PERSONAL' | 'SHARED' | 'PRIVATE'; description?: string; color?: string; icon?: string; sortOrder?: number } = {}) =>
     request.post<string>('/v1/spaces', { name, ...extra }),

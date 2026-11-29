@@ -72,7 +72,7 @@ const initials = computed(() => {
 
 function switchToDesktop() {
   saveClientModePreference('desktop')
-  window.location.assign(mapMobilePathToWeb('/m/home'))
+  window.location.assign(resolveServerAssetUrl(mapMobilePathToWeb('/m/home')))
 }
 
 async function handleLogout() {

@@ -6,7 +6,6 @@ const props = defineProps<{
   identity: string
   inspect: (retry?: boolean) => Promise<State>
   address: () => Promise<string>
-  uploadVideo?: (file: File) => Promise<State>
   saveNative?: () => Promise<void>
   exportMotion?: () => Promise<void>
   controlsOffset?: string
@@ -16,7 +15,6 @@ const message = ref('')
 const busy = ref(false)
 const playing = ref(false)
 const video = ref<HTMLVideoElement | null>(null)
-const input = ref<HTMLInputElement | null>(null)
 const controls = ref<HTMLElement | null>(null)
 const url = ref('')
 const muted = ref(true)
@@ -147,28 +145,6 @@ async function play() {
   } finally { if (current === generation && request === playbackRequest && !disposed) busy.value = false }
 }
 
-async function upload(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (input.value) input.value.value = ''
-  if (!file || !props.uploadVideo || busy.value) return
-  if (file.size > 64 * 1024 * 1024 || !/\.(mov|mp4|m4v)$/i.test(file.name)) {
-    message.value = '请选择小于 64 MB 的 MOV 或 MP4 配套视频'
-    return
-  }
-  const current = generation
-  busy.value = true
-  message.value = ''
-  try {
-    const result = await props.uploadVideo(file)
-    if (current !== generation || disposed) return
-    state.value = result
-    attempts = 0
-    await inspect()
-  } catch (e) {
-    if (current === generation && !disposed) message.value = e instanceof Error ? e.message : '配套视频上传失败'
-  } finally { if (current === generation && !disposed) busy.value = false }
-}
-
 watch(() => props.identity, () => {
   generation++
   cancelHold()
@@ -205,10 +181,9 @@ onBeforeUnmount(() => {
   />
   <div ref="controls" :style="{ top: controlsOffset ?? '0.75rem' }" class="absolute left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 text-white"
     @click.stop @pointerdown.stop @touchstart.stop @touchmove.stop @touchend.stop>
-    <input v-if="state && !state.livePhoto && uploadVideo" ref="input" type="file" accept=".mov,.mp4,.m4v,video/quicktime,video/mp4" class="hidden" @change="upload" />
     <slot name="controls" :state="state" :busy="busy" :playing="playing" :muted="muted" :saving="saving" :exporting="exporting"
       :play="play" :toggle-muted="() => { muted = !muted }" :save="props.saveNative ? saveNative : undefined"
-      :export-motion="props.exportMotion ? exportMotion : undefined" :choose-video="props.uploadVideo ? () => input?.click() : undefined">
+      :export-motion="props.exportMotion ? exportMotion : undefined">
     <button v-if="state?.livePhoto" type="button" :disabled="busy"
       :aria-pressed="playing" class="rounded-full bg-black/65 px-3 py-2 text-xs shadow backdrop-blur disabled:opacity-60"
       @click="play">
@@ -225,12 +200,6 @@ onBeforeUnmount(() => {
       class="rounded-full bg-black/65 px-3 py-2 text-xs disabled:opacity-60" @click="exportMotion">
       {{ exporting ? '正在生成动态照片…' : '下载安卓动态照片' }}
     </button>
-    <template v-if="state && !state.livePhoto && uploadVideo">
-      <button type="button" :disabled="busy" class="rounded-full bg-black/65 px-3 py-2 text-xs disabled:opacity-60"
-        title="上传配套视频并绑定当前照片版本，视频原件保留在当前目录" @click="input?.click()">
-        {{ busy ? '正在上传配套视频…' : '添加实况视频' }}
-      </button>
-    </template>
     </slot>
     <p v-if="message || state?.status === 'FAILED'" role="status" class="max-w-xs rounded-lg bg-black/75 p-2 text-xs">
       {{ message || state?.errorMessage || '实况视频处理失败，请重试' }}

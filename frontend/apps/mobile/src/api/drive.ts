@@ -226,13 +226,6 @@ export const mobileDriveApi = {
       { params: { versionId, assetType: 'LIVE_PHOTO_MP4' }, silent: true })
     return resolveServerAssetUrl(result.streamUrl)
   },
-  attachLiveVideo: async (node: DriveNode, file: File, versionId?: string) => {
-    const photoVersion = versionId ?? node.currentVersionId
-    if (!photoVersion) throw new Error('照片版本不存在，请刷新后重试')
-    const videoNodeId = await uploadFileDirect(node.spaceId, node.parentId, file)
-    return request.post<LivePhotoState>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo`,
-      { versionId: photoVersion, videoNodeId }, { silent: true })
-  },
   // Spaces
   spaces: () => request.get<Space[]>('/v1/spaces'),
   createSpace: (payload: {

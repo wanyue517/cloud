@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { Cloud } from '@lucide/vue'
 import IosButton from '@/components/ios/IosButton.vue'
+import { resolveServerAssetUrl } from '@/native/server-config'
 
 function openDesktop() {
-  window.location.assign('/app')
+  window.location.assign(resolveServerAssetUrl('/app'))
 }
 </script>
 

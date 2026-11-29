@@ -15,11 +15,22 @@ export function supportsNativeLivePhoto(): boolean {
 }
 
 async function resourceFile(resource: Resource, name: string): Promise<File> {
-  const response = await fetch(Capacitor.convertFileSrc(resource.path))
-  if (!response.ok) throw new Error('读取实况临时文件失败')
-  const blob = await response.blob()
-  if (blob.size <= 0 || blob.size > 64 * 1024 * 1024) throw new Error('实况原件须在 64 MB 以内')
-  return new File([blob], name, { type: resource.mimeType })
+  // Read the native file URL directly: WebView file serving can fail before upload starts.
+  const { size } = await Filesystem.stat({ path: resource.path })
+  if (size <= 0 || size > 64 * 1024 * 1024) throw new Error('实况原件须在 64 MB 以内')
+  const chunks: BlobPart[] = []
+  const chunkSize = 768 * 1024
+  for (let offset = 0; offset < size; offset += chunkSize) {
+    const length = Math.min(chunkSize, size - offset)
+    const { data } = await Filesystem.readFile({ path: resource.path, offset, length })
+    if (typeof data !== 'string') throw new Error('实况临时文件格式无效，请重新选择照片')
+    const binary = atob(data)
+    if (binary.length !== length) throw new Error('实况临时文件不完整，请重新选择照片')
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+    chunks.push(bytes)
+  }
+  return new File(chunks, name, { type: resource.mimeType })
 }
 
 /** Upload all original tracks before publishing the immutable pairing. Partial files are retained for recovery. */
