@@ -2,7 +2,7 @@ import { request } from '@repo/session/request'
 import type { ApiSchemas, ResourceId } from '@repo/api-client'
 import { waitForUploadCompletion } from '@repo/drive-core/upload-queue'
 import { executeDirectUpload, type DirectSession } from '@repo/drive-core/direct-upload'
-import { getSavedServerOrigin } from '@/native/server-config'
+import { resolveServerAssetUrl } from '@/native/server-config'
 
 export type LivePhotoState = { livePhoto: boolean; status: string; errorMessage?: string | null }
 
@@ -224,7 +224,7 @@ export const mobileDriveApi = {
   livePhotoAddress: async (node: DriveNode, versionId?: string) => {
     const result = await request.post<{ streamUrl: string }>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/stream-ticket`, undefined,
       { params: { versionId, assetType: 'LIVE_PHOTO_MP4' }, silent: true })
-    return `${getSavedServerOrigin()}${result.streamUrl}`
+    return resolveServerAssetUrl(result.streamUrl)
   },
   attachLiveVideo: async (node: DriveNode, file: File, versionId?: string) => {
     const photoVersion = versionId ?? node.currentVersionId
@@ -396,16 +396,18 @@ export const mobileDriveApi = {
   videoSession: (spaceId: string, nodeId: string, versionId?: string, retry = false) =>
     request.post<import('@repo/drive-core/video-streaming').VideoStreamState>(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/video/session`, undefined, { params: { versionId, retry } }),
-  streamTicket: (
+  streamTicket: async (
     spaceId: string,
     nodeId: string,
     params: { versionId?: string; assetType?: 'ORIGINAL' | 'VIDEO_MP4' | 'VIDEO_HLS'; forceProxy?: boolean } = {},
-  ) =>
-    request.post<StreamTicket>(
+  ) => {
+    const ticket = await request.post<StreamTicket>(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/stream-ticket`,
       undefined,
       { params },
-    ),
+    )
+    return { ...ticket, streamUrl: resolveServerAssetUrl(ticket.streamUrl) }
+  },
   archiveEntries: (spaceId: string, nodeId: string, versionId?: string) =>
     request.get<ArchiveListing>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/entries`, {
       versionId,

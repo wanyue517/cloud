@@ -40,6 +40,32 @@ test('M037: normalizeServerOrigin validates HTTP/HTTPS origins and builds API ba
   assert.throws(() => normalizeServerOrigin('ftp://invalid.example.com'), /仅支持|无效/)
 })
 
+test('packaged media URLs resolve proxy and transcoded streams against the server and preserve signed URLs', async () => {
+  const { resolveServerAssetUrl } = await import(
+    pathToFileURL(path.join(mobileRoot, 'src/native/server-config.ts')).href
+  )
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  let origin = 'https://cloud.example.com'
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => origin },
+  })
+  try {
+    for (const asset of ['ORIGINAL', 'VIDEO_MP4', 'VIDEO_HLS']) {
+      const stream = `/api/v1/media/${asset === 'VIDEO_HLS' ? 'hls?file=index.m3u8&' : 'stream?'}ticket=signed%2Bvalue`
+      assert.equal(resolveServerAssetUrl(stream), origin + stream)
+    }
+    const direct = 'https://storage.example.com/movie.mov?signature=abc%2B123&expires=999'
+    assert.equal(resolveServerAssetUrl(direct), direct)
+    assert.equal(resolveServerAssetUrl('/api/v1/public/assets/123'), origin + '/api/v1/public/assets/123')
+    origin = ''
+    assert.equal(resolveServerAssetUrl('/api/v1/media/stream?ticket=h5'), '/api/v1/media/stream?ticket=h5')
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else delete globalThis.localStorage
+  }
+})
+
 test('M038: biometric availability hides switch on unsupported devices and degrades smoothly to password', async () => {
   const {
     checkBiometricAvailability,
