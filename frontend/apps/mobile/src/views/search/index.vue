@@ -25,7 +25,6 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const selectedSpaceId = ref('')
 const selectedCategory = ref('')
-const extension = ref('')
 const includeContent = ref(true)
 
 const history = ref<string[]>(loadSearchHistory())
@@ -48,7 +47,7 @@ const categoryOptions = computed(() => [
 ])
 
 const hasFilterCriteria = computed(
-  () => Boolean(query.value.trim() || selectedCategory.value || extension.value.trim()),
+  () => Boolean(query.value.trim() || selectedCategory.value),
 )
 
 async function executeSearch(reset: boolean) {
@@ -84,7 +83,6 @@ async function executeSearch(reset: boolean) {
         query: query.value.trim() || undefined,
         spaceId: selectedSpaceId.value || undefined,
         category: selectedCategory.value || undefined,
-        extension: extension.value.trim().replace(/^\./, '') || undefined,
         includeContent: includeContent.value,
         page: page.value,
         pageSize: PAGE_SIZE,
@@ -115,7 +113,7 @@ function scheduleSearch() {
   }, 300)
 }
 
-watch([query, selectedSpaceId, selectedCategory, extension, includeContent], () => {
+watch([query, selectedSpaceId, selectedCategory, includeContent], () => {
   scheduleSearch()
 })
 
@@ -187,14 +185,14 @@ function matchBadge(source: SearchHit['matchSource']): string {
           <ArrowLeft :size="20" />
         </button>
 
-        <div class="flex-1 flex items-center gap-2 rounded-full bg-muted px-3.5 py-2">
+        <div class="search-input-shell flex-1 flex items-center gap-2 rounded-full bg-muted px-3.5 py-2">
           <Search :size="16" class="text-muted-foreground shrink-0" />
           <input
             ref="inputRef"
             v-model="query"
             type="search"
             placeholder="搜索文件名或文档正文…"
-            class="flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            class="search-query-input flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
           <button
             v-if="query"
@@ -209,10 +207,10 @@ function matchBadge(source: SearchHit['matchSource']): string {
       </form>
 
       <!-- 筛选胶囊条 -->
-      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 text-xs">
+      <div class="flex h-10 shrink-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden touch-pan-x no-scrollbar text-xs">
         <button
           type="button"
-          class="shrink-0 rounded-full px-2.5 py-1 border"
+          class="search-filter-control shrink-0 rounded-full px-2.5 border"
           :class="
             includeContent
               ? 'border-primary bg-primary/10 text-primary font-medium'
@@ -225,7 +223,8 @@ function matchBadge(source: SearchHit['matchSource']): string {
 
         <select
           v-model="selectedSpaceId"
-          class="shrink-0 rounded-full border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+          aria-label="筛选空间"
+          class="search-filter-control shrink-0 rounded-full border border-border bg-background px-2.5 text-foreground"
         >
           <option value="">全部空间</option>
           <option v-for="s in visibleSpaces" :key="s.id" :value="s.id">{{ s.name }}</option>
@@ -233,18 +232,12 @@ function matchBadge(source: SearchHit['matchSource']): string {
 
         <select
           v-model="selectedCategory"
-          class="shrink-0 rounded-full border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+          aria-label="筛选分类"
+          class="search-filter-control shrink-0 rounded-full border border-border bg-background px-2.5 text-foreground"
         >
           <option v-for="c in categoryOptions" :key="c.key" :value="c.key">{{ c.label }}</option>
         </select>
 
-        <input
-          v-model="extension"
-          type="text"
-          maxlength="12"
-          placeholder="后缀如 pdf"
-          class="shrink-0 w-24 rounded-full border border-border bg-background px-2.5 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-        />
       </div>
     </header>
 
@@ -285,7 +278,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
         <EmptyState
           v-else
           title="全局快速检索"
-          description="支持按文件名、正文内容、空间、分类或扩展名组合搜索（不含私密与隐藏项）"
+          description="支持按文件名、正文内容、空间或分类组合搜索（不含私密与隐藏项）"
         />
       </div>
 
