@@ -5,16 +5,18 @@ import { onKeyStroke } from '@vueuse/core'
 import { useOverlayLock } from '@/lib/overlay'
 import { clearFeedback, feedback, settleDialog } from '@/lib/feedback'
 const current = computed(() => feedback.dialogs[0])
+const confirmButtonColor = ref<string>()
 const host = ref<HTMLElement>()
 let returnFocus: HTMLElement | null = null
 useOverlayLock(computed(() => Boolean(current.value)))
 watch(current, async (dialog, previous) => {
   if (dialog) {
+    confirmButtonColor.value = dialog.options.confirmButtonColor
     if (!previous) returnFocus = document.activeElement as HTMLElement
     await nextTick()
     host.value?.querySelector<HTMLElement>('.ios-confirm button')?.focus({ preventScroll: true })
   } else returnFocus?.focus({ preventScroll: true })
-})
+}, { immediate: true })
 function trapFocus(event: KeyboardEvent) {
   if (event.key !== 'Tab' || !current.value) return
   const nodes = host.value?.querySelectorAll<HTMLElement>('.ios-confirm button:not(:disabled)')
@@ -54,13 +56,15 @@ onBeforeUnmount(clearFeedback)
         <template #buttons>
           <k-dialog-button
             v-if="current?.confirm"
+            class="ios-dialog-cancel"
             :disabled="feedback.settling"
             @click="settleDialog(false)"
             >{{ current.options.cancelButtonText || '取消' }}</k-dialog-button
           >
           <k-dialog-button
+            class="ios-dialog-confirm"
             :disabled="feedback.settling"
-            :style="{ color: current?.options.confirmButtonColor }"
+            :style="confirmButtonColor ? { backgroundColor: confirmButtonColor, color: '#fff' } : undefined"
             strong
             @click="settleDialog(true)"
             >{{ current?.options.confirmButtonText || '确定' }}</k-dialog-button

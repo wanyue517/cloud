@@ -225,6 +225,20 @@ html {
 .ios-confirm {
   z-index: 12001 !important;
 }
+.mobile-feedback .ios-dialog-cancel {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.mobile-feedback .ios-dialog-confirm {
+  transition-property: opacity;
+}
+.mobile-feedback .ios-dialog-cancel:active,
+.mobile-feedback .ios-dialog-confirm:active {
+  opacity: 0.85;
+}
+.ios-button-danger:not(.ios-button-danger-fill):active {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+}
 .ios-settings-row button {
   width: 100%;
   text-align: left;

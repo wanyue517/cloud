@@ -108,6 +108,7 @@ async function handleResetLedger() {
       title: '重置增量备份记录',
       message: '清空本地已备份指纹记录后，下次扫描将重新比对（云端相同文件仍可通过 SHA-256 秒传去重）。',
       confirmButtonText: '确认重置',
+      confirmButtonColor: 'var(--destructive)',
     })
   } catch {
     return
