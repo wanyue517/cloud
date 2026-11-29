@@ -207,7 +207,7 @@ onBeforeUnmount(() => {
       :src="folderIllustration"
       alt="" aria-hidden="true" draggable="false"
       class="object-contain pointer-events-none select-none"
-      :class="props.variant === 'grid' ? 'h-[84%] w-[84%]' : 'h-full w-full'"
+      :class="props.variant === 'grid' ? 'h-[94%] w-[94%]' : 'h-full w-full'"
     />
     <img
       v-else-if="thumbUrl"

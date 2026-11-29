@@ -1475,7 +1475,8 @@ async function confirmTrashNode(node: DriveNode) {
           <div
             v-for="node in nodes"
             :key="node.id"
-            class="file-grid-card flex flex-col overflow-hidden rounded-2xl bg-card border border-border/60 select-none active:bg-accent/40"
+            class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none"
+            :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent active:opacity-75' : 'border-border/60 bg-card active:bg-accent/40'"
             role="button" tabindex="0" :aria-label="node.name" draggable="false"
             @click="openNode(node)"
             @pointerdown="onItemPointerDown($event, node)"
@@ -1491,6 +1492,12 @@ async function confirmTrashNode(node: DriveNode) {
           >
             <div class="relative">
               <NodeThumb :node="node" variant="grid" class="!rounded-none !aspect-[4/3]" />
+              <span
+                v-if="node.nodeType !== 'FOLDER'"
+                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[10px] leading-tight text-white backdrop-blur-sm"
+              >
+                {{ formatBytes(node.size) }}
+              </span>
               <div
                 v-if="selecting"
                 class="absolute top-1.5 left-1.5 rounded-full bg-background/90 p-0.5"
@@ -1508,13 +1515,13 @@ async function confirmTrashNode(node: DriveNode) {
                 class="absolute top-1.5 right-1.5 text-amber-500 fill-amber-500 drop-shadow"
               />
             </div>
-            <div class="flex items-center gap-1 px-2.5 pt-1.5 pb-2">
+            <div
+              class="flex items-center gap-1 px-2.5 pb-2"
+              :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'"
+            >
               <div class="min-w-0 flex-1">
                 <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
                   {{ node.name }}
-                </p>
-                <p class="mt-0.5 truncate text-[10px] text-muted-foreground">
-                  {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }}
                 </p>
               </div>
             </div>
