@@ -68,6 +68,8 @@ const previewItem = ref<{ id?: string; name: string; size: number; mimeType: str
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewBlobUrl = ref<string | null>(null)
+const previewMediaUrl = ref('')
+let previewRequest = 0
 const previewText = ref<string | null>(null)
 const previewKind = computed(() =>
   previewItem.value ? resolvePreviewKind(previewItem.value.name, previewItem.value.mimeType) : 'unsupported',
@@ -79,6 +81,8 @@ const saving = ref(false)
 const saveTargetNodeId = ref<string | undefined>(undefined)
 
 function revokePreviewUrl() {
+  previewRequest++
+  previewMediaUrl.value = ''
   if (previewBlobUrl.value) {
     URL.revokeObjectURL(previewBlobUrl.value)
     previewBlobUrl.value = null
@@ -187,20 +191,27 @@ async function openInlinePreview(item: { id?: string; name: string; size: number
     return
   }
 
+  if (kind === 'video' || kind === 'audio') {
+    previewMediaUrl.value = mobileShareApi.publicMediaUrl(token.value, unlockedPassword.value || undefined, item.id)
+    previewLoading.value = false
+    return
+  }
+  const requestId = previewRequest
   previewLoading.value = true
   try {
     const blob = kind === 'image'
       ? await mobileShareApi.publicImage(token.value, unlockedPassword.value || undefined, item.id)
       : await mobileShareApi.publicShareContent(token.value, { password: unlockedPassword.value || undefined, nodeId: item.id, download: false })
+    if (requestId !== previewRequest) return
     if (kind === 'markdown' || kind === 'code' || kind === 'text') {
       previewText.value = await blob.text()
     } else {
       previewBlobUrl.value = URL.createObjectURL(blob)
     }
   } catch (err) {
-    previewError.value = normalizeErrorMessage(err, '在线预览加载失败')
+    if (requestId === previewRequest) previewError.value = normalizeErrorMessage(err, '在线预览加载失败')
   } finally {
-    previewLoading.value = false
+    if (requestId === previewRequest) previewLoading.value = false
   }
 }
 
@@ -475,16 +486,18 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               :address="() => mobileShareApi.publicLiveAddress(token, unlockedPassword || undefined, previewItem?.id)" />
           </div>
           <video
-            v-else-if="previewKind === 'video' && previewBlobUrl"
-            :src="previewBlobUrl"
+            v-else-if="previewKind === 'video' && previewMediaUrl"
+            :src="previewMediaUrl"
+            preload="auto"
             controls
             :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
             playsinline
             class="w-full max-h-[60vh] rounded-xl bg-black"
           />
           <audio
-            v-else-if="previewKind === 'audio' && previewBlobUrl"
-            :src="previewBlobUrl"
+            v-else-if="previewKind === 'audio' && previewMediaUrl"
+            :src="previewMediaUrl"
+            preload="metadata"
             controls
             class="w-full my-4"
           />

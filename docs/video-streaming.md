@@ -1,6 +1,6 @@
 # Progressive video previews
 
-Status: implemented behind disabled-by-default flags; real R2 cold-start browser acceptance is incomplete. Keep `cloud.preview.progressive-enabled=false` and leave `VITE_PROGRESSIVE_VIDEO` unset for the existing MP4 path. Enable both only in a dedicated validation environment. Native mobile clients now negotiate HLS automatically on compatibility fallback and fall back to complete MP4 when the endpoint is absent or disabled. Set `CLOUD_PREVIEW_PROGRESSIVE_ENABLED=true` on the API process to test this path; the default remains disabled until cold-start acceptance.
+Status: enabled by default for API, Docker Compose and all clients; set CLOUD_PREVIEW_PROGRESSIVE_ENABLED=false and VITE_PROGRESSIVE_VIDEO=false to opt out. Real R2 cold-start browser and device acceptance is still required. Clients fall back to complete MP4 when the server endpoint is disabled or absent.
 
 Original videos still use native playback, R2 signed URLs or authenticated Range proxying. Existing optimized MP4 assets remain reusable. A compatible stream is prepared when probing finds an incompatible source, or the original cannot start within 20 seconds.
 

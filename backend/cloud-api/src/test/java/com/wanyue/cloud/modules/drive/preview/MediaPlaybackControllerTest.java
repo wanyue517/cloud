@@ -96,13 +96,16 @@ class MediaPlaybackControllerTest {
         verify(storage, never()).signedReadUrl(anyLong(), anyString(), anyInt(), anyBoolean());
     }
 
-    @Test void autoPolicyWithoutBrowserEndpointUsesProxyTicket() {
+    @Test void autoPolicyWithoutBrowserEndpointUsesInstanceEndpoint() {
         var auth = auth();
         when(storage.playbackPolicy(9)).thenReturn(new StorageRouterService.PlaybackPolicy("AUTO", ""));
+        when(storage.signedReadUrl(9, source.storageKey(), 1800, true)).thenReturn("https://storage.invalid/signed-video");
         var result = controller().createStreamTicket(auth, 2, 3, null, "ORIGINAL", false).getData();
-        assertEquals("PROXY", result.mode());
-        assertNotNull(result.ticket());
-        verify(storage, never()).signedReadUrl(anyLong(), anyString(), anyInt(), anyBoolean());
+        assertEquals("DIRECT", result.mode());
+
+        assertNull(result.ticket());
+        assertTrue(result.proxyFallbackAllowed());
+        verify(storage).signedReadUrl(9, source.storageKey(), 1800, true);
     }
 
     @Test void directOnlyPolicyDoesNotAdvertiseAutomaticFallback() {

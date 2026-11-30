@@ -212,8 +212,7 @@ public class PreviewController {
                 ? storage.playbackPolicy(source.profileId())
                 : new StorageRouterService.PlaybackPolicy("PROXY", "");
         String policy = playbackPolicy.mode();
-        boolean directAllowed = "DIRECT".equals(policy)
-                || ("AUTO".equals(policy) && !playbackPolicy.endpoint().isBlank());
+        boolean directAllowed = "DIRECT".equals(policy) || "AUTO".equals(policy);
         if (privateSessionId == null && video && "ORIGINAL".equals(normalizedAsset) && !forceProxy && directAllowed) {
             try {
                 String url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true);

@@ -87,6 +87,12 @@ public class MediaStreamController {
             mimeType = source.mimeType();
         }
 
+        return streamAuthorizedSource(path, source, fileName, mimeType, requestHeaders, request);
+    }
+
+    /** Caller must authorize the exact source/version before invoking this method. */
+    public ResponseEntity<StreamingResponseBody> streamAuthorizedSource(Path path, DriveModels.MediaSource source,
+            String fileName, String mimeType, HttpHeaders requestHeaders, HttpServletRequest request) throws IOException {
         if (path != null && !Files.isRegularFile(path)) {
             throw BizException.notFound("媒体文件不存在");
         }

@@ -4,7 +4,7 @@ const { pathToFileURL } = require('node:url')
 const path = require('node:path')
 const load = () => import(pathToFileURL(path.resolve(__dirname, '../src/media-playback.ts')).href)
 
-async function fixture(mode = 'PROXY', onStartupTimeout, proxyBeforeStartupFallback = false) {
+async function fixture(mode = 'PROXY', onStartupTimeout, proxyBeforeStartupFallback = false, directStartupMs) {
   const { createMediaPlaybackSession } = await load()
   const timers = new Map()
   let next = 0
@@ -22,6 +22,7 @@ async function fixture(mode = 'PROXY', onStartupTimeout, proxyBeforeStartupFallb
     onFailure: msg => failures.push(msg),
     onStartupTimeout,
     proxyBeforeStartupFallback,
+    directStartupMs,
     now: () => 0,
     schedule: (callback, ms) => { timers.set(++next, { callback, ms }); return next },
     cancel: id => timers.delete(id),
@@ -30,6 +31,25 @@ async function fixture(mode = 'PROXY', onStartupTimeout, proxyBeforeStartupFallb
   await session.start()
   return { session, requests, failures, watchdog, timers }
 }
+
+test('AUTO route with no media progress falls back early', async () => {
+  const f = await fixture('DIRECT', undefined, true, 4000)
+  const deadline = [...f.timers.values()].find(t => t.ms === 4000)
+  deadline.callback()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(f.requests, [false, true])
+  f.session.dispose()
+})
+
+test('AUTO route retains direct playback when media is arriving', async () => {
+  const f = await fixture('DIRECT', undefined, true, 4000)
+  f.session.progress()
+  const deadline = [...f.timers.values()].find(t => t.ms === 4000)
+  deadline.callback()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(f.requests, [false])
+  f.session.dispose()
+})
 
 test('startup progress extends idle timeout and metadata clears it', async () => {
   const f = await fixture()

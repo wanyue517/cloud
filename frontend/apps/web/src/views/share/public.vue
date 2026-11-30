@@ -70,6 +70,13 @@ function contentUrl(nodeId?: string, download = false) {
   return `/api/v1/public/shares/${encodeURIComponent(token.value)}/content?${params.toString()}`
 }
 
+function mediaUrl(nodeId?: string) {
+  const params = new URLSearchParams()
+  if (password.value.trim()) params.set('password', password.value.trim())
+  if (nodeId) params.set('nodeId', nodeId)
+  return `/api/v1/public/shares/${encodeURIComponent(token.value)}/media?${params}`
+}
+
 function publicImageUrl(nodeId?: string) {
   const params = new URLSearchParams()
   if (password.value.trim()) params.set('password', password.value.trim())
@@ -381,13 +388,13 @@ onMounted(() => {
           </div>
 
           <div v-else-if="singleFilePreviewType === 'video'" class="flex flex-1 items-center justify-center rounded-xl bg-black/95 p-2">
-            <video :src="contentUrl(undefined, false)" controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="max-h-[70vh] w-full rounded-lg" />
+            <video :src="mediaUrl()" preload="auto" playsinline controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="max-h-[70vh] w-full rounded-lg" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'audio'" class="my-auto flex flex-col items-center gap-4 rounded-xl border border-border/75 bg-muted/25 px-6 py-12">
             <CloudIllustration kind="audio" class="size-20" />
             <p class="text-sm font-medium">{{ meta.nodeName }}</p>
-            <audio :src="contentUrl(undefined, false)" controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="w-full max-w-md" />
+            <audio :src="mediaUrl()" preload="metadata" controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="w-full max-w-md" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'html'" class="flex flex-1 flex-col gap-3">
@@ -459,14 +466,17 @@ onMounted(() => {
             />
             <video
               v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'video'"
-              :src="contentUrl(previewTarget.nodeId, false)"
+              :src="mediaUrl(previewTarget.nodeId)"
+              preload="auto"
+              playsinline
               controls
               :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
               class="max-h-[66vh] w-full rounded-xl bg-black"
             />
             <audio
               v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'audio'"
-              :src="contentUrl(previewTarget.nodeId, false)"
+              :src="mediaUrl(previewTarget.nodeId)"
+              preload="metadata"
               controls
               :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
               class="mx-auto my-6 w-full max-w-md"

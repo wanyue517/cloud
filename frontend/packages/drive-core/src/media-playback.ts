@@ -17,6 +17,7 @@ export function createMediaPlaybackSession(deps: {
   onStartupTimeout?: () => void
   /** Native clients may try the proxy before falling back to a compatibility asset. */
   proxyBeforeStartupFallback?: boolean
+  directStartupMs?: number
   now?: () => number
   schedule?: (callback: () => void, ms: number) => unknown
   cancel?: (timer: unknown) => void
@@ -35,6 +36,9 @@ export function createMediaPlaybackSession(deps: {
   let startupDeadline: unknown
   let expiresAt = 0
   let retries = 0
+  let directDeadline: unknown
+  let receivedProgress = false
+  let stallDeadline: unknown
   const startupIdleMs = 60_000
   const maxRetries = 1
 
@@ -43,6 +47,11 @@ export function createMediaPlaybackSession(deps: {
     if (watchdog !== undefined) cancel(watchdog)
     if (startupDeadline !== undefined) cancel(startupDeadline)
     startupDeadline = undefined
+    if (directDeadline !== undefined) cancel(directDeadline)
+    directDeadline = undefined
+    receivedProgress = false
+    if (stallDeadline !== undefined) cancel(stallDeadline)
+    stallDeadline = undefined
     renewal = watchdog = undefined
   }
 
@@ -76,6 +85,12 @@ export function createMediaPlaybackSession(deps: {
         } else if (deps.onStartupTimeout) deps.onStartupTimeout()
         else void recover('timeout')
       }, 20_000)
+      if (deps.directStartupMs && address.mode === 'DIRECT' && address.proxyFallbackAllowed && !forceProxy) {
+        directDeadline = schedule(() => {
+          directDeadline = undefined
+          if (!receivedProgress) void recover('timeout')
+        }, deps.directStartupMs)
+      }
       await deps.applyAddress(address, Number.isFinite(position) ? position : 0, playing)
       if (disposed) return
       renewal = schedule(() => { void load() }, Math.max(1000, expiresAt - now() - 60000))
@@ -122,11 +137,22 @@ export function createMediaPlaybackSession(deps: {
   return {
     start: load,
     recover,
+    waiting() {
+      if (disposed || failed || stallDeadline !== undefined || startupDeadline !== undefined) return
+      stallDeadline = schedule(() => { stallDeadline = undefined; void recover('network') }, 10_000)
+    },
     progress() {
+      receivedProgress = true
+      if (stallDeadline !== undefined) { cancel(stallDeadline); stallDeadline = undefined }
       // Only extend the startup deadline while real media progress is being reported.
       if (!disposed && !failed && watchdog !== undefined) armWatchdog()
     },
     ready() {
+      receivedProgress = true
+      if (stallDeadline !== undefined) cancel(stallDeadline)
+      stallDeadline = undefined
+      if (directDeadline !== undefined) cancel(directDeadline)
+      directDeadline = undefined
       if (watchdog !== undefined) cancel(watchdog)
       if (startupDeadline !== undefined) cancel(startupDeadline)
       startupDeadline = undefined

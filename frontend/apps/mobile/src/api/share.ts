@@ -186,6 +186,12 @@ export const mobileShareApi = {
       },
       { skipAuth: true, skipRefresh: true },
     ),
+  publicMediaUrl: (token: string, password?: string, nodeId?: string) => {
+    const params = new URLSearchParams()
+    if (password) params.set('password', password)
+    if (nodeId) params.set('nodeId', nodeId)
+    return resolveServerAssetUrl(`/api/v1/public/shares/${encodeURIComponent(token)}/media?${params}`)
+  },
   publicShareContent: (token: string, params: { password?: string; nodeId?: string; download?: boolean } = {}) =>
     request.download(
       `/v1/public/shares/${encodeURIComponent(token)}/content`,

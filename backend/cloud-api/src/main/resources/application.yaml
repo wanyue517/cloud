@@ -95,7 +95,7 @@ cloud:
     worker-tmp: ${CLOUD_WORKER_TMP:data/worker-tmp}
     s3-upload-timeout: ${CLOUD_S3_UPLOAD_TIMEOUT:PT30M}
   preview:
-    progressive-enabled: ${CLOUD_PREVIEW_PROGRESSIVE_ENABLED:false}
+    progressive-enabled: ${CLOUD_PREVIEW_PROGRESSIVE_ENABLED:true}
     gotenberg-url: ${CLOUD_PREVIEW_GOTENBERG_URL:http://127.0.0.1:3002}
     ffmpeg-bin: ${CLOUD_PREVIEW_FFMPEG_BIN:ffmpeg}
     ffprobe-bin: ${CLOUD_PREVIEW_FFPROBE_BIN:ffprobe}

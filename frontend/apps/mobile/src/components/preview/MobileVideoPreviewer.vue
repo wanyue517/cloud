@@ -22,7 +22,7 @@ import {
 } from '@repo/drive-core/video-streaming'
 import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
-import { getNativePlatform, isNativeApp } from '@/native/platform'
+import { getNativePlatform } from '@/native/platform'
 import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
 
 const props = defineProps<{
@@ -38,8 +38,8 @@ defineEmits<{
 }>()
 
 const containerRef = ref<HTMLElement | null>(null)
-// Native clients negotiate progressive playback with the server; older servers retain MP4 fallback.
-const preferProgressiveVideo = isNativeApp() || import.meta.env.VITE_PROGRESSIVE_VIDEO === 'true'
+// All clients negotiate progressive playback; older servers retain MP4 fallback.
+const preferProgressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false'
 const progressiveVideo = ref(preferProgressiveVideo)
 const needsCellularConfirm = ref(false)
 const loading = ref(true)
@@ -48,6 +48,22 @@ const errorText = ref('')
 const retrying = ref(false)
 const streamReady = ref(false)
 const posterUrl = ref('')
+const firstFrame = ref(false)
+async function loadPoster(seq: number) {
+  for (let attempt = 0; attempt < 8 && seq === runSeq && !firstFrame.value && !posterUrl.value; attempt++) {
+    try {
+      const blob = await mobileDriveApi.thumbnail(props.node.spaceId, props.node.id, 480, props.versionId ?? props.node.currentVersionId ?? undefined)
+      if (seq !== runSeq || firstFrame.value || posterUrl.value) return
+      if (blob.size && blob.type.startsWith('image/')) {
+        posterUrl.value = URL.createObjectURL(blob)
+        const media = containerRef.value?.querySelector('video')
+        if (media) media.poster = posterUrl.value
+        return
+      }
+    } catch { /* thumbnail is independent of video startup */ }
+    await new Promise(resolve => setTimeout(resolve, 700))
+  }
+}
 function clearPoster() {
   if (posterUrl.value) URL.revokeObjectURL(posterUrl.value)
   posterUrl.value = ''
@@ -151,6 +167,7 @@ function applyPlaybackRate(rate: number) {
 async function mountPlayer(streamUrl: string, seq: number, position = 0, playing = false, hls = false) {
   if (seq !== runSeq) return
   destroyPlayer()
+  firstFrame.value = false
   streamReady.value = true
   loading.value = false
   errorText.value = ''
@@ -195,15 +212,20 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
   player.on('loadedmetadata', updateResumePrompt)
   player.on('durationchange', updateResumePrompt)
   if (hls) instance.handleSource = false
+  const startedAt = performance.now()
+  player.on('loadedmetadata', () => { if (player === instance) console.debug('[video] metadata ms', Math.round(performance.now() - startedAt)) })
+  player.on('waiting', () => { if (player === instance && !player.paused) playbackSession?.waiting() })
+  player.on('playing', () => { if (player === instance) { loading.value = false; playbackSession?.ready(); console.debug('[video] playing ms', Math.round(performance.now() - startedAt)) } })
   const markPlayable = () => {
     if (player !== instance || seq !== runSeq) return
+    if (!firstFrame.value) console.debug('[video] first frame ms', Math.round(performance.now() - startedAt))
+    firstFrame.value = true
     if (activeAsset === 'ORIGINAL') originalHasFrame = true
-    playbackSession?.ready()
   }
   // loadeddata signals the first decoded sample. Waiting for canplaythrough would
   // cause short/slow videos to buffer much more than is needed for the first frame.
   player.on('loadeddata', markPlayable)
-  player.on('canplay', markPlayable)
+  player.on('canplay', () => { markPlayable(); if (player === instance) playbackSession?.ready() })
   player.on('progress', () => {
     if (player === instance) playbackSession?.progress()
   })
@@ -306,6 +328,7 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
     isPlaying: () => (player ? !player.paused : compatibilityPlaying),
     proxyBeforeStartupFallback: true,
+    directStartupMs: 4000,
     onStartupTimeout: () => {
       if (seq !== runSeq) return
       if (activeAsset === 'ORIGINAL' && !originalNetworkFailed) void beginTranscode(seq)
@@ -332,7 +355,6 @@ async function beginTranscode(seq: number) {
   compatibilityPlaying = player ? (!player.paused || (compatibilityPlaying && !originalHasFrame)) : compatibilityPlaying
   if (probeTimer) clearTimeout(probeTimer)
   playbackSession?.dispose()
-  destroyPlayer()
   errorText.value = ''
   loading.value = true
   await pollTranscode(seq)
@@ -394,11 +416,15 @@ async function pollTranscode(seq: number) {
     transcodeAsset.value = asset
     if (asset.status === 'READY' || asset.status === 'PLAYABLE') {
       const target = progressiveVideo.value ? 'VIDEO_HLS' : 'VIDEO_MP4'
-      if (activeAsset !== target) await startPlayback(target, seq)
+      if (activeAsset !== target) {
+        compatibilityPosition = Number(player?.currentTime ?? compatibilityPosition)
+        compatibilityPlaying = player ? !player.paused || compatibilityPlaying : compatibilityPlaying
+        await startPlayback(target, seq)
+      }
+      loading.value = false
       if (asset.status === 'PLAYABLE') pollTimer = setTimeout(() => void pollTranscode(seq), 3000)
     } else if (asset.status === 'PENDING' || asset.status === 'PROCESSING') {
-      loading.value = false
-      pollTimer = setTimeout(() => void pollTranscode(seq), 1000)
+      pollTimer = setTimeout(() => void pollTranscode(seq), 500)
     } else {
       playbackSession?.dispose()
       destroyPlayer()
@@ -420,6 +446,7 @@ async function startVideoFlow(bypassCellular = false) {
   compatibilityPosition = 0
   compatibilityPlaying = true
   originalHasFrame = false
+  firstFrame.value = false
   originalNetworkFailed = false
   progressiveVideo.value = preferProgressiveVideo
   destroyPlayer()
@@ -435,6 +462,7 @@ async function startVideoFlow(bypassCellular = false) {
 
   needsCellularConfirm.value = false
   loading.value = true
+  if (!posterUrl.value) void loadPoster(seq)
   try {
     await startPlayback('ORIGINAL', seq)
     if (seq === runSeq) void pollProbe(seq)
@@ -464,10 +492,9 @@ async function handleRetryTranscode() {
         await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
       }
     } else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-    showToast('已重新提交转码任务')
     await pollTranscode(seq)
   } catch (err) {
-    showToast(normalizeErrorMessage(err, '重试转码失败'))
+    showToast(normalizeErrorMessage(err, '重试播放失败'))
   } finally {
     retrying.value = false
   }
@@ -608,8 +635,8 @@ function onGestureTouchEnd(e?: TouchEvent) {
   <div
     class="viewer-video-stage relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden"
   >
-    <img v-if="posterUrl && !streamReady" :src="posterUrl" alt="" aria-hidden="true"
-      class="pointer-events-none absolute inset-0 h-full w-full object-contain" />
+    <img v-if="posterUrl && !firstFrame" :src="posterUrl" alt="" aria-hidden="true"
+      class="pointer-events-none absolute inset-0 z-[1] h-full w-full object-contain" />
     <!-- 蜂窝流量提醒 -->
     <div
       v-if="needsCellularConfirm"
@@ -630,23 +657,8 @@ function onGestureTouchEnd(e?: TouchEvent) {
     </div>
 
     <!-- 加载中 / 转码轮询 -->
-    <div v-else-if="loading" class="relative flex flex-col items-center gap-2 rounded-2xl bg-black/60 p-4 text-white/90">
-      <Loader2 :size="28" class="animate-spin text-primary" />
-      <p class="text-sm">正在准备视频流…</p>
-    </div>
-
-    <div
-      v-else-if="transcodeAsset?.status === 'PENDING' || transcodeAsset?.status === 'PROCESSING'"
-      class="relative flex flex-col items-center gap-2.5 px-6 text-center max-w-xs"
-    >
-      <Loader2 :size="28" class="animate-spin text-primary" />
-      <p class="text-sm font-medium">
-        {{ transcodeAsset.status === 'PENDING' ? '视频正在排队准备…' : '正在准备视频…' }}
-      </p>
-      <p class="text-xs text-white/70">
-        {{ progressiveVideo ? '首段就绪后即可播放' : '处理完成后即可播放' }}
-      </p>
-      <p class="text-xs text-white/60">也可使用底部工具栏下载原视频</p>
+    <div v-else-if="loading" class="absolute inset-0 z-10 pointer-events-none flex items-center justify-center">
+      <Loader2 :size="28" class="animate-spin text-white/80" role="status" aria-label="正在加载视频" />
     </div>
 
     <div
@@ -655,7 +667,7 @@ function onGestureTouchEnd(e?: TouchEvent) {
     >
       <p class="text-sm font-semibold">视频预览失败</p>
       <p class="text-xs text-white/75 break-words">
-        {{ transcodeAsset?.errorMessage || errorText || '视频编码不受支持或转码服务未就绪' }}
+        {{ transcodeAsset?.errorMessage || errorText || '视频暂时无法播放' }}
       </p>
       <div class="flex gap-2">
         <IosButton

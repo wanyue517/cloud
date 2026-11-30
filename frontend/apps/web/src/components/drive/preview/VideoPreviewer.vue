@@ -11,10 +11,31 @@ import { drive, type DriveNode, type PreviewAsset, type Version } from '@/api/dr
 
 const props = defineProps<{ node: DriveNode; version?: Version }>()
 const emit = defineEmits<{ download: [] }>()
-const progressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO === 'true'
+const progressiveVideo = ref(import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false')
 
 const containerRef = ref<HTMLElement | null>(null)
 const loading = ref(true)
+const posterUrl = ref('')
+const firstFrame = ref(false)
+function clearPoster() {
+  if (posterUrl.value) URL.revokeObjectURL(posterUrl.value)
+  posterUrl.value = ''
+}
+async function loadPoster(currentSeq: number) {
+  for (let attempt = 0; attempt < 8 && currentSeq === seq && !firstFrame.value; attempt++) {
+    try {
+      const blob = await drive.thumbnail(props.node, 480, props.version?.id ?? props.node.currentVersionId ?? undefined)
+      if (currentSeq !== seq || firstFrame.value) return
+      if (blob.size && blob.type.startsWith('image/')) {
+        clearPoster(); posterUrl.value = URL.createObjectURL(blob)
+        const media = containerRef.value?.querySelector('video')
+        if (media) media.poster = posterUrl.value
+        return
+      }
+    } catch { /* thumbnail must never delay playback */ }
+    await new Promise(resolve => setTimeout(resolve, 700))
+  }
+}
 const error = ref('')
 const transcodeAsset = ref<VideoStreamState | PreviewAsset | null>(null)
 const retrying = ref(false)
@@ -61,6 +82,7 @@ function clearPoll() {
 
 async function mountPlayer(url: string, currentSeq: number, position = 0, playing = false, hls = false) {
   streamUrl.value = url
+  firstFrame.value = false
   loading.value = false
   error.value = ''
   await nextTick()
@@ -71,6 +93,8 @@ async function mountPlayer(url: string, currentSeq: number, position = 0, playin
     el: containerRef.value,
     url: hls ? '' : url,
     preload: 'auto',
+    ...(posterUrl.value ? { poster: posterUrl.value } : {}),
+    autoplay: playing && position <= 0,
     fluid: false,
     width: '100%',
     height: '100%',
@@ -92,7 +116,12 @@ async function mountPlayer(url: string, currentSeq: number, position = 0, playin
   player.on('loadedmetadata', updateResumePrompt)
   player.on('durationchange', updateResumePrompt)
   if (hls) instance.handleSource = false
-  player.on('canplay', () => { if (player === instance) playbackSession?.ready() })
+  const startedAt = performance.now()
+  player.on('loadedmetadata', () => { if (player === instance) console.debug('[video] metadata ms', Math.round(performance.now() - startedAt)) })
+  player.on('loadeddata', () => { if (player === instance) { firstFrame.value = true; console.debug('[video] first frame ms', Math.round(performance.now() - startedAt)) } })
+  player.on('waiting', () => { if (player === instance && !player.paused) playbackSession?.waiting() })
+  player.on('playing', () => { if (player === instance) { loading.value = false; playbackSession?.ready(); console.debug('[video] playing ms', Math.round(performance.now() - startedAt)) } })
+  player.on('canplay', () => { if (player === instance) { firstFrame.value = true; playbackSession?.ready() } })
   player.on('progress', () => { if (player === instance) playbackSession?.progress() })
   player.on('error', () => {
     if (player !== instance) return
@@ -152,14 +181,16 @@ async function startPlayback(assetType: VideoAssetType, currentSeq: number) {
     },
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
     isPlaying: () => player ? !player.paused : compatibilityPlaying,
+    proxyBeforeStartupFallback: true,
+    directStartupMs: 4000,
     onStartupTimeout: () => {
       if (currentSeq !== seq) return
       if (activeAsset === 'ORIGINAL') void beginTranscode(currentSeq)
       else void playbackSession?.recover('timeout')
     },
-    onFailure: message => {
+    onFailure: (message, reason) => {
       if (currentSeq !== seq) return
-      if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL') {
+      if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL' && reason === 'media') {
         void beginTranscode(currentSeq)
       } else { error.value = message; loading.value = false }
     },
@@ -174,8 +205,6 @@ async function beginTranscode(currentSeq: number) {
   compatibilityPlaying = Boolean(player && !player.paused)
   clearPoll()
   playbackSession?.dispose()
-  destroyPlayer()
-  streamUrl.value = ''
   error.value = ''
   loading.value = true
   await pollTranscode(currentSeq)
@@ -206,19 +235,32 @@ function resumeVideoFromSaved() {
 async function pollTranscode(currentSeq: number) {
   try {
     const versionId = props.version?.id ?? props.node.currentVersionId ?? undefined
-    const asset = progressiveVideo ? await drive.videoSession(props.node, versionId)
-      : await drive.previewAsset(props.node, 'VIDEO_MP4', versionId)
+    let asset: VideoStreamState | PreviewAsset
+    if (progressiveVideo.value) {
+      try { asset = await drive.videoSession(props.node, versionId) }
+      catch (e) {
+        const status = (e as { httpStatus?: number; code?: number }).httpStatus ?? (e as { code?: number }).code
+        if (status !== 409 && status !== 404) throw e
+        if (currentSeq !== seq) return
+        progressiveVideo.value = false
+        asset = await drive.previewAsset(props.node, 'VIDEO_MP4', versionId)
+      }
+    } else asset = await drive.previewAsset(props.node, 'VIDEO_MP4', versionId)
     if (currentSeq !== seq) return
     transcodeAsset.value = asset
     if (asset.status === 'READY' || asset.status === 'PLAYABLE') {
-      const target = progressiveVideo ? 'VIDEO_HLS' : 'VIDEO_MP4'
-      if (activeAsset !== target) await startPlayback(target, currentSeq)
+      const target = progressiveVideo.value ? 'VIDEO_HLS' : 'VIDEO_MP4'
+      if (activeAsset !== target) {
+        compatibilityPosition = Number(player?.currentTime ?? compatibilityPosition)
+        compatibilityPlaying = player ? !player.paused || compatibilityPlaying : compatibilityPlaying
+        await startPlayback(target, currentSeq)
+      }
+      loading.value = false
       if (asset.status === 'PLAYABLE') pollTimer = window.setTimeout(() => { void pollTranscode(currentSeq) }, 3000)
       return
     }
     if (asset.status === 'PENDING' || asset.status === 'PROCESSING') {
-      loading.value = false
-      pollTimer = window.setTimeout(() => { void pollTranscode(currentSeq) }, 1000)
+      pollTimer = window.setTimeout(() => { void pollTranscode(currentSeq) }, 500)
     } else {
       playbackSession?.dispose()
       destroyPlayer()
@@ -245,11 +287,18 @@ async function retryTranscode() {
     compatibilityStarted = true
     activeAsset = 'ORIGINAL'
     const versionId = props.version?.id ?? props.node.currentVersionId ?? undefined
-    transcodeAsset.value = progressiveVideo ? await drive.videoSession(props.node, versionId, true)
-      : await drive.retryPreviewAsset(props.node, 'VIDEO_MP4', versionId)
+    if (progressiveVideo.value) {
+      try { transcodeAsset.value = await drive.videoSession(props.node, versionId, true) }
+      catch (e) {
+        const status = (e as { httpStatus?: number; code?: number }).httpStatus ?? (e as { code?: number }).code
+        if (status !== 409 && status !== 404) throw e
+        progressiveVideo.value = false
+        transcodeAsset.value = await drive.retryPreviewAsset(props.node, 'VIDEO_MP4', versionId)
+      }
+    } else transcodeAsset.value = await drive.retryPreviewAsset(props.node, 'VIDEO_MP4', versionId)
     pollTimer = window.setTimeout(() => { void pollTranscode(currentSeq) }, 1500)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '重试转码失败'
+    error.value = e instanceof Error ? e.message : '重试播放失败'
   } finally {
     retrying.value = false
   }
@@ -264,6 +313,10 @@ async function loadVideo() {
   destroyPlayer()
   streamUrl.value = ''
   const currentSeq = ++seq
+  clearPoster()
+  firstFrame.value = false
+  progressiveVideo.value = import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false'
+  void loadPoster(currentSeq)
   loading.value = true
   error.value = ''
   transcodeAsset.value = null
@@ -282,6 +335,7 @@ onMounted(() => { void loadVideo() })
 onBeforeUnmount(() => {
   playbackSession?.dispose()
   seq++
+  clearPoster()
   clearPoll()
   destroyPlayer()
   streamUrl.value = ''
@@ -291,10 +345,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full min-h-0 flex-1 flex-col bg-black/95">
     <div class="relative flex min-h-0 flex-1 items-center justify-center">
-      <p v-if="loading" role="status" class="text-sm text-white/80">正在探测并加载视频…</p>
+      <img v-if="posterUrl && !firstFrame" :src="posterUrl" alt="" class="absolute inset-0 z-[1] h-full w-full object-contain pointer-events-none" />
+      <Loader2 v-if="loading" role="status" aria-label="正在加载视频" :size="28" class="absolute z-10 animate-spin text-white/80" />
       <div v-else-if="error || transcodeAsset?.status === 'FAILED'" class="flex max-w-md flex-col items-center gap-3 rounded-xl bg-zinc-900 p-6 text-center text-zinc-100">
         <AlertCircle :size="32" class="text-red-400" />
-        <p class="text-sm font-medium">视频转码或加载失败</p>
+        <p class="text-sm font-medium">视频加载失败</p>
         <p class="text-xs text-zinc-400">{{ error || transcodeAsset?.errorMessage }}</p>
         <div class="flex gap-2">
           <Button variant="outline" size="sm" :disabled="retrying" @click="retryTranscode">
@@ -303,11 +358,7 @@ onBeforeUnmount(() => {
           <Button size="sm" @click="emit('download')"><Download :size="14" /> 下载原件</Button>
         </div>
       </div>
-      <div v-else-if="transcodeAsset?.status === 'PENDING' || transcodeAsset?.status === 'PROCESSING'" class="flex flex-col items-center gap-3 text-center text-zinc-200">
-        <Loader2 :size="32" class="animate-spin text-primary" />
-        <p class="text-sm">{{ progressiveVideo ? '正在准备首段视频…' : '正在准备兼容视频…' }}</p>
-      </div>
-      <div v-show="streamUrl && !loading && !error" ref="containerRef" class="h-full w-full" />
+      <div v-show="streamUrl && !error" ref="containerRef" class="h-full w-full" />
       <div
         v-if="resumePromptSec !== null && streamUrl && !loading && !error"
         class="absolute bottom-16 right-4 z-30 flex max-w-[calc(100%-2rem)] flex-wrap items-center justify-end gap-2 rounded-xl border border-white/15 bg-black/80 px-3.5 py-2 text-xs text-white shadow-lg backdrop-blur"

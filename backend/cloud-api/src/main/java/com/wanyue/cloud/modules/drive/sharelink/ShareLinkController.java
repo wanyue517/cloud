@@ -28,6 +28,24 @@ public class ShareLinkController {
     @org.springframework.beans.factory.annotation.Autowired
     private com.wanyue.cloud.modules.auth.support.JwtTokenProvider jwt;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.drive.DriveService drive;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.drive.preview.MediaStreamController mediaStreams;
+
+    @RequestMapping(value = "/public/shares/{token}/media", method = {RequestMethod.GET, RequestMethod.HEAD})
+    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> publicMedia(
+            @PathVariable String token, @RequestParam(required = false) String password,
+            @RequestParam(required = false) Long nodeId, @RequestHeader HttpHeaders headers,
+            jakarta.servlet.http.HttpServletRequest request) throws java.io.IOException {
+        var access = service.publicLiveAccess(token, password, nodeId);
+        var source = drive.mediaSourceByVerifiedTicket(access.space(), access.node(), access.version());
+        var type = resolveMediaType(source.mimeType(), source.name());
+        if (!"video".equals(type.getType()) && !"audio".equals(type.getType()))
+            throw BizException.notFound("媒体文件不存在");
+        return mediaStreams.streamAuthorizedSource(null, source, source.name(), type.toString(), headers, request);
+    }
+
     public ShareLinkController(ShareLinkService service) {
         this.service = service;
     }
