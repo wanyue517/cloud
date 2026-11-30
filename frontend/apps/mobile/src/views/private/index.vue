@@ -339,7 +339,7 @@ async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0') {
 onMounted(() => {
   unsubVault = onPrivateSessionChange(event => {
     if (event.scope || !['lock','expired'].includes(event.reason)) return
-    if (event.reason === 'expired' && unlocked.value) expiryOpen.value = true
+    if (unlocked.value) expiryOpen.value = true
     wipeAllPrivateMemory()
   })
   stopAppState = onAppStateChange(active => { if (active && unlocked.value && !hasVaultToken()) onVault423() })

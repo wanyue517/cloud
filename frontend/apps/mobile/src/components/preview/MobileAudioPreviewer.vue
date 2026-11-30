@@ -19,6 +19,7 @@ import {
 const props = defineProps<{
   node: DriveNode
   versionId?: string
+  privateMode?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -37,7 +38,7 @@ watch(
     progressReporter.flush()
     progressReporter.reset()
     resumePromptSec.value = null
-    void loadAndPlayAudioNode(props.node, props.versionId)
+    void loadAndPlayAudioNode(props.node, props.versionId, props.privateMode)
     void mobileDriveApi
       .getProgress(spaceId, nodeId)
       .then((saved) => {

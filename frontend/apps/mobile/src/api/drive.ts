@@ -428,8 +428,8 @@ export const mobileDriveApi = {
     }),
 
   // Versions & global search
-  versions: (spaceId: string, nodeId: string) =>
-    request.get<FileVersion[]>(`/v1/spaces/${spaceId}/nodes/${nodeId}/versions`),
+  versions: (spaceId: string, nodeId: string, ordinaryOnly = false) =>
+    request.get<FileVersion[]>(`/v1/spaces/${spaceId}/nodes/${nodeId}/versions`, undefined, ordinaryOnly ? { headers: { 'X-Private-Token': '' }, silent: true } : undefined),
   restoreVersion: (spaceId: string, nodeId: string, versionId: string, revision: number) =>
     request.post<void>(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/versions/${versionId}/restore`,

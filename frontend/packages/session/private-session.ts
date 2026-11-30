@@ -74,6 +74,8 @@ export function getPrivateSpaceToken(spaceId?: string): string | undefined {
   return (spaceId ? valid(scopes.get(spaceId)) : undefined)?.token ?? valid(vault)?.token
 }
 export function hasVaultToken() { return !!valid(vault) }
+export function isTrackedPrivateSpace(spaceId: string) { return privateSpaces.has(spaceId) }
+export function resetPrivateSession() { clearPrivateSpaceToken(); privateSpaces.clear() }
 export function hasPrivateSpaceToken(spaceId: string) { return !!getPrivateSpaceToken(spaceId) }
 export function invalidatePrivateToken(token: string) {
   if (vault?.token === token) remove(vault, 'expired')

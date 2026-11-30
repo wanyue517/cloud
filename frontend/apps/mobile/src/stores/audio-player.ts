@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { hasPrivateSpaceToken, isTrackedPrivateSpace, onPrivateSessionChange } from '@repo/session/private-session'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 
@@ -9,6 +10,7 @@ export interface AudioTrack {
   name: string
   size: number
   mimeType: string
+  sensitive?: boolean
 }
 
 export const AUDIO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
@@ -106,7 +108,9 @@ function revokeAudioObjectUrl() {
   }
 }
 
-export async function loadAndPlayAudioNode(node: DriveNode, versionId?: string) {
+export async function loadAndPlayAudioNode(node: DriveNode, versionId?: string, privateMode = false) {
+  const sensitive = privateMode || node.hidden || isTrackedPrivateSpace(node.spaceId)
+  if (sensitive && !hasPrivateSpaceToken(node.spaceId)) { stopAndCloseAudioPlayer(); return }
   const el = ensureAudioElement()
   if (!el) {
     audioState.error = '当前环境不支持音频播放'
@@ -138,6 +142,7 @@ export async function loadAndPlayAudioNode(node: DriveNode, versionId?: string) 
     name: node.name,
     size: node.size,
     mimeType: node.mimeType,
+    sensitive,
   }
 
   el.pause()
@@ -166,7 +171,8 @@ export async function loadAndPlayAudioNode(node: DriveNode, versionId?: string) 
     }
 
     el.playbackRate = audioState.playbackRate
-    syncMediaSessionMetadata(audioState.track)
+    if (!sensitive) syncMediaSessionMetadata(audioState.track)
+    else clearMediaSession()
     await el.play().catch(() => undefined)
   } catch (err) {
     if (seq !== loadSeq) return
@@ -205,6 +211,7 @@ export function setAudioPlaybackRate(rate: number) {
 }
 
 export function minimizeAudioPlayer() {
+  if (audioState.track?.sensitive) { stopAndCloseAudioPlayer(); return }
   if (audioState.track && (audioState.playing || audioState.currentTime > 0)) {
     audioState.minimized = true
   }
@@ -226,4 +233,17 @@ export function stopAndCloseAudioPlayer() {
   audioState.duration = 0
   audioState.minimized = false
   updateMediaSessionPlaybackState('none')
+  clearMediaSession()
 }
+
+function clearMediaSession() {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  try { navigator.mediaSession.metadata = null } catch { /* unsupported */ }
+  for (const action of ['play','pause','seekbackward','seekforward'] as const) {
+    try { navigator.mediaSession.setActionHandler(action, null) } catch { /* unsupported */ }
+  }
+}
+onPrivateSessionChange(event => {
+  const track = audioState.track
+  if (track?.sensitive && (event.reason === 'lock' || event.reason === 'expired') && (!event.scope || event.scope === track.spaceId)) stopAndCloseAudioPlayer()
+})

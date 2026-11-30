@@ -18,7 +18,17 @@ import {
   syncNativeStatusBar,
 } from '@/native'
 
+import { clearPersistentCache, mobileThumbCache } from '@/lib/thumb-cache'
+import { clearAllOfflineFiles } from '@/native/offline-cache'
+import { stopAndCloseAudioPlayer } from '@/stores/audio-player'
+import { onPrivateSessionChange } from '@repo/session/private-session'
+
+window.addEventListener('cloudlane-session-reset', () => {
+  mobileThumbCache.clear(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
+})
+onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') mobileThumbCache.clear() })
 async function bootstrap() {
+  await clearPersistentCache()
   await hydrateNativeTokenStorage()
   const serverOrigin = await hydrateServerOriginFromNative()
 

@@ -301,6 +301,7 @@ async function handleDownload() {
 
         <MobileAudioPreviewer
           v-else-if="previewKind === 'audio'"
+          :private-mode="privateMode"
           :node="props.node"
           :version-id="props.versionId"
           @toggle-chrome="chromeVisible = !chromeVisible"

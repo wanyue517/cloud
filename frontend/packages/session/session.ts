@@ -1,4 +1,10 @@
 import { request, setApiBaseUrl, setupRequest } from './request'
+import { resetPrivateSession } from './private-session'
+
+function clearSessionState() {
+  resetPrivateSession()
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('cloudlane-session-reset'))
+}
 import {
   clearAccessToken,
   clearRefreshToken,
@@ -57,6 +63,7 @@ export function setupSession(onUnauthorized: () => void, options: SetupSessionOp
     onUnauthorized: () => {
       clearAccessToken()
       clearRefreshToken()
+      clearSessionState()
       onUnauthorized()
     },
   })
@@ -68,5 +75,6 @@ export async function logout() {
   } finally {
     clearAccessToken()
     clearRefreshToken()
+    clearSessionState()
   }
 }

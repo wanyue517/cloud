@@ -38,55 +38,9 @@ export function supportsFileThumbnail(node: {
   return THUMB_SUPPORTED_EXTS.has(ext)
 }
 
-const PERSISTENT_CACHE_NAME = 'cloudlane-mobile-thumbs-v1'
-const PERSISTENT_MAX_ENTRIES = 200
-const PERSISTENT_MAX_BYTES = 5 * 1024 * 1024
-
-function persistentRequestUrl(key: string): string {
-  return `https://cloudlane.local/mobile-thumbs/${encodeURIComponent(key)}`
-}
-
-async function readPersistentBlob(key: string): Promise<Blob | null> {
-  if (typeof window === 'undefined' || !('caches' in window)) return null
-  try {
-    const cache = await window.caches.open(PERSISTENT_CACHE_NAME)
-    const hit = await cache.match(persistentRequestUrl(key))
-    if (!hit) return null
-    const blob = await hit.blob()
-    return blob.size > 0 ? blob : null
-  } catch {
-    return null
-  }
-}
-
-async function writePersistentBlob(key: string, blob: Blob): Promise<void> {
-  if (typeof window === 'undefined' || !('caches' in window)) return
-  if (!blob || blob.size === 0 || blob.size > PERSISTENT_MAX_BYTES) return
-  try {
-    const cache = await window.caches.open(PERSISTENT_CACHE_NAME)
-    const keys = await cache.keys()
-    if (keys.length >= PERSISTENT_MAX_ENTRIES) {
-      const removeCount = Math.max(1, keys.length - PERSISTENT_MAX_ENTRIES + 20)
-      await Promise.all(keys.slice(0, removeCount).map(req => cache.delete(req)))
-    }
-    await cache.put(
-      persistentRequestUrl(key),
-      new Response(blob, {
-        headers: { 'Content-Type': blob.type || 'image/webp' },
-      }),
-    )
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-async function clearPersistentCache(): Promise<void> {
-  if (typeof window === 'undefined' || !('caches' in window)) return
-  try {
-    await window.caches.delete(PERSISTENT_CACHE_NAME)
-  } catch {
-    // ignore
-  }
+// Remove legacy durable thumbnails; cache entries now live only in this process.
+export async function clearPersistentCache(): Promise<void> {
+  if (typeof window !== 'undefined' && 'caches' in window) await window.caches.delete('cloudlane-mobile-thumbs-v1').catch(() => false)
 }
 
 export function createThumbLruCache(
@@ -101,6 +55,7 @@ export function createThumbLruCache(
   const inflight = new Map<string, Promise<string | null>>()
   const missing = new Set<string>()
   let totalBytes = 0
+  let generation = 0
 
   function evictIfNeeded() {
     while (entries.size > maxEntries) {
@@ -144,28 +99,23 @@ export function createThumbLruCache(
       const pending = inflight.get(key)
       if (pending) return pending
 
+      const current = generation
       const task = (async () => {
         try {
-          const persisted = await readPersistentBlob(key)
-          if (persisted) {
-            const url = URL.createObjectURL(persisted)
-            this.set(key, url, persisted.size)
-            return url
-          }
           const blob = await fetcher()
+          if (current !== generation) return null
           if (!blob || blob.size === 0) {
             if (!blob) missing.add(key) // An empty 202 response is still being prepared, not permanently missing.
             return null
           }
-          void writePersistentBlob(key, blob)
           const url = URL.createObjectURL(blob)
           this.set(key, url, blob.size)
           return url
         } catch {
-          missing.add(key)
+          if (current === generation) missing.add(key)
           return null
         } finally {
-          inflight.delete(key)
+          if (current === generation) inflight.delete(key)
         }
       })()
 
@@ -173,6 +123,7 @@ export function createThumbLruCache(
       return task
     },
     clear() {
+      generation++
       for (const entry of entries.values()) {
         revokeFn(entry.url)
       }

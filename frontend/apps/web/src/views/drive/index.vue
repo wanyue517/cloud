@@ -87,7 +87,7 @@ import { roleLabel, type ResourceShareItem } from '@/api/share'
 import { opsApi, type QuickAccessItem, type RecentAccessItem, type UndoTokenReceipt } from '@/api/ops'
 import type { SearchHit } from '@/api/search'
 import { mainFilenameRange, partitionBreadcrumbs } from '@/lib/tree'
-import { getOrFetchThumbnail } from '@/lib/thumb-cache'
+import { getOrFetchThumbnail, clearPreviewCaches } from '@/lib/thumb-cache'
 import { createUploadQueue, statusLabel, type UploadQueueItem } from '@/lib/upload-queue'
 import {
   DEFAULT_TREE_WIDTH,
@@ -339,9 +339,12 @@ function openQuickAccessItem(item: QuickAccessItem) {
 
 function openShared() { closeDrawers(); router.push({ name: 'shared' }) }
 function openRecent() { closeDrawers(); router.push({ name: 'recent' }) }
+function isSensitiveNode(node: DriveNode) { return node.hidden || spaces.value.some(s => s.id === node.spaceId && s.kind === 'PRIVATE') }
 async function markNodePrivate(node: DriveNode) {
   try {
     await opsApi.setHidden(node.spaceId, node.id, true)
+    clearThumbnailMemory()
+    await clearPreviewCaches()
     notice.value = `已将「${node.name}」设为私密（可在个人中心 → 私密设置中查看）`
     await refresh()
     await loadQuickAccess()
@@ -1573,17 +1576,17 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                           <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="showVersions(node)"><History :size="14" /> 历史版本</DropdownMenuItem>
                           <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="replacing = node; replacement?.click()">替换文件</DropdownMenuItem>
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem v-if="node.nodeType === 'FOLDER'" @select="sharingNode = node"><Share2 :size="14" /> 共享给他人…</DropdownMenuItem>
-                          <DropdownMenuItem @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</DropdownMenuItem>
+                          <DropdownMenuItem v-if="node.nodeType === 'FOLDER' && !isSensitiveNode(node)" @select="sharingNode = node"><Share2 :size="14" /> 共享给他人…</DropdownMenuItem>
+                          <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem @select="rename(node)">重命名</DropdownMenuItem>
                           <DropdownMenuItem @select="openTransfer([node])">移动到…</DropdownMenuItem>
                           <DropdownMenuItem @select="openTransfer([node], 'COPY')">复制到…</DropdownMenuItem>
-                          <DropdownMenuItem @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</DropdownMenuItem>
-                          <DropdownMenuItem @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
+                          <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</DropdownMenuItem>
+                          <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
                             {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
                           </DropdownMenuItem>
-                          <DropdownMenuItem @select="pinNode(node, true)"><Pin :size="14" /> 固定到快捷访问</DropdownMenuItem>
+                          <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="pinNode(node, true)"><Pin :size="14" /> 固定到快捷访问</DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem class="text-destructive" @select="selected = new Set([node.id]); deleteSelection()">移到回收站</DropdownMenuItem>
                         </DropdownMenuContent>
@@ -1668,17 +1671,17 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="showVersions(node)"><History :size="14" /> 历史版本</DropdownMenuItem>
                         <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="replacing = node; replacement?.click()">替换文件</DropdownMenuItem>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem v-if="node.nodeType === 'FOLDER'" @select="sharingNode = node"><Share2 :size="14" /> 共享给他人…</DropdownMenuItem>
-                        <DropdownMenuItem @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</DropdownMenuItem>
+                        <DropdownMenuItem v-if="node.nodeType === 'FOLDER' && !isSensitiveNode(node)" @select="sharingNode = node"><Share2 :size="14" /> 共享给他人…</DropdownMenuItem>
+                        <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem @select="rename(node)">重命名</DropdownMenuItem>
                         <DropdownMenuItem @select="openTransfer([node])">移动到…</DropdownMenuItem>
                           <DropdownMenuItem @select="openTransfer([node], 'COPY')">复制到…</DropdownMenuItem>
-                        <DropdownMenuItem @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</DropdownMenuItem>
-                        <DropdownMenuItem @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
+                        <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</DropdownMenuItem>
+                        <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
                           {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
                         </DropdownMenuItem>
-                        <DropdownMenuItem @select="pinNode(node, true)"><Pin :size="14" /> 固定到快捷访问</DropdownMenuItem>
+                        <DropdownMenuItem v-if="!isSensitiveNode(node)" @select="pinNode(node, true)"><Pin :size="14" /> 固定到快捷访问</DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem class="text-destructive" @select="selected = new Set([node.id]); deleteSelection()">移到回收站</DropdownMenuItem>
                       </DropdownMenuContent>
@@ -1698,17 +1701,17 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
               <ContextMenuItem v-if="node.nodeType === 'FILE'" class="gap-2" @select="showVersions(node)"><History :size="14" /> 历史版本</ContextMenuItem>
               <ContextMenuItem v-if="node.nodeType === 'FILE'" class="gap-2" @select="replacing = node; replacement?.click()">替换文件</ContextMenuItem>
               <ContextMenuSeparator class="my-1 h-px bg-border" />
-              <ContextMenuItem v-if="node.nodeType === 'FOLDER'" class="gap-2" @select="sharingNode = node"><Share2 :size="14" /> 共享给他人…</ContextMenuItem>
-              <ContextMenuItem class="gap-2" @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</ContextMenuItem>
+              <ContextMenuItem v-if="node.nodeType === 'FOLDER' && !isSensitiveNode(node)" class="gap-2" @select="sharingNode = node"><Share2 :size="14" /> 共享给他人…</ContextMenuItem>
+              <ContextMenuItem v-if="!isSensitiveNode(node)" class="gap-2" @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</ContextMenuItem>
               <ContextMenuSeparator class="my-1 h-px bg-border" />
               <ContextMenuItem class="gap-2" @select="rename(node)">重命名</ContextMenuItem>
               <ContextMenuItem class="gap-2" @select="openTransfer([node])">移动到…</ContextMenuItem>
               <ContextMenuItem class="gap-2" @select="openTransfer([node], 'COPY')">复制到…</ContextMenuItem>
-              <ContextMenuItem class="gap-2" @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</ContextMenuItem>
-              <ContextMenuItem class="gap-2" @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
+              <ContextMenuItem v-if="!isSensitiveNode(node)" class="gap-2" @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</ContextMenuItem>
+              <ContextMenuItem v-if="!isSensitiveNode(node)" class="gap-2" @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
                 {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
               </ContextMenuItem>
-              <ContextMenuItem class="gap-2" @select="pinNode(node, true)"><Pin :size="14" /> 固定到快捷访问</ContextMenuItem>
+              <ContextMenuItem v-if="!isSensitiveNode(node)" class="gap-2" @select="pinNode(node, true)"><Pin :size="14" /> 固定到快捷访问</ContextMenuItem>
               <ContextMenuSeparator class="my-1 h-px bg-border" />
               <ContextMenuItem class="gap-2 text-destructive" @select="selected = new Set([node.id]); deleteSelection()">移到回收站</ContextMenuItem>
             </ContextMenuContent>

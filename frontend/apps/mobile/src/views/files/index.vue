@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { downloadNode } from '@/lib/download-node'
+import { mobileThumbCache } from '@/lib/thumb-cache'
+import { listOfflineEntries, removeOfflineFile } from '@/native/offline-cache'
+import { audioState, stopAndCloseAudioPlayer } from '@/stores/audio-player'
 import { smoothScrollTo } from '@/lib/motion'
 import { kPage } from 'konsta/vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
@@ -999,6 +1002,13 @@ async function handleNodeAction(item: MobileActionItem) {
       const next = !node.hidden
       try {
         await mobileDriveApi.setHidden(node.spaceId, node.id, next)
+        mobileThumbCache.clear()
+        if (next) {
+          // Directory privacy affects descendants, so conservatively purge cached entries in this space.
+          const entries = listOfflineEntries().filter(e => e.spaceId === node.spaceId && (node.nodeType === 'FOLDER' || e.nodeId === node.id))
+          await Promise.all(entries.map(e => removeOfflineFile(e.nodeId)))
+          if (audioState.track?.spaceId === node.spaceId && (node.nodeType === 'FOLDER' || audioState.track.nodeId === node.id)) stopAndCloseAudioPlayer()
+        }
         showToast(next ? '已设为隐藏' : '已取消隐藏')
         await loadDirectory(true)
       } catch (err) {
