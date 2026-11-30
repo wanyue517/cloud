@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Restore only the components modified by the failed transaction.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 backup=$1
 backend_safe=$2
 shift 2
@@ -16,10 +17,10 @@ for module in "$@"; do
       [[ "$module" != mobile ]] || dest=$root/m
       rsync -a --delete "$backup/$module/" "$dest/" || failed=1 ;;
     backend)
-      if [[ "$backend_safe" == true ]]; then
+      if [[ "$backend_safe" == true ]] && backend_snapshot_compatible "$backup"; then
         cp -p "$backup/api.jar" "$jar.rollback" && mv -f "$jar.rollback" "$jar" && systemctl restart cloudlane-api || failed=1
       else
-        echo "Backend rollback requires operator review: migrations may have changed. Database backup: $backup/database.sql.gz" >&2
+        echo "Backend rollback requires operator review: migration fingerprint missing or different. Database backup: $backup/database.sql.gz" >&2
         failed=1
       fi ;;
     *) failed=1 ;;

@@ -2,6 +2,7 @@
 # Executed on the server through sudo; no git pull or local dependency installation.
 set -euo pipefail
 umask 077
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ "$EUID" == 0 ]]
 stage=$1
 sha=$2
@@ -32,15 +33,14 @@ done
 (( $(free_kb) >= 2097152 + need )) || { echo 'Insufficient disk: need backup and release space plus 2 GiB reserve' >&2; exit 1; }
 backup=$(mktemp -d "$backups/$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}.XXXXXX")
 printf '%s\n' "$sha" > "$backup/target.sha"
+snapshot_metadata "$backup"
 # Complete all snapshots before modifying live files.
 for module in "${modules[@]}"; do
   case "$module" in
     web) mkdir "$backup/web"; rsync -a --exclude='/admin/' --exclude='/m/' --exclude='/manifest.json' --exclude='/Sw.js' --exclude='/sw.js' "$root/" "$backup/web/" ;;
     admin|mobile) dest=$root/admin; [[ "$module" != mobile ]] || dest=$root/m; mkdir "$backup/$module"; rsync -a "$dest/" "$backup/$module/" ;;
     backend)
-      cp -p "$jar" "$backup/api.jar"
-      docker exec cloudlane-mysql-1 sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --single-transaction --quick --no-tablespaces cloudlane' | gzip -c > "$backup/database.sql.gz"
-      gzip -t "$backup/database.sql.gz"
+      snapshot_backend "$backup"
       ;;
   esac
 done
@@ -96,7 +96,6 @@ done > "$tmp"
 mv -f "$tmp" "$state/versions"
 trap - EXIT
 touch "$backup/success"
-# Keep three successful release snapshots; failed snapshots are retained for diagnosis.
-mapfile -t successful < <(find "$backups" -mindepth 2 -maxdepth 2 -type f -name success -printf '%h\n' | sort -r)
-for dir in "${successful[@]:3}"; do rm -rf -- "$dir" || true; done
+# Keep three successful backups per module, plus independent database retention.
+prune_snapshots || echo "Warning: backup retention cleanup incomplete" >&2
 echo "DEPLOY_SUCCESS $sha"

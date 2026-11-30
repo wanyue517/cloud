@@ -1,0 +1,145 @@
+name: Rollback Cloudlane
+
+on:
+  push:
+    branches: [fix/mobile-app-polish]
+    paths:
+      - '.github/rollback-request.json'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'List available snapshots or restore a version'
+        type: choice
+        options: [list, rollback]
+        default: list
+      module:
+        description: 'Component (all requires a complete release snapshot)'
+        type: choice
+        options: [web, admin, mobile, backend, all]
+        default: web
+      version:
+        description: 'Successful backup rank'
+        type: choice
+        options: [latest, second, third]
+        default: latest
+      confirm:
+        description: 'Type ROLLBACK to confirm a restore'
+        type: string
+        default: ''
+      allow_backend:
+        description: 'Acknowledge backend migration compatibility check'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudlane-production
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/fix/mobile-app-polish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Read and validate rollback request
+        id: request
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ inputs.action }}
+          MODULE: ${{ inputs.module }}
+          VERSION: ${{ inputs.version }}
+          CONFIRM: ${{ inputs.confirm }}
+          ALLOW_BACKEND: ${{ inputs.allow_backend }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          e = os.environ
+          if e["EVENT"] == "workflow_dispatch":
+              data = dict(action=e["ACTION"], module=e["MODULE"], version=e["VERSION"],
+                          requestId="manual-"+e["GITHUB_RUN_ID"], confirm=e["CONFIRM"],
+                          allowBackend=e["ALLOW_BACKEND"] == "true")
+          else:
+              with open(".github/rollback-request.json") as f:
+                  data = json.load(f)
+          action = data.get("action")
+          if action == "disabled":
+              print("Rollback request disabled. No SSH connection or production changes.")
+              with open(e["GITHUB_OUTPUT"], "a") as f: f.write("enabled=false\n")
+              raise SystemExit(0)
+          module, version = data.get("module"), data.get("version")
+          request = data.get("requestId")
+          allow = data.get("allowBackend")
+          if action not in ("list", "rollback") or module not in ("web","admin","mobile","backend","all") or version not in ("latest","second","third"):
+              raise SystemExit("Invalid action/module/version")
+          if not isinstance(request, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", request) or not isinstance(allow, bool):
+              raise SystemExit("Invalid requestId/allowBackend")
+          if action == "rollback" and data.get("confirm") != "ROLLBACK":
+              raise SystemExit("Explicit ROLLBACK confirmation required")
+          if action == "rollback" and module in ("backend","all") and not allow:
+              raise SystemExit("Explicit backend acknowledgement required")
+          with open(e["GITHUB_OUTPUT"], "a") as f:
+              for k,v in dict(enabled="true",action=action,module=module,version=version,request=request,allow_backend=str(allow).lower()).items():
+                  f.write(f"{k}={v}\n")
+          PY
+
+      - name: Validate scripts and configure SSH
+        if: steps.request.outputs.enabled == 'true'
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for script in scripts/deploy/*.sh; do bash -n "$script"; done
+          : "${SSH_HOST:?Missing SSH_HOST}"
+          : "${SSH_USER:?Missing SSH_USER}"
+          : "${SSH_KEY:?Missing SSH_KEY}"
+          : "${SSH_KNOWN_HOSTS:?Missing SSH_KNOWN_HOSTS}"
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          ssh-keygen -y -P '' -f ~/.ssh/id_deploy >/dev/null
+          cat > ~/.ssh/config <<EOF
+          Host cloudlane
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port ${SSH_PORT:-22}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 20
+            ServerAliveCountMax 5
+          EOF
+
+      - name: List or restore selected snapshot
+        if: steps.request.outputs.enabled == 'true'
+        env:
+          ACTION: ${{ steps.request.outputs.action }}
+          MODULE: ${{ steps.request.outputs.module }}
+          VERSION: ${{ steps.request.outputs.version }}
+          REQUEST: ${{ steps.request.outputs.request }}
+          ALLOW_BACKEND: ${{ steps.request.outputs.allow_backend }}
+        run: |
+          set -euo pipefail
+          stage=$(ssh cloudlane 'umask 077; mktemp -d /tmp/cloudlane-rollback.XXXXXXXX')
+          [[ "$stage" =~ ^/tmp/cloudlane-rollback\.[A-Za-z0-9]+$ ]]
+          trap 'ssh cloudlane "rm -rf -- $stage" || true' EXIT
+          rsync -az scripts/deploy/ "cloudlane:$stage/"
+          ssh cloudlane "sudo -n bash '$stage/manual-rollback.sh' '$ACTION' '$MODULE' '$VERSION' '$REQUEST' '$ALLOW_BACKEND'"
+
+      - name: Remove SSH credentials
+        if: always()
+        run: rm -f ~/.ssh/id_deploy ~/.ssh/known_hosts ~/.ssh/config
