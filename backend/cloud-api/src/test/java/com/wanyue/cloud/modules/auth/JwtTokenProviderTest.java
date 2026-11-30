@@ -68,6 +68,14 @@ class JwtTokenProviderTest {
     }
 
     @Test
+    void privateMediaTicketBindsServerSessionWithoutExposingPrivateToken() {
+        String ticket = tokens.createMediaStreamTicket(101L, 202L, 303L, 404L, "VIDEO_HLS", 1800L, 505L);
+        assertEquals(Long.valueOf(505L), tokens.verifyMediaStreamTicket(ticket).privateSessionId());
+        String ordinary = tokens.createMediaStreamTicket(101L, 202L, 303L, 404L, "ORIGINAL", 1800L);
+        assertNull(tokens.verifyMediaStreamTicket(ordinary).privateSessionId());
+    }
+
+    @Test
     void mediaStreamTicketIsIsolatedFromAccessTokenAndVerifiesClaims() {
         String ticket = tokens.createMediaStreamTicket(101L, 202L, 303L, 404L, "VIDEO_MP4", 1800L);
         JwtTokenProvider.MediaStreamTicket parsed = tokens.verifyMediaStreamTicket(ticket);

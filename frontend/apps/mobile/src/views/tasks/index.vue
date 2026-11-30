@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { isTrackedPrivateSpace } from '@repo/session/private-session'
+import { spacesState } from '@/stores/spaces'
+function safeTaskName(item: { spaceId: string; name: string }) { return isTrackedPrivateSpace(item.spaceId) || spacesState.spaces.some(s => s.id === item.spaceId && s.kind === 'PRIVATE') ? '私密上传任务' : item.name }
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Pause, Play, RefreshCw, RotateCcw, Trash2, X } from '@lucide/vue'
@@ -63,7 +66,7 @@ async function cancelServerSession(session: UploadSession) {
   try {
     await showConfirmDialog({
       title: '清理未完成上传',
-      message: `确定取消「${session.name}」的服务端断点记录并释放临时分片吗？`,
+      message: `确定取消「${safeTaskName(session)}」的服务端断点记录并释放临时分片吗？`,
       confirmButtonText: '确认清理',
       confirmButtonColor: 'var(--destructive)',
     })
@@ -175,7 +178,7 @@ const sessionLabels: Record<string, string> = {
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
                 <p class="text-xs text-muted-foreground mt-0.5">
                   {{ formatBytes(item.file.size) }} · {{ statusLabel(item.status, item.message) }}
                 </p>
@@ -226,7 +229,7 @@ const sessionLabels: Record<string, string> = {
             class="m-record flex items-center justify-between gap-3"
           >
             <div class="min-w-0 flex-1">
-              <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
+              <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
               <p class="text-xs text-muted-foreground mt-0.5">
                 {{ formatBytes(item.file.size) }} · {{ statusLabel(item.status, item.message) }}
               </p>
@@ -260,7 +263,7 @@ const sessionLabels: Record<string, string> = {
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
                 <p
                   class="text-xs mt-0.5"
                   :class="item.status === 'error' ? 'text-destructive' : 'text-muted-foreground'"
@@ -319,7 +322,7 @@ const sessionLabels: Record<string, string> = {
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <p class="m-record-title truncate text-foreground">{{ session.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ safeTaskName(session) }}</p>
                 <p class="text-xs text-muted-foreground mt-0.5">
                   {{ formatBytes(session.size) }} · 分片 {{ session.received?.length ?? 0 }}/{{ session.chunkCount }} · {{ sessionLabels[session.status] || session.status }}
                 </p>

@@ -30,11 +30,18 @@ const errorText = ref('')
 
 let stopStateWatch: (() => void) | null = null
 let stopPrivateWatch: (() => void) | undefined
-let wasInactive = false
 function updateNativePolicy() { const p = loadSecurityLockPrefs(); void syncNativePrivacy(p.backgroundBlurEnabled || p.appStartupLockEnabled) }
-async function onActive() {
-  if (wasInactive && loadSecurityLockPrefs().appStartupLockEnabled && getAccessToken()) startupLocked.value = true
-  wasInactive = false
+function lockAfterBackground() {
+  const latest = loadSecurityLockPrefs()
+  if (latest.appStartupLockEnabled && getAccessToken()) startupLocked.value = true
+  if (hasVaultToken()) {
+    const token = getPrivateSpaceToken()
+    clearPrivateSpaceToken()
+    if (token) void mobileDriveApi.lockCurrentPrivateSession(token).catch(() => {})
+  }
+}
+async function onActive(event?: Event) {
+  if ((event as CustomEvent<{ backgrounded?: boolean }> | undefined)?.detail?.backgrounded) lockAfterBackground()
   privacyBlurActive.value = false
   // Expiry is checked before uncovering; private sessions are locked on background.
   hasVaultToken()
@@ -59,7 +66,8 @@ async function handlePasswordUnlock() {
   errorText.value = ''
   try {
     // The application lock verifies the password; do not grant access to the private vault as a side effect.
-    await mobileDriveApi.unlockVault(password.value, 15)
+    const result = await mobileDriveApi.unlockVault(password.value, 15)
+    void mobileDriveApi.lockCurrentPrivateSession(result.privateToken).catch(() => {})
     startupLocked.value = false
     password.value = ''
   } catch (err) {
@@ -74,18 +82,12 @@ onMounted(() => {
   updateNativePolicy()
   stopPrivateWatch = onPrivateSessionChange(updateNativePolicy)
   window.addEventListener('cloudlane-native-active', onActive)
+  window.addEventListener('cloudlane-native-background', lockAfterBackground)
   stopStateWatch = onAppStateChange((isActive) => {
-    if (isActive) { void onActive(); return }
-    wasInactive = true
+    // Native foreground event owns the unlock handshake; a permission sheet is not a background transition.
+    if (isActive) return
     const latest = loadSecurityLockPrefs()
     privacyBlurActive.value = latest.backgroundBlurEnabled || latest.appStartupLockEnabled || hasVaultToken()
-    if (latest.appStartupLockEnabled && getAccessToken()) startupLocked.value = true
-    if (hasVaultToken()) {
-      // Local lock is immediate; server revocation is best-effort before suspension.
-      const token = getPrivateSpaceToken()
-      clearPrivateSpaceToken()
-      if (token) void mobileDriveApi.lockCurrentPrivateSession(token).catch(() => {})
-    }
   })
   void checkBiometricAvailability().then(info => { biometricInfo.value = info })
   void onActive()
@@ -94,6 +96,7 @@ onBeforeUnmount(() => {
   stopStateWatch?.()
   stopPrivateWatch?.()
   window.removeEventListener('cloudlane-native-active', onActive)
+  window.removeEventListener('cloudlane-native-background', lockAfterBackground)
 })
 </script>
 

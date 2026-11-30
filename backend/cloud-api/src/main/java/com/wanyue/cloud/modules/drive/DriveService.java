@@ -141,6 +141,11 @@ public class DriveService {
     public NodeAccess resolveNodeAccess(long user, long space, long nodeId, boolean requireWrite, boolean lock) {
         String spaceRole = resolveSpaceRole(user, space, lock);
         if (spaceRole != null) {
+            if (nodeId > 0 && isProtectedMedia(space, nodeId)) {
+                if (!"OWNER".equals(spaceRole)) throw BizException.notFound("无权访问私密文件");
+                String kind = db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space);
+                if (!"PRIVATE".equals(kind)) requireVaultSession(user);
+            }
             NodeAccess access = new NodeAccess(spaceRole, null);
             if (requireWrite && !access.canWrite()) {
                 throw new BizException(HttpStatus.FORBIDDEN, 403, "当前角色仅支持只读访问");
@@ -159,7 +164,7 @@ public class DriveService {
                         + "  AND rs.revoked_at IS NULL AND (rs.expires_at IS NULL OR rs.expires_at > UTC_TIMESTAMP(3)) "
                         + "ORDER BY c.depth ASC LIMIT 1",
                 space, nodeId, user);
-        if (shareRows.isEmpty()) {
+        if (shareRows.isEmpty() || isProtectedMedia(space, nodeId)) {
             throw BizException.notFound("空间不存在或无权访问");
         }
         long rootId = ((Number) shareRows.get(0).get("node_id")).longValue();
@@ -423,7 +428,7 @@ public class DriveService {
         insertClosure(space, id, input.parentId());
         return getNode(space,id,false);
     }
-    private void enqueueSearchEvent(String eventType, long spaceId, long nodeId, Long versionId) {
+    public void enqueueSearchEvent(String eventType, long spaceId, long nodeId, Long versionId) {
         db.update(
                 "INSERT INTO search_outbox(id, event_type, space_id, node_id, version_id, status) VALUES (?, ?, ?, ?, ?, 'PENDING')",
                 IdWorker.getId(), eventType, spaceId, nodeId, versionId);
@@ -1154,6 +1159,18 @@ public class DriveService {
                 enabled ? 1 : 0, space, id);
         db.update("UPDATE file_node SET hidden=? WHERE live_photo_owner_id=? AND space_id=?", enabled ? 1 : 0, id, space);
         if (enabled) {
+            // Explicitly protect every descendant; independent child flags are not reset by unhiding the root.
+            List<Long> protectedIds = db.queryForList("SELECT descendant_id FROM file_node_closure WHERE space_id=? AND ancestor_id=?", Long.class, space, id);
+            for (long child : protectedIds) {
+                if (child != id) db.update("UPDATE file_node SET hidden=TRUE, revision=revision+1 WHERE space_id=? AND id=? AND deleted_at IS NULL", space, child);
+                db.update("DELETE FROM file_favorite WHERE file_id=?", child);
+                db.update("DELETE FROM user_quick_access WHERE node_id=?", child);
+                db.update("DELETE FROM user_recent_access WHERE node_id=?", child);
+                db.update("DELETE FROM search_text_chunk WHERE node_id=?", child);
+                db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", space, child);
+                db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", space, child);
+                enqueueSearchEvent("DELETE", space, child, null);
+            }
             db.update("DELETE FROM file_favorite WHERE file_id=?", id);
             db.update("DELETE FROM user_quick_access WHERE node_id=?", id);
             db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", space, id);
@@ -1168,7 +1185,7 @@ public class DriveService {
     public void favorite(long user,long space,long id,boolean enabled) {
         requireIndependentNode(id);
         access(user,space,true); Node n=getNode(space,id,false);
-        if(n.hidden()) throw BizException.conflict("隐藏文件不能收藏");
+        if(n.hidden() || isProtectedMedia(space, id)) throw BizException.conflict("私密文件不能收藏");
         if(enabled) db.update("INSERT IGNORE INTO file_favorite(user_id,file_id) VALUES (?,?)",user,id);
         else db.update("DELETE FROM file_favorite WHERE user_id=? AND file_id=?",user,id);
     }

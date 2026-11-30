@@ -58,6 +58,7 @@ public class ShareService {
         drive.requireSpaceOwner(user, spaceId, true);
         String kind = db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, spaceId);
         if ("SHARED".equals(kind)) return;
+        if ("PRIVATE".equals(kind)) throw BizException.conflict("请先在私密设置中解除空间保护");
         db.update("UPDATE space SET kind='SHARED', access_version=access_version+1, version=version+1 WHERE id=?", spaceId);
         Integer hasOwner = db.queryForObject(
                 "SELECT COUNT(*) FROM space_member WHERE space_id=? AND user_id=? AND deleted=0",
@@ -270,7 +271,7 @@ public class ShareService {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "仅空间所有者或管理员可共享文件夹");
         }
         DriveModels.Node node = drive.getNode(spaceId, nodeId, false);
-        if (node.hidden()) {
+        if (node.hidden() || drive.isProtectedMedia(spaceId, nodeId)) {
             throw BizException.conflict("隐藏项不能对外共享");
         }
         long targetUser = resolveTargetUser(input.target());

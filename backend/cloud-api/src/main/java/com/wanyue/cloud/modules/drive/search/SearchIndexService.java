@@ -107,10 +107,10 @@ public class SearchIndexService {
         var rows = db.queryForList(
                 "SELECT n.id, n.space_id, n.parent_id, n.name, n.node_type, n.hidden, n.live_photo_owner_id, n.deleted_at, n.current_version_id, "
                         + "COALESCE(b.storage_profile_id, 1) storage_profile_id, b.storage_key, COALESCE(b.size_bytes, 0) size_bytes "
-                        + "FROM file_node n "
+                        + "FROM file_node n JOIN space s ON s.id=n.space_id AND s.kind<>'PRIVATE' "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
-                        + "WHERE n.space_id=? AND n.id=?",
+                        + "WHERE n.space_id=? AND n.id=? AND NOT EXISTS (SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND a.hidden=TRUE)",
                 spaceId, nodeId);
         if (rows.isEmpty()) {
             deleteNodeIndex(nodeId);
@@ -146,7 +146,7 @@ public class SearchIndexService {
     public int rebuildAll() {
         var nodes = db.queryForList(
                 "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
-                        + "WHERE n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' LIMIT 5000");
+                        + "WHERE n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' LIMIT 5000");
         int count = 0;
         for (var n : nodes) {
             reindexNode(((Number) n.get("space_id")).longValue(), ((Number) n.get("id")).longValue());
@@ -158,7 +158,7 @@ public class SearchIndexService {
     public int rebuildBySpace(long spaceId) {
         var nodes = db.queryForList(
                 "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
-                        + "WHERE n.space_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' LIMIT 5000",
+                        + "WHERE n.space_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' LIMIT 5000",
                 spaceId);
         int count = 0;
         for (var n : nodes) {

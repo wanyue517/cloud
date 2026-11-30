@@ -203,7 +203,8 @@ public class PreviewController {
             assetService.resolveReadyAssetPath(resolvedVersion, "VIDEO_MP4");
         }
         Long privateSessionId = drive.mediaTicketSession(uid, space, id);
-        long ttlSeconds = privateSessionId != null ? 120L : 1800L;
+        // Session binding limits actual validity. Keep compatible with long audio playback without repeated ticket renewals.
+        long ttlSeconds = 1800L;
         long expiresAt = java.time.Instant.now().plusSeconds(ttlSeconds).toEpochMilli();
         boolean video = (source.mimeType() != null && source.mimeType().startsWith("video/"))
                 || source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.(mp4|m4v|mov|mkv|avi|webm|ogv)$");

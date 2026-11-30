@@ -66,7 +66,7 @@ public class ShareLinkService {
         drive.requireIndependentNode(nodeId);
         drive.resolveNodeAccess(user, spaceId, nodeId, true, false);
         DriveModels.Node node = drive.getNode(spaceId, nodeId, false);
-        if (node.hidden()) {
+        if (node.hidden() || drive.isProtectedMedia(spaceId, nodeId)) {
             throw BizException.conflict("隐藏文件或文件夹不能创建公开分享链接");
         }
         String token = generateHighEntropyToken();
@@ -144,7 +144,7 @@ public class ShareLinkService {
                 hash);
         if (rows.isEmpty()) throw BizException.notFound("分享链接无效或已失效");
         var row = rows.get(0);
-        if (row.get("disabled_at") != null || Boolean.TRUE.equals(row.get("hidden"))) {
+        if (row.get("disabled_at") != null || Boolean.TRUE.equals(row.get("hidden")) || drive.isProtectedMedia(((Number)row.get("space_id")).longValue(), ((Number)row.get("node_id")).longValue())) {
             throw BizException.notFound("该分享链接已停用");
         }
         Object exp = row.get("expires_at");
@@ -229,7 +229,7 @@ public class ShareLinkService {
         long root = ((Number) link.get("node_id")).longValue();
         long node = fileNodeId == null ? root : fileNodeId;
         Integer inside = db.queryForObject("SELECT COUNT(*) FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id WHERE c.space_id=? AND c.ancestor_id=? AND c.descendant_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL", Integer.class, space, root, node);
-        if (inside == null || inside == 0) throw BizException.notFound("文件不存在或超出分享范围");
+        if (inside == null || inside == 0 || drive.isProtectedMedia(space, node)) throw BizException.notFound("文件不存在或超出分享范围");
         var target = drive.getNode(space, node, false);
         if (!"FILE".equals(target.nodeType()) || target.currentVersionId() == null) throw BizException.notFound("文件不存在");
         return new PublicLiveAccess(((Number) link.get("creator_user_id")).longValue(), space, node, Long.parseLong(target.currentVersionId()));
@@ -255,7 +255,7 @@ public class ShareLinkService {
         Integer inside = db.queryForObject(
                 "SELECT COUNT(*) FROM file_node_closure WHERE space_id=? AND ancestor_id=? AND descendant_id=?",
                 Integer.class, spaceId, rootNodeId, targetFileId);
-        if (inside == null || inside == 0) {
+        if (inside == null || inside == 0 || drive.isProtectedMedia(spaceId, targetFileId)) {
             throw BizException.notFound("文件不存在或超出分享范围");
         }
         // 先查询元数据并释放 JDBC 连接，再执行远程存储读取/物化，避免长时间占用数据库事务连接。

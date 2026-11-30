@@ -11,6 +11,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private FrameLayout cover;
     private boolean active;
+    private boolean wasBackgrounded;
     private boolean protectedBackground() { return getPreferences(MODE_PRIVATE).getBoolean("backgroundProtection", true); }
 
     @Override public void onCreate(android.os.Bundle savedInstanceState) {
@@ -53,11 +54,18 @@ public class MainActivity extends BridgeActivity {
         super.onPause();
     }
 
+    @Override public void onStop() {
+        wasBackgrounded = true;
+        if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('cloudlane-native-background'))", null);
+        super.onStop();
+    }
+
     @Override public void onResume() {
         super.onResume();
         active = true;
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('cloudlane-native-active'))", null);
+            getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:" + wasBackgrounded + "}}))", null);
+            wasBackgrounded = false;
         }
     }
 

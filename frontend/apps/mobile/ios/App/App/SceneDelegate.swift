@@ -4,6 +4,7 @@ import Capacitor
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var privacyCover: UIView?
+    private var wasBackgrounded = false
     static let protectionKey = "cloudlane.native.backgroundProtection"
     private var protected: Bool { UserDefaults.standard.object(forKey: Self.protectionKey) as? Bool ?? true }
 
@@ -26,11 +27,17 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillResignActive(_ scene: UIScene) { coverWindow() }
-    func sceneDidEnterBackground(_ scene: UIScene) { coverWindow() }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        wasBackgrounded = true
+        coverWindow()
+        (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
+    }
     func sceneWillEnterForeground(_ scene: UIScene) { coverWindow() }
     func sceneDidBecomeActive(_ scene: UIScene) {
         // The web layer must first render any startup/vault lock, then acknowledge.
-        (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-active'))", completionHandler: nil)
+        let backgrounded = wasBackgrounded ? "true" : "false"
+        wasBackgrounded = false
+        (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:\(backgrounded)}}))", completionHandler: nil)
     }
 
     func acknowledgePrivacyReady() {

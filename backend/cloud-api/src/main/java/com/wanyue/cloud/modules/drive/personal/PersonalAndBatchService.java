@@ -126,6 +126,7 @@ public class PersonalAndBatchService {
         }
     }
 
+    @Transactional
     public void lockVault(long user) {
         db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", user);
     }
@@ -176,6 +177,10 @@ public class PersonalAndBatchService {
         String next = enabled ? "PRIVATE" : "PERSONAL";
         if (next.equals(kind)) return;
         db.update("UPDATE space SET kind=?, version=version+1, access_version=access_version+1 WHERE id=?", next, spaceId);
+        for (Long nodeId : db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NULL", Long.class, spaceId)) {
+            if (enabled) db.update("DELETE FROM search_text_chunk WHERE node_id=?", nodeId);
+            drive.enqueueSearchEvent(enabled ? "DELETE" : "UPSERT", spaceId, nodeId, null);
+        }
         if (enabled) {
             // 私密空间隔离分享、收藏、快捷访问与最近使用
             db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND disabled_at IS NULL", spaceId);
@@ -347,7 +352,7 @@ public class PersonalAndBatchService {
     @Transactional
     public void recordAccess(long user, long spaceId, long nodeId) {
         String kind = db.queryForObject("SELECT kind FROM space WHERE id=? AND deleted=0", String.class, spaceId);
-        if ("PRIVATE".equals(kind)) return; // 私密空间不进入最近使用记录
+        if ("PRIVATE".equals(kind) || drive.isProtectedMedia(spaceId, nodeId)) return; // 私密内容不进入最近使用记录
         drive.resolveNodeAccess(user, spaceId, nodeId, false, false);
         db.update(
                 "INSERT INTO user_recent_access(id, user_id, space_id, node_id, accessed_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3)) "
@@ -370,6 +375,7 @@ public class PersonalAndBatchService {
         for (var r : rows) {
             long sid = ((Number) r.get("space_id")).longValue();
             long nid = ((Number) r.get("node_id")).longValue();
+            if (drive.isProtectedMedia(sid, nid)) continue;
             try {
                 drive.resolveNodeAccess(user, sid, nid, false, false);
             } catch (BizException ex) {
