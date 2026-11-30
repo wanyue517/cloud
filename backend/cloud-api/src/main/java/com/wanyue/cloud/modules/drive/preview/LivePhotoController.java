@@ -57,7 +57,7 @@ public class LivePhotoController {
                 }
             }
         };
-        return ResponseEntity.ok().cacheControl(CacheControl.noCache().cachePrivate()).contentLength(image.length())
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentLength(image.length())
                 .contentType(MediaType.parseMediaType(source.mimeType()))
                 .header("X-Content-Type-Options", "nosniff")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename(source.name(), StandardCharsets.UTF_8).build().toString())
@@ -78,7 +78,7 @@ public class LivePhotoController {
                 }
             }
         };
-        return ResponseEntity.ok().cacheControl(inline ? CacheControl.noCache().cachePrivate() : CacheControl.noStore()).contentLength(part.length())
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentLength(part.length())
                 .contentType(MediaType.parseMediaType(part.mimeType()))
                 .header("X-Content-Type-Options", "nosniff")
                 .header(HttpHeaders.CONTENT_DISPOSITION, (inline ? ContentDisposition.inline() : ContentDisposition.attachment()).filename(part.name(), StandardCharsets.UTF_8).build().toString())

@@ -118,6 +118,14 @@ public class PersonalAndBatchService {
 
     /** 一键锁定：撤销当前用户全部私密会话。 */
     @Transactional
+    public void lockCurrentPrivateSession(long user) {
+        String token = PrivateTokenFilter.currentToken();
+        if (token != null && !token.isBlank()) {
+            db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND token_hash=? AND revoked_at IS NULL", user,
+                    com.wanyue.cloud.modules.drive.sharelink.ShareLinkService.sha256Hex(token));
+        }
+    }
+
     public void lockVault(long user) {
         db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", user);
     }

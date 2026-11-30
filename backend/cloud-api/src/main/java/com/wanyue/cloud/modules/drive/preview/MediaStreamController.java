@@ -28,7 +28,6 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 
@@ -70,6 +69,9 @@ public class MediaStreamController {
             throw new BizException(HttpStatus.UNAUTHORIZED, 401, "媒体播放链接已过期或无效，请重新打开");
         }
 
+        drive.validateMediaTicket(claims.userId(), claims.spaceId(), claims.nodeId(), claims.privateSessionId());
+        // Derived assets must still belong to a current, accessible node/version.
+        if (!"ORIGINAL".equalsIgnoreCase(claims.assetType())) drive.mediaSourceByVerifiedTicket(claims.spaceId(), claims.nodeId(), claims.versionId());
         Path path = null;
         DriveModels.MediaSource source = null;
         String fileName;
@@ -93,7 +95,7 @@ public class MediaStreamController {
         final DriveModels.MediaSource remoteSource = source;
         boolean head = "HEAD".equals(request.getMethod());
         MediaType mediaType = resolveMediaType(mimeType, fileName);
-        CacheControl cacheControl = CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate();
+        CacheControl cacheControl = CacheControl.noStore();
 
         List<HttpRange> ranges;
         try { ranges = requestHeaders.getRange(); }

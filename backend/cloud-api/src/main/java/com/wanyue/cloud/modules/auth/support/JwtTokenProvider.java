@@ -99,9 +99,15 @@ public class JwtTokenProvider {
         return claims;
     }
 
-    public record MediaStreamTicket(long userId, long spaceId, long nodeId, long versionId, String assetType) {}
+    public record MediaStreamTicket(long userId, long spaceId, long nodeId, long versionId, String assetType, Long privateSessionId) {
+        public MediaStreamTicket(long userId, long spaceId, long nodeId, long versionId, String assetType) { this(userId, spaceId, nodeId, versionId, assetType, null); }
+    }
 
     public String createMediaStreamTicket(long userId, long spaceId, long nodeId, long versionId, String assetType, long ttlSeconds) {
+        return createMediaStreamTicket(userId, spaceId, nodeId, versionId, assetType, ttlSeconds, null);
+    }
+
+    public String createMediaStreamTicket(long userId, long spaceId, long nodeId, long versionId, String assetType, long ttlSeconds, Long privateSessionId) {
         if (userId <= 0 || spaceId <= 0 || nodeId <= 0 || versionId <= 0) {
             throw new IllegalArgumentException("媒体流票据参数无效");
         }
@@ -120,6 +126,7 @@ public class JwtTokenProvider {
                 .claim("nodeId", nodeId)
                 .claim("versionId", versionId)
                 .claim("assetType", normalizedAsset)
+                .claim("privateSessionId", privateSessionId)
                 .signWith(signingKey, Jwts.SIG.HS256)
                 .compact();
     }
@@ -149,6 +156,7 @@ public class JwtTokenProvider {
         if (userId <= 0 || spaceId == null || nodeId == null || versionId == null || assetType == null || assetType.isBlank()) {
             throw new IllegalArgumentException("媒体流票据字段不完整");
         }
-        return new MediaStreamTicket(userId, spaceId.longValue(), nodeId.longValue(), versionId.longValue(), assetType);
+        Number sessionId = claims.get("privateSessionId", Number.class);
+        return new MediaStreamTicket(userId, spaceId.longValue(), nodeId.longValue(), versionId.longValue(), assetType, sessionId == null ? null : sessionId.longValue());
     }
 }

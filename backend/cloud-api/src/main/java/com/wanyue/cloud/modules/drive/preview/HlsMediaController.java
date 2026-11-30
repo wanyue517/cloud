@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.time.Duration;
 
 @RestController
 @RequestMapping("/api/v1/media")
@@ -34,6 +33,7 @@ public class HlsMediaController {
         } catch (JwtException | IllegalArgumentException invalid) {
             throw new BizException(HttpStatus.UNAUTHORIZED, 401, "视频链接已过期，请重新打开");
         }
+        drive.validateMediaTicket(claims.userId(), claims.spaceId(), claims.nodeId(), claims.privateSessionId());
         drive.mediaSourceByVerifiedTicket(claims.spaceId(), claims.nodeId(), claims.versionId());
         if ("FAILED".equals(streaming.status(claims.versionId()).status()))
             throw new BizException(HttpStatus.GONE, 410, "视频处理已中断，请重试");
@@ -52,7 +52,7 @@ public class HlsMediaController {
                     .contentType(MediaType.parseMediaType("application/vnd.apple.mpegurl"))
                     .header("X-Content-Type-Options", "nosniff").body(result.toString());
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate())
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .contentType(MediaType.parseMediaType("video/mp2t"))
                 .header("X-Content-Type-Options", "nosniff").body(new FileSystemResource(path));
     }

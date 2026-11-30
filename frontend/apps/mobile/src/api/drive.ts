@@ -457,6 +457,7 @@ export const mobileDriveApi = {
   unlockVault: (password: string, idleMinutes = 15) =>
     request.post<UnlockPrivateResult>('/v1/me/private/unlock', { password, idleMinutes }),
   lockVault: () => request.post<void>('/v1/me/private/lock'),
+  lockCurrentPrivateSession: (token: string) => request.post<void>('/v1/me/private/lock-current', undefined, { headers: { 'X-Private-Token': token }, silent: true }),
   privateOverview: () => request.get<PrivateOverview>('/v1/me/private/overview', undefined, { silent: true }),
   setSpacePrivate: (spaceId: string, enabled: boolean) =>
     request.put<void>(`/v1/me/private/spaces/${spaceId}`, undefined, { params: { enabled } }),

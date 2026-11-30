@@ -966,8 +966,46 @@ public class DriveService {
         return new Content(path, source.size(), source.name(), source.mimeType(), source.etag());
     }
 
+    /** Privacy follows ancestors as well as the node itself. */
+    public boolean isProtectedMedia(long space, long id) {
+        Long count = db.queryForObject("SELECT COUNT(*) FROM file_node n JOIN space s ON s.id=n.space_id "
+                + "WHERE n.space_id=? AND n.id=? AND n.deleted_at IS NULL AND (s.kind='PRIVATE' OR n.hidden=TRUE OR EXISTS "
+                + "(SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id "
+                + "WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND a.hidden=TRUE))", Long.class, space, id);
+        return count != null && count > 0;
+    }
+
+    /** Bind a ticket to a server-side private session ID, never expose its secret token. */
+    public Long mediaTicketSession(long user, long space, long id) {
+        if (!isProtectedMedia(space, id)) return null;
+        String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
+        if (token == null || token.isBlank()) throw new BizException(HttpStatus.LOCKED, 423, "私密媒体已锁定");
+        String kind = db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space);
+        long scope = "PRIVATE".equals(kind) ? space : 0;
+        var rows = db.queryForList("SELECT p.id FROM private_space_session p JOIN space s ON s.id=? AND s.owner_user_id=p.user_id "
+                + "WHERE p.user_id=? AND p.space_id IN (0, ?) AND p.token_hash=? AND p.revoked_at IS NULL AND p.expires_at>UTC_TIMESTAMP(3)", space, user, scope,
+                com.wanyue.cloud.modules.drive.sharelink.ShareLinkService.sha256Hex(token));
+        if (rows.isEmpty()) throw new BizException(HttpStatus.LOCKED, 423, "私密媒体会话已失效");
+        return ((Number)rows.get(0).get("id")).longValue();
+    }
+
+    /** Validate every Range/HLS request without extending the private idle deadline. */
+    public void validateMediaTicket(long user, long space, long id, Long sessionId) {
+        boolean protectedMedia = isProtectedMedia(space, id);
+        if (!protectedMedia && sessionId == null) {
+            resolveNodeAccess(user, space, id, false, false);
+            return;
+        }
+        if (sessionId == null) throw new BizException(HttpStatus.LOCKED, 423, "私密媒体需要重新授权");
+        String kind = db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space);
+        long scope = "PRIVATE".equals(kind) ? space : 0;
+        Long count = db.queryForObject("SELECT COUNT(*) FROM private_space_session p JOIN space s ON s.id=? AND s.owner_user_id=p.user_id AND s.deleted=0 AND s.status='ACTIVE' "
+                + "WHERE p.id=? AND p.user_id=? AND p.space_id IN (0, ?) AND p.revoked_at IS NULL AND p.expires_at>UTC_TIMESTAMP(3)", Long.class, space, sessionId, user, scope);
+        if (count == null || count == 0) throw new BizException(HttpStatus.LOCKED, 423, "私密媒体会话已失效");
+    }
+
     private void requireHiddenRead(long user, long space, Node node) {
-        if (!node.hidden()) return;
+        if (!node.hidden() && !isProtectedMedia(space, Long.parseLong(node.id()))) return;
         if ("PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) return;
         requireSpaceOwner(user, space, false);
         requireVaultSession(user);

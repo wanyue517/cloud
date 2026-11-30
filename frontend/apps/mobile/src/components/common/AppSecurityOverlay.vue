@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { hasVaultToken, clearPrivateSpaceToken, onPrivateSessionChange } from '@repo/session/private-session'
+import { hasVaultToken, getPrivateSpaceToken, clearPrivateSpaceToken, onPrivateSessionChange } from '@repo/session/private-session'
 import { acknowledgeNativePrivacy, syncNativePrivacy } from '@/native/privacy'
 import IosButton from '@/components/ios/IosButton.vue'
 import { Fingerprint, Lock, ShieldCheck } from '@lucide/vue'
@@ -81,8 +81,9 @@ onMounted(() => {
     if (latest.appStartupLockEnabled && getAccessToken()) startupLocked.value = true
     if (hasVaultToken()) {
       // Local lock is immediate; server revocation is best-effort before suspension.
+      const token = getPrivateSpaceToken()
       clearPrivateSpaceToken()
-      void mobileDriveApi.lockVault().catch(() => {})
+      if (token) void mobileDriveApi.lockCurrentPrivateSession(token).catch(() => {})
     }
   })
   void checkBiometricAvailability().then(info => { biometricInfo.value = info })

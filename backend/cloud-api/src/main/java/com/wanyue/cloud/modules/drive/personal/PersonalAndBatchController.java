@@ -43,6 +43,12 @@ public class PersonalAndBatchController {
         return R.ok(service.unlockVault(user(auth), input));
     }
 
+    @PostMapping("/me/private/lock-current")
+    public R<Void> lockCurrentPrivateSession(Authentication auth) {
+        service.lockCurrentPrivateSession(user(auth));
+        return R.ok();
+    }
+
     @PostMapping("/me/private/lock")
     public R<Void> lockVault(Authentication auth) {
         service.lockVault(user(auth));

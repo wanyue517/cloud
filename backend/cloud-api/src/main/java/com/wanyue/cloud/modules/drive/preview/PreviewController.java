@@ -17,7 +17,6 @@ import org.springframework.web.context.request.WebRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.time.Duration;
 
 @RestController
 @RequestMapping("/api/v1/spaces/{space}/nodes/{id}/preview")
@@ -115,7 +114,7 @@ public class PreviewController {
         if ("LIVE_PHOTO_MP4".equalsIgnoreCase(assetType)) livePhotos.authorizePair(uid, space, id, resolvedVersion);
         Path assetPath = assetService.resolveReadyAssetPath(resolvedVersion, assetType);
         String etag = "\"asset-" + resolvedVersion + "-" + assetType.toUpperCase() + "\"";
-        CacheControl cc = CacheControl.maxAge(Duration.ofHours(1)).cachePrivate();
+        CacheControl cc = drive.isProtectedMedia(space, id) ? CacheControl.noStore() : CacheControl.noCache().cachePrivate();
         if (webRequest.checkNotModified(etag)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(cc).build();
         }
@@ -203,7 +202,8 @@ public class PreviewController {
         if ("VIDEO_MP4".equals(normalizedAsset)) {
             assetService.resolveReadyAssetPath(resolvedVersion, "VIDEO_MP4");
         }
-        long ttlSeconds = 1800L;
+        Long privateSessionId = drive.mediaTicketSession(uid, space, id);
+        long ttlSeconds = privateSessionId != null ? 120L : 1800L;
         long expiresAt = java.time.Instant.now().plusSeconds(ttlSeconds).toEpochMilli();
         boolean video = (source.mimeType() != null && source.mimeType().startsWith("video/"))
                 || source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.(mp4|m4v|mov|mkv|avi|webm|ogv)$");
@@ -213,7 +213,7 @@ public class PreviewController {
         String policy = playbackPolicy.mode();
         boolean directAllowed = "DIRECT".equals(policy)
                 || ("AUTO".equals(policy) && !playbackPolicy.endpoint().isBlank());
-        if (video && "ORIGINAL".equals(normalizedAsset) && !forceProxy && directAllowed) {
+        if (privateSessionId == null && video && "ORIGINAL".equals(normalizedAsset) && !forceProxy && directAllowed) {
             try {
                 String url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true);
                 return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, "AUTO".equals(policy)));
@@ -221,7 +221,9 @@ public class PreviewController {
                 if (!"AUTO".equals(policy)) throw e;
             }
         }
-        String ticket = jwtTokenProvider.createMediaStreamTicket(uid, space, id, resolvedVersion, normalizedAsset, ttlSeconds);
+        String ticket = privateSessionId == null
+                ? jwtTokenProvider.createMediaStreamTicket(uid, space, id, resolvedVersion, normalizedAsset, ttlSeconds)
+                : jwtTokenProvider.createMediaStreamTicket(uid, space, id, resolvedVersion, normalizedAsset, ttlSeconds, privateSessionId);
         String streamUrl = ("VIDEO_HLS".equals(normalizedAsset) ? "/api/v1/media/hls?file=index.m3u8&ticket=" : "/api/v1/media/stream?ticket=")
                 + java.net.URLEncoder.encode(ticket, StandardCharsets.UTF_8);
         return R.ok(new StreamTicketResponse(ticket, streamUrl, ttlSeconds, "PROXY", expiresAt, false, normalizedAsset));
@@ -267,7 +269,7 @@ public class PreviewController {
         var source = drive.mediaSource(uid, space, id, versionId);
         long resolvedVersion = source.versionId();
         String etag = "\"thumb-" + resolvedVersion + "-" + width + "\"";
-        CacheControl cc = CacheControl.maxAge(Duration.ofHours(24)).cachePrivate();
+        CacheControl cc = drive.isProtectedMedia(space, id) ? CacheControl.noStore() : CacheControl.noCache().cachePrivate();
         if (webRequest.checkNotModified(etag)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(cc).build();
         }
