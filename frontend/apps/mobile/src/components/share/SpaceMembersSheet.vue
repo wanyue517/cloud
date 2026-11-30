@@ -117,7 +117,7 @@ async function cancelPendingInvite(id: string) {
     :open="props.open"
     title="空间成员管理"
     :subtitle="props.spaceName"
-    max-height="86vh"
+    height="76dvh" max-height="86dvh"
     @update:open="emit('update:open', $event)"
   >
     <div class="space-y-4 pb-2">

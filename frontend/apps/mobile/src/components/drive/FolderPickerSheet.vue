@@ -195,7 +195,7 @@ function handleConfirm() {
     :open="props.open"
     :title="props.title || (props.mode === 'MOVE' ? '移动到' : '复制到')"
     :subtitle="`目标：${targetPathLabel}`"
-    max-height="86vh"
+    height="76dvh" max-height="86dvh"
     @update:open="emit('update:open', $event)"
   >
     <div class="space-y-3">

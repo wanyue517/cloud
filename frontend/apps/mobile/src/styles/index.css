@@ -196,42 +196,66 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   background: var(--muted);
   color: var(--muted-foreground);
 }
-.ios-sheet {
-  z-index: 11000 !important;
+.ios-sheet-layer {
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.ios-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 40%);
+  touch-action: none;
+}
+.ios-sheet-anchor {
+  position: absolute;
+  inset: 0 0 var(--sheet-keyboard-inset, 0px);
   display: flex;
-  flex-direction: column;
-  border-radius: 30px 30px 0 0 !important;
-  background: var(--glass) !important;
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
-  padding-bottom: var(--safe-bottom);
-  color: var(--foreground);
-  box-shadow: 0 -10px 60px #00000020;
-}
-.ios-sheet > div {
-  max-height: inherit;
-}
-.ios-sheet:not(.ios-sheet-open) {
-  visibility: hidden;
+  align-items: flex-end;
+  justify-content: center;
   pointer-events: none;
 }
 .ios-sheet {
-  transition:
-    translate 340ms var(--motion-ease),
-    transform 340ms var(--motion-ease),
-    visibility 0s linear 340ms;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  height: var(--sheet-height, auto);
+  max-height: min(var(--sheet-max-height, 82dvh), calc(100% - var(--safe-top) - 12px));
+  border-radius: 30px 30px 0 0;
+  background: var(--card);
+  padding-bottom: var(--safe-bottom);
+  color: var(--foreground);
+  box-shadow: 0 -10px 60px #00000020;
+  overflow: hidden;
+  pointer-events: auto;
 }
-.ios-sheet.ios-sheet-open {
-  transition-delay: 0s;
+.ios-sheet-body { overscroll-behavior: contain; overflow-anchor: none; }
+.ios-sheet-motion-enter-active .ios-sheet {
+  transition: transform 320ms cubic-bezier(.22, 1, .36, 1);
+  will-change: transform;
 }
-.ios-sheet-layer > .fixed:not(.k-sheet) {
-  z-index: 10999 !important;
+.ios-sheet-motion-leave-active .ios-sheet {
+  transition: transform 240ms cubic-bezier(.4, 0, .8, .65);
+  will-change: transform;
 }
-.ios-sheet-layer > .fixed:not(.k-sheet),
+.ios-sheet-motion-enter-active .ios-sheet-backdrop,
+.ios-sheet-motion-leave-active .ios-sheet-backdrop {
+  transition: opacity 240ms ease;
+}
+.ios-sheet-motion-enter-from .ios-sheet,
+.ios-sheet-motion-leave-to .ios-sheet {
+  transform: translate3d(0, 100%, 0);
+}
+.ios-sheet-motion-enter-from .ios-sheet-backdrop,
+.ios-sheet-motion-leave-to .ios-sheet-backdrop { opacity: 0; }
 .mobile-feedback > .fixed:not(.k-dialog):not(.k-toast) {
   transition: opacity 280ms var(--motion-ease), visibility 0s linear;
 }
-.ios-sheet-layer > .fixed.invisible:not(.k-sheet),
 .mobile-feedback > .fixed.invisible:not(.k-dialog):not(.k-toast) {
   transition-delay: 0s, 280ms;
 }

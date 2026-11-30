@@ -1,4 +1,13 @@
-import { onBeforeUnmount, watch, type Ref } from 'vue'
+import { onBeforeUnmount, shallowReactive, watch, type Ref } from 'vue'
+export const sheetStack = shallowReactive<symbol[]>([])
+export function registerSheet(id: symbol) {
+  unregisterSheet(id)
+  sheetStack.push(id)
+}
+export function unregisterSheet(id: symbol) {
+  const index = sheetStack.indexOf(id)
+  if (index >= 0) sheetStack.splice(index, 1)
+}
 let locks = 0
 let previousOverflow = ''
 export function useOverlayLock(open: Ref<boolean>) {

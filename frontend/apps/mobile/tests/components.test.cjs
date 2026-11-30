@@ -71,3 +71,28 @@ test('M004: mobile-ui store manages badges and 10-second undo toast lifecycle', 
   assert.equal(undoneToken, 'undo-42')
   assert.equal(store.mobileUi.undo.visible, false)
 })
+
+test('sheet stack follows opening order and removes only the intended layer', async () => {
+  const { sheetStack, registerSheet, unregisterSheet } = await import(pathToFileURL(path.join(mobileRoot, 'src/lib/overlay.ts')).href)
+  const a = Symbol('a'), b = Symbol('b')
+  try {
+    registerSheet(a); registerSheet(b)
+    assert.deepEqual([...sheetStack], [a,b])
+    registerSheet(a)
+    assert.deepEqual([...sheetStack], [b,a])
+    unregisterSheet(b)
+    assert.deepEqual([...sheetStack], [a])
+  } finally { unregisterSheet(a); unregisterSheet(b) }
+})
+test('bottom sheets have one transform transition and stable async list heights', () => {
+  const sheet = fs.readFileSync(path.join(mobileRoot, 'src/components/common/BottomSheet.vue'), 'utf8')
+  const css = fs.readFileSync(path.join(mobileRoot, 'src/styles/index.css'), 'utf8')
+  assert.doesNotMatch(sheet, /<k-sheet|animatedOpen/)
+  assert.match(sheet, /@after-enter="afterEnter"/)
+  assert.match(sheet, /@after-leave="afterLeave"/)
+  assert.match(css, /transform: translate3d\(0, 100%, 0\)/)
+  for (const p of ['drive/FolderPickerSheet.vue', 'drive/VersionsSheet.vue', 'share/SpaceMembersSheet.vue', 'drive/NodeDetailSheet.vue']) {
+    const source = fs.readFileSync(path.join(mobileRoot, 'src/components', p), 'utf8')
+    assert.match(source, /\bheight="\d+dvh"/)
+  }
+})

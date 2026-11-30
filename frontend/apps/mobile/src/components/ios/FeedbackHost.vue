@@ -14,8 +14,11 @@ watch(current, async (dialog, previous) => {
     confirmButtonColor.value = dialog.options.confirmButtonColor
     if (!previous) returnFocus = document.activeElement as HTMLElement
     await nextTick()
+    if (current.value !== dialog) return
     host.value?.querySelector<HTMLElement>('.ios-confirm button')?.focus({ preventScroll: true })
-  } else returnFocus?.focus({ preventScroll: true })
+  } else if (returnFocus?.isConnected && !returnFocus.closest('[inert]') && !returnFocus.matches('input,textarea,[contenteditable="true"]')) {
+    returnFocus.focus({ preventScroll: true })
+  }
 }, { immediate: true })
 function trapFocus(event: KeyboardEvent) {
   if (event.key !== 'Tab' || !current.value) return
