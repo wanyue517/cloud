@@ -73,14 +73,14 @@ watch(() => [props.open, props.node?.spaceId, props.node?.id] as const, () => {
   actionNode.value = null
   detailAncestors.value = []
   if (props.open && props.node) {
-    void loadFavorite(props.node)
+    if (!props.privateMode) void loadFavorite(props.node)
     void fetchSpaces()
   }
 }, { immediate: true })
 onBeforeUnmount(() => { favoriteSequence++; detailSequence++ })
 
 async function toggleFavorite(node: DriveNode) {
-  if (favoriteLoading.value || favoriteSaving.value) return
+  if (props.privateMode || favoriteLoading.value || favoriteSaving.value) return
   if (favoriteFailed.value && !await loadFavorite(node)) return
   const enabled = !favorite.value
   favoriteSaving.value = true
@@ -116,7 +116,7 @@ function showShare(node: DriveNode) {
 function showMore(node: DriveNode) { actionNode.value = node; moreOpen.value = true }
 const actions = computed<MobileActionItem[]>(() => [
   { key: 'download', name: downloading.value ? '正在下载…' : '下载原文件', loading: downloading.value },
-  { key: 'favorite', name: favorite.value ? '取消收藏' : '收藏', loading: favoriteLoading.value || favoriteSaving.value },
+  ...(!props.privateMode ? [{ key: 'favorite', name: favorite.value ? '取消收藏' : '收藏', loading: favoriteLoading.value || favoriteSaving.value }] : []),
   ...(canShare.value ? [{ key: 'share', name: '分享' }] : []),
   { key: 'detail', name: '文件详情' },
   ...(!props.privateMode && props.allowLocate ? [{ key: 'locate', name: '在文件中查看' }] : []),
@@ -143,7 +143,7 @@ async function selectAction(action: MobileActionItem) {
 </script>
 
 <template>
-  <MobilePreviewShell :open="open" :node="node" :siblings="siblings" :favorite="favorite" :favorite-busy="favoriteLoading || favoriteSaving"
+  <MobilePreviewShell :open="open" :node="node" :siblings="siblings" :private-mode="privateMode" :favorite="favorite" :favorite-busy="favoriteLoading || favoriteSaving"
     @close="emit('close')" @select="emit('select', $event)" @toggle-favorite="toggleFavorite" @detail="showDetails" @more="showMore" @share="showShare" />
   <ActionSheet v-model:open="moreOpen" :title="actionNode?.name" :actions="actions" @select="selectAction" />
   <NodeDetailSheet v-model:open="detailOpen" :node="actionNode" :space="space" :ancestors="detailAncestors" :favorite="favorite" :loading="detailLoading" :ephemeral="privateMode" />

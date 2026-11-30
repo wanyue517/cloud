@@ -2,7 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
-import { showToast } from '@/lib/feedback'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
+import { onPrivateSessionChange } from '@repo/session/private-session'
+import { downloadNode } from '@/lib/download-node'
+import { canWriteInRole } from '@repo/drive-core/categories'
 import {
   ChevronRight,
   Eye,
@@ -11,6 +14,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  MoreVertical,
   Plus,
   ShieldCheck,
   Upload,
@@ -25,6 +29,7 @@ import {
 import {
   mobileDriveApi,
   type DriveNode,
+  type Space,
   type PrivateNodeItem,
   type PrivateSpaceItem,
 } from '@/api/drive'
@@ -38,7 +43,10 @@ import {
 } from '@/native'
 import { fetchSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted } from '@/stores/uploads'
-import { EmptyState, MobileShell, SkeletonList } from '@/components/common'
+import { ActionSheet, EmptyState, MobileShell, SkeletonList, type MobileActionItem } from '@/components/common'
+import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
+import VersionsSheet from '@/components/drive/VersionsSheet.vue'
+import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
@@ -94,11 +102,164 @@ const uploadInputRef = ref<HTMLInputElement | null>(null)
 const previewNode = ref<DriveNode | null>(null)
 
 let unsubUpload: (() => void) | null = null
+let unsubVault: (() => void) | undefined
+let privateLoadSeq = 0
+const operationNode = ref<DriveNode | null>(null)
+const menuOpen = ref(false)
+const renameOpen = ref(false)
+const operationBusy = ref(false)
+const pickerOpen = ref(false)
+const transferMode = ref<'MOVE' | 'COPY'>('MOVE')
+const privacyOpen = ref(false)
+const targetSpaces = ref<Space[]>([])
+const pendingTarget = ref<{ targetSpaceId: string; targetParentId: string; targetLabel: string } | null>(null)
+const versionsOpen = ref(false)
+const detailOpen = ref(false)
+const detailPath = ref<DriveNode[]>([])
+const operationSpace = computed<Space | null>(() => targetSpaces.value.find(sp => sp.id === operationNode.value?.spaceId) ??
+  (activeSpace.value && activeSpace.value.id === operationNode.value?.spaceId ? {
+    id: activeSpace.value.id, name: activeSpace.value.name, kind: activeSpace.value.kind, role: 'OWNER',
+    icon: activeSpace.value.icon || '', color: activeSpace.value.color, description: '', sortOrder: 0, ownerName: '',
+  } : null))
+const actions = computed<MobileActionItem[]>(() => {
+  const n = operationNode.value
+  if (!n) return []
+  const items: MobileActionItem[] = []
+  if (n.nodeType === 'FILE' || activeSpace.value) items.push({ key: 'open', name: n.nodeType === 'FILE' ? '预览' : '打开文件夹' })
+  if (n.nodeType === 'FILE') items.push({ key: 'download', name: '下载原文件' })
+  items.push({ key: 'rename', name: '重命名' }, { key: 'move', name: '移动到…' }, { key: 'copy', name: '复制到…' })
+  if (n.nodeType === 'FILE') items.push({ key: 'versions', name: '历史版本' })
+  items.push({ key: 'detail', name: '详情' }, { key: 'delete', name: '移入回收站', danger: true })
+  return items
+})
+const privacyActions = computed<MobileActionItem[]>(() => {
+  const target = targetSpaces.value.find(sp => sp.id === pendingTarget.value?.targetSpaceId)
+  const label = operationNode.value?.nodeType === 'FOLDER' ? '文件夹' : '文件'
+  return [
+    { key: 'HIDDEN', name: `设为隐藏${label}`, subname: '保留私密保护，仅本人普通空间支持', disabled: target?.kind !== 'PERSONAL' || target?.role !== 'OWNER' },
+    { key: 'NORMAL', name: `设为普通${label}`, subname: target?.kind === 'SHARED' ? '共享空间成员将可查看普通内容' : '移出后普通内容可直接查看', danger: true },
+  ]
+})
+let pressTimer: ReturnType<typeof setTimeout> | undefined
+let pressOrigin: {x: number; y: number} | undefined
+let suppressClickUntil = 0
+function clearPress() { if (pressTimer) clearTimeout(pressTimer); pressTimer = undefined; pressOrigin = undefined }
+function openPrivateMenu(node: DriveNode) {
+  if (!unlocked.value || !hasVaultToken() || operationBusy.value) return
+  operationNode.value = node
+  menuOpen.value = true
+}
+function startPress(e: PointerEvent, node: DriveNode) {
+  clearPress()
+  suppressClickUntil = 0
+  if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest('button')) return
+  pressOrigin = { x: e.clientX, y: e.clientY }
+  pressTimer = setTimeout(() => { suppressClickUntil = Date.now() + 900; clearPress(); openPrivateMenu(node) }, 450)
+}
+function movePress(e: PointerEvent) { if (pressOrigin && Math.hypot(e.clientX - pressOrigin.x, e.clientY - pressOrigin.y) > 8) clearPress() }
+function contextMenu(node: DriveNode) { clearPress(); suppressClickUntil = Date.now() + 900; openPrivateMenu(node) }
+function clickPrivateNode(node: DriveNode) { if (Date.now() < suppressClickUntil) return; openPrivateNode(node) }
+async function refreshPrivate() {
+  if (!unlocked.value || !hasVaultToken()) return
+  if (activeSpace.value) await loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value)
+  else await loadOverview()
+}
+function privateError(error: unknown, fallback: string) {
+  if (!handleVaultLockedError(error, () => clearPrivateSpaceToken(), onVault423)) showToast(normalizeErrorMessage(error, fallback))
+}
+async function selectPrivateAction(action: MobileActionItem) {
+  const node = operationNode.value
+  if (!node || !hasVaultToken() || operationBusy.value) return
+  try {
+    switch (action.key) {
+      case 'open': openPrivateNode(node); return
+      case 'download': operationBusy.value = true; await downloadNode(node); showToast('下载已交付保存'); return
+      case 'rename': renameOpen.value = true; return
+      case 'versions': versionsOpen.value = true; return
+      case 'detail':
+        detailPath.value = (await mobileDriveApi.ancestors(node.spaceId, node.id)).filter(n => n.id !== node.id)
+        if (hasVaultToken() && operationNode.value?.id === node.id) detailOpen.value = true
+        return
+      case 'move': case 'copy': {
+        operationBusy.value = true
+        const spaces = await mobileDriveApi.spaces()
+        if (!hasVaultToken() || operationNode.value?.id !== node.id) return
+        targetSpaces.value = spaces.filter(sp => canWriteInRole(sp.role))
+        transferMode.value = action.key === 'move' ? 'MOVE' : 'COPY'
+        pickerOpen.value = true
+        return
+      }
+      case 'delete':
+        try { await showConfirmDialog({ title: '移入回收站', message: `确定移除「${node.name}」？`, confirmButtonText: '移入回收站' }) } catch { return }
+        if (!hasVaultToken()) return
+        operationBusy.value = true
+        await mobileDriveApi.trashNode(node)
+        showToast('已移入回收站')
+        await refreshPrivate()
+    }
+  } catch (error) { privateError(error, '文件操作失败') }
+  finally { operationBusy.value = false }
+}
+async function renamePrivate(name: string) {
+  const node = operationNode.value
+  if (!node || !hasVaultToken() || operationBusy.value) return
+  operationBusy.value = true
+  try {
+    await mobileDriveApi.updateNode(node, name)
+    renameOpen.value = false
+    showToast('已重命名')
+    await refreshPrivate()
+  } catch (error) { privateError(error, '重命名失败') }
+  finally { operationBusy.value = false }
+}
+async function confirmPrivateTransfer(target: { targetSpaceId: string; targetParentId: string; targetLabel: string }) {
+  const node = operationNode.value
+  const source = targetSpaces.value.find(sp => sp.id === node?.spaceId)
+  const destination = targetSpaces.value.find(sp => sp.id === target.targetSpaceId)
+  if (!node || !source || !destination || !hasVaultToken()) return
+  pendingTarget.value = target
+  if (source.kind === 'PRIVATE' && destination.kind !== 'PRIVATE' && source.id !== destination.id) {
+    pickerOpen.value = false
+    privacyOpen.value = true
+  } else await executePrivateTransfer('PRESERVE')
+}
+async function executePrivateTransfer(privacy: 'PRESERVE' | 'HIDDEN' | 'NORMAL') {
+  const node = operationNode.value
+  const target = pendingTarget.value
+  if (!node || !target || !hasVaultToken() || operationBusy.value) return
+  operationBusy.value = true
+  try {
+    await mobileDriveApi.transferNode(node, target.targetSpaceId, target.targetParentId, transferMode.value, privacy)
+    pickerOpen.value = privacyOpen.value = false
+    pendingTarget.value = null
+    showToast(transferMode.value === 'MOVE' ? '已移动' : '已复制')
+    await refreshPrivate()
+  } catch (error) { privateError(error, '移动或复制失败') }
+  finally { operationBusy.value = false }
+}
+function selectPrivacy(action: MobileActionItem) {
+  if (action.key === 'HIDDEN' || action.key === 'NORMAL') void executePrivateTransfer(action.key)
+}
+async function refreshOperationVersion() {
+  await refreshPrivate()
+  if (operationNode.value) {
+    const node = spaceNodes.value.find(n => n.id === operationNode.value?.id)
+    if (node) operationNode.value = node
+    else versionsOpen.value = false
+  }
+}
 
 const privateOnlySpaces = computed(() => privateSpaces.value.filter(s => s.privateEnabled))
 
 function wipeAllPrivateMemory() {
+  privateLoadSeq++
+  clearPress()
   unlocked.value = false
+  menuOpen.value = renameOpen.value = pickerOpen.value = privacyOpen.value = versionsOpen.value = detailOpen.value = false
+  operationNode.value = null
+  pendingTarget.value = null
+  targetSpaces.value = []
+  detailPath.value = []
   privateSpaces.value = []
   hiddenItems.value = []
   activeSpace.value = null
@@ -119,9 +280,11 @@ async function loadOverview() {
     wipeAllPrivateMemory()
     return
   }
+  const seq = ++privateLoadSeq
   loadingOverview.value = true
   try {
     const res = await mobileDriveApi.privateOverview()
+    if (seq !== privateLoadSeq || !hasVaultToken()) return
     privateSpaces.value = res.spaces
     hiddenItems.value = res.items
     unlocked.value = true
@@ -134,6 +297,8 @@ async function loadOverview() {
 }
 
 async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0') {
+  const seq = ++privateLoadSeq
+  if (!hasVaultToken()) return
   activeSpace.value = space
   currentFolderId.value = folderId
   loadingNodes.value = true
@@ -144,6 +309,7 @@ async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0') {
       pageSize: 100,
       hidden: true,
     })
+    if (seq !== privateLoadSeq || !hasVaultToken()) return
     spaceNodes.value = res.items
   } catch (err) {
     if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
@@ -154,6 +320,7 @@ async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0') {
 }
 
 onMounted(() => {
+  unsubVault = onPrivateSessionChange(event => { if (!event.scope && (event.reason === 'lock' || event.reason === 'expired')) wipeAllPrivateMemory() })
   // 安全红线：仅当本地已有有效 vaultToken 时才加载，绝不提前请求任何私密节点
   if (hasVaultToken()) {
     void loadOverview()
@@ -173,10 +340,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubUpload?.()
   unsubUpload = null
-  // 离开页面清空组件内存数据，防止回退看到旧缓存
-  privateSpaces.value = []
-  hiddenItems.value = []
-  spaceNodes.value = []
+  unsubVault?.()
+  wipeAllPrivateMemory()
 })
 
 async function handleUnlock() {
@@ -188,7 +353,7 @@ async function handleUnlock() {
   unlockError.value = ''
   try {
     const res = await mobileDriveApi.unlockVault(password.value, idleMinutes.value)
-    setVaultToken(res.privateToken)
+    setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     password.value = ''
     await loadOverview()
   } catch (err) {
@@ -247,6 +412,7 @@ function openSpace(space: PrivateSpaceItem) {
 }
 
 function exitSpaceBrowser() {
+  privateLoadSeq++
   activeSpace.value = null
   folderTrail.value = []
   spaceNodes.value = []
@@ -480,12 +646,13 @@ function previewHiddenItem(item: PrivateNodeItem) {
         <Transition v-else name="m-fade" mode="out-in">
           <!-- 列表模式 -->
           <div v-if="privateViewMode === 'list'" key="private-list" class="ios-file-list divide-y divide-border overflow-hidden rounded-[22px] border border-border/60 bg-card">
-            <button
+            <div
               v-for="node in spaceNodes"
               :key="node.id"
-              type="button"
+              role="button" tabindex="0"
               class="file-node-row tap-press w-full flex items-center gap-3 min-h-[68px] px-3.5 py-3 text-left active:bg-accent/50"
-              @click="openPrivateNode(node)"
+              @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
+              @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
             >
               <NodeThumb :node="node" variant="list" ephemeral />
               <div class="flex-1 min-w-0">
@@ -494,27 +661,31 @@ function previewHiddenItem(item: PrivateNodeItem) {
                   {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
                 </p>
               </div>
-            </button>
+              <button type="button" class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-accent" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
+                <MoreVertical :size="17" />
+              </button>
+            </div>
           </div>
 
           <!-- 三列网格缩略图模式 -->
           <div v-else key="private-grid" class="grid grid-cols-3 gap-2.5 pt-1">
-            <button
+            <div
               v-for="node in spaceNodes"
               :key="node.id"
-              type="button"
+              role="button" tabindex="0"
               class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border text-left"
               :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
-              @click="openPrivateNode(node)"
+              @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
+              @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
             >
               <div class="relative w-full">
-                <NodeThumb :node="node" variant="grid" ephemeral class="!rounded-none !aspect-[4/3]" />
+                <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" fit="cover" ephemeral class="!rounded-none" />
                 <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white">{{ formatBytes(node.size) }}</span>
               </div>
               <div class="w-full min-w-0 px-2.5 pb-2" :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'">
                 <p class="truncate text-xs font-medium leading-snug text-foreground">{{ node.name }}</p>
               </div>
-            </button>
+            </div>
           </div>
         </Transition>
       </div>
@@ -669,6 +840,14 @@ function previewHiddenItem(item: PrivateNodeItem) {
       </div>
     </div>
 
+    <template v-if="unlocked">
+      <ActionSheet v-model:open="menuOpen" :title="operationNode?.name" :actions="actions" @select="selectPrivateAction" />
+      <RenameDialogSheet v-model:open="renameOpen" mode="rename" :initial-name="operationNode?.name" :is-folder="operationNode?.nodeType === 'FOLDER'" :submitting="operationBusy" @submit="renamePrivate" />
+      <FolderPickerSheet v-model:open="pickerOpen" :mode="transferMode" :source-space-id="operationNode?.spaceId || '0'" :source-parent-id="operationNode?.parentId || '0'" :exclude-node-ids="operationNode ? [operationNode.id] : []" :private-targets="targetSpaces" :submitting="operationBusy" @confirm="confirmPrivateTransfer" />
+      <ActionSheet v-model:open="privacyOpen" :title="transferMode === 'MOVE' ? '移出私密空间' : '复制到普通空间'" :description="pendingTarget?.targetLabel" :actions="privacyActions" @select="selectPrivacy" />
+      <VersionsSheet v-model:open="versionsOpen" :node="operationNode" :space="operationSpace" private-mode @restored="refreshOperationVersion" />
+      <NodeDetailSheet v-model:open="detailOpen" :node="operationNode" :space="operationSpace" :ancestors="detailPath" ephemeral />
+    </template>
     <ManagedMediaPreview
       private-mode
       :allow-public-share="false"

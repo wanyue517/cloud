@@ -270,11 +270,13 @@ export const mobileDriveApi = {
     targetSpaceId: string,
     targetParentId: string,
     mode: 'MOVE' | 'COPY',
+    privacyMode: 'PRESERVE' | 'HIDDEN' | 'NORMAL' = 'PRESERVE',
   ) =>
     request.post<DriveNode>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/transfer`, {
       targetSpaceId,
       targetParentId,
       mode,
+      privacyMode,
       revision: node.revision,
     }),
   trashNode: (node: Pick<DriveNode, 'id' | 'spaceId' | 'revision'>) =>

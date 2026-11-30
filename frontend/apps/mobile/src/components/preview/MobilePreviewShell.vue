@@ -91,6 +91,7 @@ const props = withDefaults(
     versionId?: string
     favorite?: boolean
     favoriteBusy?: boolean
+    privateMode?: boolean
   }>(),
   {
     siblings: () => [],
@@ -364,7 +365,7 @@ async function handleDownload() {
               <ZoomIn :size="22" />
             </button>
           </div>
-          <div class="viewer-actions grid grid-cols-4 gap-1" role="toolbar" aria-label="文件操作">
+          <div class="viewer-actions grid gap-1" :class="privateMode ? 'grid-cols-2' : 'grid-cols-4'" role="toolbar" aria-label="文件操作">
             <button
               type="button"
               class="viewer-action-button"
@@ -380,12 +381,12 @@ async function handleDownload() {
               </span>
             </button>
 
-            <button type="button" class="viewer-action-button" @click="emit('share', props.node)">
+            <button v-if="!privateMode" type="button" class="viewer-action-button" @click="emit('share', props.node)">
               <Share2 :size="22" />
               <span class="text-xs">分享</span>
             </button>
 
-            <button type="button" class="viewer-action-button" :disabled="favoriteBusy" :aria-busy="favoriteBusy" @click="emit('toggle-favorite', props.node)">
+            <button v-if="!privateMode" type="button" class="viewer-action-button" :disabled="favoriteBusy" :aria-busy="favoriteBusy" @click="emit('toggle-favorite', props.node)">
               <Loader2 v-if="favoriteBusy" :size="22" class="animate-spin" /><Star v-else :size="22" :class="props.favorite ? 'text-amber-500 fill-amber-500' : ''" />
               <span class="text-xs">{{ props.favorite ? '已收藏' : '收藏' }}</span>
             </button>

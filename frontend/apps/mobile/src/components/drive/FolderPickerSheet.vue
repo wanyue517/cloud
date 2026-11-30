@@ -6,6 +6,7 @@ import { ChevronRight, Folder, FolderPlus, Users } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode, type Space } from '@/api/drive'
 import { filterWritableSpaces, isFolderPickBlocked } from '@/lib/spaces'
+import { canWriteInRole } from '@repo/drive-core/categories'
 import { visibleSpaces } from '@/stores/spaces'
 import { BottomSheet, EmptyState, SkeletonList } from '@/components/common'
 
@@ -18,6 +19,7 @@ const props = withDefaults(
     excludeNodeIds?: string[]
     title?: string
     submitting?: boolean
+    privateTargets?: Space[]
   }>(),
   {
     sourceParentId: '0',
@@ -46,7 +48,9 @@ const creatingBusy = ref(false)
 
 let fetchSeq = 0
 
-const writableSpaces = computed<Space[]>(() => filterWritableSpaces(visibleSpaces.value))
+const writableSpaces = computed<Space[]>(() => props.privateTargets
+  ? props.privateTargets.filter(s => canWriteInRole(s.role) && (s.kind !== 'PRIVATE' || s.role === 'OWNER'))
+  : filterWritableSpaces(visibleSpaces.value))
 const excludedSet = computed(() => new Set(props.excludeNodeIds))
 
 const currentTargetSpace = computed<Space | null>(
@@ -85,6 +89,8 @@ async function loadFolders() {
       pageSize: 200,
       sort: 'name',
       order: 'asc',
+      folders: true,
+      hidden: Boolean(props.privateTargets && currentTargetSpace.value?.kind === 'PRIVATE'),
     })
     if (seq !== fetchSeq) return
     folders.value = res.items.filter(n => n.nodeType === 'FOLDER')
@@ -99,7 +105,7 @@ async function loadFolders() {
 watch(
   () => props.open,
   opened => {
-    if (!opened) return
+    if (!opened) { fetchSeq++; folders.value = []; breadcrumbs.value = []; newFolderName.value = ''; return }
     creatingFolder.value = false
     newFolderName.value = ''
     const hasSource = writableSpaces.value.some(s => s.id === props.sourceSpaceId)

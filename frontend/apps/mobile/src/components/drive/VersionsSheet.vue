@@ -14,6 +14,7 @@ const props = defineProps<{
   open: boolean
   node: DriveNode | null
   space: Space | null
+  privateMode?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -160,6 +161,7 @@ async function handleRestore(ver: FileVersion) {
       :open="previewOpen"
       :node="props.node"
       :version-id="previewVersionId"
+      :private-mode="privateMode"
       @close="previewOpen = false"
     />
   </BottomSheet>
