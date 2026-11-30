@@ -6,6 +6,8 @@ import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
 import { CheckCircle2, Globe, RotateCcw } from '@lucide/vue'
 import { setApiBaseUrl } from '@repo/session/request'
+import { clearLocalSession } from '@repo/session/session'
+import { clearAllOfflineFiles } from '@/native/offline-cache'
 import { MobileShell } from '@/components/common'
 import {
   buildApiBaseUrl,
@@ -64,12 +66,20 @@ async function handleSave() {
   saving.value = true
   testResult.value = null
   try {
-    const normalized = persistServerOriginLocal(serverInput.value)
+    const previous = getSavedServerOrigin()
+    const normalized = normalizeServerOrigin(serverInput.value)
+    if (normalized !== previous) {
+      // Never forward the old server's authorization or cached files to another origin.
+      await clearAllOfflineFiles()
+      clearLocalSession()
+    }
+    persistServerOriginLocal(normalized)
     await syncServerOriginToNative(normalized)
     setApiBaseUrl(buildApiBaseUrl(normalized))
     serverInput.value = normalized
     showToast(normalized ? `已切换到 ${normalized}` : '已恢复默认同源地址')
-    router.back()
+    if (normalized !== previous) window.location.replace(router.resolve('/auth/login').href)
+    else router.back()
   } catch (err) {
     testResult.value = { ok: false, text: err instanceof Error ? err.message : '保存失败' }
   } finally {
@@ -79,11 +89,7 @@ async function handleSave() {
 
 async function handleReset() {
   serverInput.value = ''
-  persistServerOriginLocal('')
-  await syncServerOriginToNative('')
-  setApiBaseUrl('/api')
-  testResult.value = { ok: true, text: '已恢复默认相对地址（/api）' }
-  showToast('已恢复默认服务器地址')
+  await handleSave()
 }
 </script>
 

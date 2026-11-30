@@ -1,5 +1,3 @@
-import { syncNativePrivacy } from './privacy'
-
 export type BiometryKind = 'face' | 'fingerprint' | 'platform' | 'none'
 
 export interface BiometricAvailability {
@@ -53,7 +51,7 @@ export function saveSecurityLockPrefs(next: Partial<SecurityLockPrefs>): Securit
   } catch {
     // ignore storage errors
   }
-  void syncNativePrivacy(merged.backgroundBlurEnabled || merged.appStartupLockEnabled)
+  void import('./privacy.ts').then(({ syncNativePrivacy }) => syncNativePrivacy(merged.backgroundBlurEnabled || merged.appStartupLockEnabled)).catch(() => {})
   return merged
 }
 
@@ -69,15 +67,15 @@ interface NativeBiometricPluginLike {
 
 function getCapacitorBiometricPlugin(): NativeBiometricPluginLike | null {
   const win = globalThis as unknown as {
-    Capacitor?: { Plugins?: { NativeBiometric?: NativeBiometricPluginLike; BiometricAuth?: NativeBiometricPluginLike } }
+    Capacitor?: { getPlatform?: () => string; Plugins?: { NativeBiometric?: NativeBiometricPluginLike; BiometricAuth?: NativeBiometricPluginLike; LivePhoto?: NativeBiometricPluginLike } }
   }
-  return win.Capacitor?.Plugins?.NativeBiometric ?? win.Capacitor?.Plugins?.BiometricAuth ?? null
+  return win.Capacitor?.Plugins?.NativeBiometric ?? win.Capacitor?.Plugins?.BiometricAuth ?? (win.Capacitor?.getPlatform?.() === 'ios' ? win.Capacitor.Plugins?.LivePhoto : null) ?? null
 }
 
 /**
  * 检测设备是否支持生物识别：
  * 1. 优先检测 Capacitor 原生生物识别插件（FaceID / TouchID / Android BiometricPrompt）
- * 2. Web / PWA 环境下检测平台认证器（PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable）
+ * 2. 仅真实可调用的验证桥接才报告支持；WebAuthn 能力检测不能代替身份验证。
  * 3. 不支持的设备返回 available: false，前端据此隐藏生物识别开关。
  */
 export async function checkBiometricAvailability(): Promise<BiometricAvailability> {
@@ -97,22 +95,7 @@ export async function checkBiometricAvailability(): Promise<BiometricAvailabilit
     }
   }
 
-  try {
-    const pkc = (
-      globalThis as unknown as {
-        PublicKeyCredential?: { isUserVerifyingPlatformAuthenticatorAvailable?: () => Promise<boolean> }
-      }
-    ).PublicKeyCredential
-    if (pkc?.isUserVerifyingPlatformAuthenticatorAvailable) {
-      const ok = await pkc.isUserVerifyingPlatformAuthenticatorAvailable()
-      if (ok) {
-        return { available: true, biometryType: 'platform', label: '设备生物识别' }
-      }
-    }
-  } catch {
-    // unsupported
-  }
-
+  // Platform capability alone does not prove a usable identity verification bridge.
   return { available: false, biometryType: 'none', label: '不支持' }
 }
 

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { isTrackedPrivateSpace } from '@repo/session/private-session'
 import { spacesState } from '@/stores/spaces'
-function safeTaskName(item: { spaceId: string; name: string }) { return isTrackedPrivateSpace(item.spaceId) || spacesState.spaces.some(s => s.id === item.spaceId && s.kind === 'PRIVATE') ? '私密上传任务' : item.name }
+function safeTaskName(item: { spaceId: string; name: string }) { return isTrackedPrivateSpace(item.spaceId) || spacesState.all.some(s => s.id === item.spaceId && s.kind === 'PRIVATE') ? '私密上传任务' : item.name }
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Pause, Play, RefreshCw, RotateCcw, Trash2, X } from '@lucide/vue'

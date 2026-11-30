@@ -4,6 +4,7 @@ import Photos
 import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
+import LocalAuthentication
 
 @objc(LivePhotoPlugin)
 public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
@@ -20,8 +21,32 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "verifyIdentity", returnType: CAPPluginReturnPromise)
     ]
+    @objc func isAvailable(_ call: CAPPluginCall) {
+        let context = LAContext()
+        var error: NSError?
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        call.resolve(["isAvailable": available, "biometryType": context.biometryType == .faceID ? "face" : "fingerprint"])
+    }
+
+    @objc func verifyIdentity(_ call: CAPPluginCall) {
+        let context = LAContext()
+        context.localizedFallbackTitle = ""
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            call.reject("设备生物识别不可用"); return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: call.getString("reason") ?? "验证 Cloudlane 身份") { success, error in
+            DispatchQueue.main.async {
+                if success { call.resolve() }
+                else { call.reject(error?.localizedDescription ?? "生物识别验证失败") }
+            }
+        }
+    }
+
     @objc func setPrivacyProtection(_ call: CAPPluginCall) {
         UserDefaults.standard.set(call.getBool("enabled") ?? true, forKey: SceneDelegate.protectionKey)
         call.resolve()

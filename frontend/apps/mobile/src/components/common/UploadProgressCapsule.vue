@@ -47,7 +47,7 @@ const bottomOffset = computed(() =>
         <div class="flex-1 min-w-0">
           <p class="text-xs font-medium text-foreground truncate">
             <template v-if="currentUploading">
-              正在上传 {{ isTrackedPrivateSpace(currentUploading.spaceId) || spacesState.spaces.some(s => s.id === currentUploading.spaceId && s.kind === 'PRIVATE') ? '私密上传任务' : currentUploading.name }}（{{ activeUploadItems.length }} 项）
+              正在上传 {{ isTrackedPrivateSpace(currentUploading.spaceId) || spacesState.all.some(s => s.id === currentUploading.spaceId && s.kind === 'PRIVATE') ? '私密上传任务' : currentUploading.name }}（{{ activeUploadItems.length }} 项）
             </template>
             <template v-else>
               {{ offlinePausedCount }} 个上传任务因断网暂停

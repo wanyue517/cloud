@@ -1,6 +1,12 @@
 import { request, setApiBaseUrl, setupRequest } from './request'
 import { resetPrivateSession } from './private-session'
 
+export function clearLocalSession() {
+  clearAccessToken()
+  clearRefreshToken()
+  clearSessionState()
+}
+
 function clearSessionState() {
   resetPrivateSession()
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('cloudlane-session-reset'))

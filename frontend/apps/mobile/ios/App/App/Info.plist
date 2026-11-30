@@ -80,5 +80,7 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+    <key>NSFaceIDUsageDescription</key>
+    <string>使用面容 ID 验证 Cloudlane 应用身份。</string>
 </dict>
 </plist>
