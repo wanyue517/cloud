@@ -21,6 +21,7 @@ const props = withDefaults(
     chromeVisible?: boolean
     privateMode?: boolean
     neighbors?: DriveNode[]
+    initialPreview?: Blob
   }>(),
   { chromeVisible: true },
 )
@@ -114,6 +115,9 @@ function revokeCurrentUrl() {
 
 function resetTransform() {
   isInteracting.value = false
+  wasPinching = false
+  startTouches = []
+  liveGestureUntil = 0
   scale.value = 1
   rotateDeg.value = 0
   offsetX.value = 0
@@ -156,7 +160,7 @@ async function loadImage(original = false) {
   const key = cacheKey(node, version)
   const generation = imagePreviewCache.generation()
   if (!original && !props.privateMode && !node.hidden && (!props.versionId || props.versionId === node.currentVersionId)) {
-    const thumbnail = cachedNodeThumbnail(node)
+    const thumbnail = props.initialPreview ?? cachedNodeThumbnail(node)
     if (thumbnail) replaceImage(thumbnail)
   }
   try {
@@ -312,18 +316,9 @@ function onTouchEnd(e: TouchEvent) {
   offsetX.value = cx
   offsetY.value = cy
 
-  // 1x 状态下左右轻滑切换上一张/下一张
-  if (!wasPinching && startTouches.length === 1 && clampedScale <= 1.02 && e.changedTouches.length === 1) {
-    const dx = e.changedTouches[0]!.clientX - startTouches[0]!.x
-    const dy = e.changedTouches[0]!.clientY - startTouches[0]!.y
-    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      if (dx > 0 && props.hasPrev) emit('prev')
-      else if (dx < 0 && props.hasNext) emit('next')
-      return
-    }
-  }
-
-  if (!moved && !wasPinching && Date.now() >= liveGestureUntil) {
+  const tapEligible = !moved && !wasPinching && Date.now() >= liveGestureUntil
+  wasPinching = false
+  if (tapEligible) {
     const now = Date.now()
     if (now - lastTapAt < 260) {
       lastTapAt = 0
@@ -354,6 +349,24 @@ function onTouchEnd(e: TouchEvent) {
   }
 }
 
+// Shell owns paging/dismissal; the image viewer only owns taps, pinch and pan.
+function canPage() { return scale.value <= 1.02 && !wasPinching && Date.now() >= liveGestureUntil }
+function cancelPagingGesture() {
+  clearSingleTapTimer()
+  isInteracting.value = false
+  moved = true
+  startTouches = []
+  lastTouchEndAt = Date.now()
+  lastTapAt = 0
+}
+function onTouchCancel() {
+  cancelPagingGesture()
+  scale.value = Math.min(4, Math.max(1, scale.value))
+  const [x, y] = clampOffsets(scale.value, offsetX.value, offsetY.value)
+  offsetX.value = x
+  offsetY.value = y
+  wasPinching = false
+}
 function onStageClick() {
   // 忽略由触控刚刚派发的合成 click，避免单次轻点触发两次 toggle-chrome 闪烁
   if (Date.now() - lastTouchEndAt < 450) return
@@ -397,17 +410,17 @@ function toggleZoom() {
   }
 }
 
-defineExpose({ rotateLeft, rotateRight, toggleZoom })
+defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture })
 </script>
 
 <template>
   <div
     ref="stageRef"
-    class="viewer-image-stage relative flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden touch-none select-none"
+    class="viewer-image-stage relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden touch-none select-none"
     @touchstart="onTouchStart"
     @touchmove.prevent="onTouchMove"
     @touchend="onTouchEnd"
-    @touchcancel="onTouchEnd"
+    @touchcancel="onTouchCancel"
     @wheel.prevent="onWheel"
     @click="onStageClick"
   >
@@ -421,7 +434,7 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom })
         正在加载图片…
       </div>
 
-      <div v-if="errorText" class="absolute z-10 rounded-xl bg-black/65 p-4 text-center text-white/85 space-y-3" @click.stop>
+      <div v-if="errorText" class="absolute z-10 rounded-xl bg-black/65 p-4 text-center text-white/85 space-y-3" @click.stop @touchstart.stop @touchmove.stop @touchend.stop>
         <p class="text-sm">{{ errorText }}</p>
         <button
           type="button"

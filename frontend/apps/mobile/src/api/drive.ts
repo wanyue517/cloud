@@ -420,11 +420,11 @@ export const mobileDriveApi = {
       entryPath,
       versionId,
     }),
-  thumbnail: (spaceId: string, nodeId: string, width = 240, versionId?: string) =>
+  thumbnail: (spaceId: string, nodeId: string, width = 240, versionId?: string, signal?: AbortSignal) =>
     request.download(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/thumbnail`,
       { width, ...(versionId ? { versionId } : {}) },
-      { silent: true },
+      { silent: true, signal },
     ),
   replaceFile: (node: Pick<DriveNode, 'id' | 'spaceId' | 'parentId' | 'revision'>, file: File) =>
     request.upload(`/v1/spaces/${node.spaceId}/files`, file, {

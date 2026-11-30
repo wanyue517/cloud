@@ -1,0 +1,6 @@
+# Mobile media paging
+
+- The shell owns the three-window pager and animates a single track. Images follow the finger horizontally and snap or rebound; downward drag shrinks the image and fades the backdrop, then closes or rebounds. Pinch and zoomed pan are handled only by the image viewer.
+- Video paging is available on the paused/initializing video surface, the dedicated swipe strip above the player, and previous/next buttons. While playing, horizontal drags on the player retain seek behavior. Vertical drags never close the video; brightness, volume, lock and long-press rate controls remain available.
+- Adjacent ordinary same-space media reuse thumbnails, or request an authorized 480px thumbnail. They do not mount another video player. Protected and historical previews do not reuse speculative neighboring images. A thumbnail is handed to the selected page while its own image/stream loads.
+- Verify on signed iOS and Android devices: slow drag, fast flick, first/last edge, reverse drag, interrupted drag, pinch after drag, zoomed panning, Live Photo hold, swipe down cancel/close, video seek/volume/brightness/lock and repeated paging. No real device validation has been performed by this change.

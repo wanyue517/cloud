@@ -28,6 +28,7 @@ const props = defineProps<{
   node: DriveNode
   versionId?: string
   privateMode?: boolean
+  initialPreview?: Blob
 }>()
 
 defineEmits<{
@@ -65,8 +66,9 @@ const locked = ref(false)
 const dimOpacity = ref(0) // 0..0.65 brightness mask
 const gestureBadge = ref('')
 const resumePromptSec = ref<number | null>(null)
+let progressNode = { spaceId: props.node.spaceId, id: props.node.id }
 const progressReporter = createProgressReporter(
-  (sec) => mobileDriveApi.saveProgress(props.node.spaceId, props.node.id, 'VIDEO', sec),
+  (sec) => mobileDriveApi.saveProgress(progressNode.spaceId, progressNode.id, 'VIDEO', sec),
   { intervalMs: 10_000 },
 )
 
@@ -114,6 +116,9 @@ function destroyPlayer() {
   resumePromptSec.value = null
   clearPoll()
   clearLongPress()
+  gestureTracking = false
+  gestureMode = ''
+  speedBoosting = false
   if (player) {
     try {
       player.destroy()
@@ -384,6 +389,7 @@ async function startVideoFlow(bypassCellular = false) {
   compatibilityPosition = 0
   compatibilityPlaying = false
   destroyPlayer()
+  progressNode = { spaceId: props.node.spaceId, id: props.node.id }
   errorText.value = ''
   transcodeAsset.value = null
 
@@ -433,7 +439,7 @@ watch(
   () => {
     clearPoster()
     if (!props.privateMode && !props.node.hidden && (!props.versionId || props.versionId === props.node.currentVersionId)) {
-      const poster = cachedNodeThumbnail(props.node)
+      const poster = props.initialPreview ?? cachedNodeThumbnail(props.node)
       if (poster) posterUrl.value = URL.createObjectURL(poster)
     }
     locked.value = false
@@ -527,7 +533,20 @@ function onGestureTouchMove(e: TouchEvent) {
   }
 }
 
-function onGestureTouchEnd() {
+// When paused, horizontal drags may page the gallery. Playing video retains
+// the full original gesture surface; its dedicated strip is always available.
+function canPage() {
+  return !locked.value && !rateMenuOpen.value && !speedBoosting && !gestureMode && (!player || player.paused)
+}
+function cancelPagingGesture() {
+  gestureTracking = false
+  clearLongPress()
+  gestureMode = ''
+  gestureBadge.value = ''
+}
+defineExpose({ canPage, cancelPagingGesture })
+
+function onGestureTouchEnd(e?: TouchEvent) {
   gestureTracking = false
   clearLongPress()
   if (speedBoosting && player) {
@@ -538,7 +557,7 @@ function onGestureTouchEnd() {
     if (media) media.playbackRate = restore
     currentRate.value = restore
   }
-  if (gestureMode === 'seek' && player) {
+  if (gestureMode === 'seek' && player && e?.type !== 'touchcancel') {
     player.currentTime = seekTargetSec
   }
   gestureMode = ''
@@ -551,7 +570,7 @@ function onGestureTouchEnd() {
     class="viewer-video-stage relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden"
   >
     <img v-if="posterUrl && !streamReady" :src="posterUrl" alt="" aria-hidden="true"
-      class="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-40" />
+      class="pointer-events-none absolute inset-0 h-full w-full object-contain" />
     <!-- 蜂窝流量提醒 -->
     <div
       v-if="needsCellularConfirm"
@@ -572,7 +591,7 @@ function onGestureTouchEnd() {
     </div>
 
     <!-- 加载中 / 转码轮询 -->
-    <div v-else-if="loading" class="relative flex flex-col items-center gap-2 text-white/80">
+    <div v-else-if="loading" class="relative flex flex-col items-center gap-2 rounded-2xl bg-black/60 p-4 text-white/90">
       <Loader2 :size="28" class="animate-spin text-primary" />
       <p class="text-sm">正在准备视频流…</p>
     </div>
