@@ -81,11 +81,12 @@ function wired() {
   const axios = dependency('axios')
   const client = axios.create({ baseURL: '/api' })
   const shim = new Proxy(axios, { get: (obj,key) => key === 'create' ? () => client : obj[key] })
-  const request = load('packages/session/request.ts', { axios: shim }, {
+  const privateSession = load('packages/session/private-session.ts', {}, { setTimeout, clearTimeout })
+  const request = load('packages/session/request.ts', { axios: shim, '@repo/session/private-session': privateSession }, {
     window: { location: { origin: 'http://local' } }, URL, Blob, setTimeout,
   })
-  const session = load('packages/session/session.ts', { './auth': auth, './request': request })
-  return { auth, request: request.request, session, client, entries }
+  const session = load('packages/session/session.ts', { './auth': auth, './request': request, './private-session': privateSession })
+  return { auth, request: request.request, session, client, entries, privateSession }
 }
 test('shared session refreshes once for concurrent expired requests', async () => {
   const { auth, request, session, client } = wired()
@@ -108,18 +109,24 @@ test('shared session refreshes once for concurrent expired requests', async () =
   assert.equal(auth.getAccessToken(), 'fresh')
 })
 test('logout clears tab credentials and rejected refresh invalidates session', async () => {
-  const { auth, request, session, client } = wired()
+  const { auth, request, session, client, privateSession } = wired()
   let redirects = 0
   session.setupSession(() => redirects++)
   auth.saveAccessToken('token')
+  privateSession.setVaultToken('vault')
+  privateSession.setPrivateSpaceToken('99', 'scope-token')
   client.defaults.adapter = async config => ({ config, status: 200, headers: {}, data: { code: 0, data: true } })
   await session.logout()
   assert.equal(auth.getAccessToken(), null)
+  assert.equal(privateSession.hasVaultToken(), false)
+  assert.equal(privateSession.hasPrivateSpaceToken('99'), false)
   auth.saveAccessToken('revoked')
+  privateSession.setVaultToken('new-vault')
   client.defaults.adapter = async config => ({ config, status: 200, headers: {}, data: { code: 401, msg: 'revoked' } })
   await assert.rejects(request.get('/v1/me'), /revoked/)
   assert.equal(auth.getAccessToken(), null)
   assert.equal(redirects, 1)
+  assert.equal(privateSession.hasVaultToken(), false)
 })
 test('apps never import each other and shared UI has no application aliases', () => {
   function files(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir,e.name)) : [path.join(dir,e.name)]) }
