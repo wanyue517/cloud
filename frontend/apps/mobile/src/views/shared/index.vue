@@ -15,9 +15,11 @@ import {
   type ResourceShareItem,
   type ShareLinkItem,
 } from '@/api/share'
-import { resolveShareLinkStatus } from '@/lib/share-helpers'
+import QRCode from 'qrcode'
+import { getServerOrigin } from '@/native/server-config'
+import { buildMobileShareUrl, resolveShareLinkStatus } from '@/lib/share-helpers'
 import { fetchSpaces } from '@/stores/spaces'
-import { EmptyState, ErrorState, PullRefresh, SkeletonList } from '@/components/common'
+import { BottomSheet, EmptyState, ErrorState, PullRefresh, SkeletonList } from '@/components/common'
 
 type SharedTab = 'received' | 'sent' | 'links'
 
@@ -34,6 +36,39 @@ const loaded = ref(false)
 const refreshing = ref(false)
 const error = ref('')
 const busyId = ref('')
+const linkOpen = ref(false)
+const linkDetails = ref<ShareLinkItem | null>(null)
+const linkUrl = ref('')
+const linkQr = ref('')
+const linkError = ref('')
+const linkLoading = ref(false)
+let recoverSeq = 0
+
+async function openLink(item: ShareLinkItem) {
+  const seq = ++recoverSeq
+  linkDetails.value = item
+  linkUrl.value = ''
+  linkQr.value = ''
+  linkError.value = ''
+  linkLoading.value = true
+  linkOpen.value = true
+  try {
+    const result = await mobileShareApi.recoverShareLink(item.id)
+    if (seq !== recoverSeq) return
+    linkUrl.value = buildMobileShareUrl(getServerOrigin(), result.token)
+    const qr = await QRCode.toDataURL(linkUrl.value, { width: 240, margin: 2 }).catch(() => '')
+    if (seq === recoverSeq) linkQr.value = qr
+  } catch (err) {
+    if (seq === recoverSeq) linkError.value = normalizeErrorMessage(err, '无法恢复分享链接')
+  } finally {
+    if (seq === recoverSeq) linkLoading.value = false
+  }
+}
+
+async function copyLink() {
+  try { await navigator.clipboard.writeText(linkUrl.value); showToast('已复制链接') }
+  catch { showToast('请长按链接手动复制') }
+}
 
 let stopSse: (() => void) | null = null
 let loadSeq = 0
@@ -341,10 +376,10 @@ function linkStatusMeta(item: ShareLinkItem) {
             <span class="m-record-icon text-primary">
               <Link2 :size="20" />
             </span>
-            <div class="min-w-0 flex-1">
+            <button type="button" class="min-w-0 flex-1 text-left" @click="openLink(link)">
               <p class="m-record-title truncate">{{ link.nodeName }}</p>
               <div class="m-record-meta text-muted-foreground mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                <span>{{ link.tokenPrefix }}… · {{ link.hasPassword ? '需提取码' : '免提取码' }}</span>
+                <span>查看链接与二维码 · {{ link.hasPassword ? '需提取码' : '免提取码' }}</span>
                 <span
                   class="rounded-md px-1.5 py-0.5 text-xs font-medium"
                   :class="linkStatusMeta(link).cls"
@@ -355,7 +390,7 @@ function linkStatusMeta(item: ShareLinkItem) {
               <p class="m-record-meta text-muted-foreground mt-1 tabular-nums">
                 浏览 {{ link.viewCount }} · 下载 {{ link.downloadCount }}{{ link.maxDownloads ? `/${link.maxDownloads}` : '' }}
               </p>
-            </div>
+            </button>
             <button
                 v-if="linkStatusMeta(link).active"
                 type="button"
@@ -370,6 +405,16 @@ function linkStatusMeta(item: ShareLinkItem) {
         </div>
       </div>
     </PullRefresh>
+    <BottomSheet v-model:open="linkOpen" title="分享链接" :subtitle="linkDetails?.nodeName">
+      <div v-if="linkLoading" class="py-8 text-center text-sm text-muted-foreground">正在获取链接…</div>
+      <p v-else-if="linkError" class="py-6 text-center text-sm text-muted-foreground">{{ linkError }}</p>
+      <div v-else class="flex flex-col items-center gap-4 pb-3">
+        <img v-if="linkQr" :src="linkQr" alt="分享二维码" class="w-44 h-44 rounded-xl bg-white p-2" />
+        <p class="w-full select-text break-all rounded-xl bg-muted p-3 text-sm">{{ linkUrl }}</p>
+        <p v-if="linkDetails?.hasPassword" class="text-xs text-muted-foreground">请使用创建时设置的提取码。</p>
+        <IosButton block round type="primary" @click="copyLink">复制链接</IosButton>
+      </div>
+    </BottomSheet>
   </k-page>
 </template>
 

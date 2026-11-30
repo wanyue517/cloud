@@ -6,6 +6,8 @@ import com.wanyue.cloud.modules.drive.DriveModels;
 import com.wanyue.cloud.modules.drive.DriveService;
 import com.wanyue.cloud.modules.drive.sharelink.ShareLinkModels.*;
 import com.wanyue.cloud.modules.drive.storage.StorageRouterService;
+import com.wanyue.cloud.modules.drive.storage.SecretCipher;
+import com.wanyue.cloud.modules.drive.preview.ThumbnailService;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -30,6 +32,10 @@ public class ShareLinkService {
     private final JdbcTemplate db;
     private final DriveService drive;
     private final StorageRouterService storageRouter;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SecretCipher secretCipher;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ThumbnailService thumbnails;
 
     public ShareLinkService(JdbcTemplate db, DriveService drive, StorageRouterService storageRouter) {
         this.db = db;
@@ -81,9 +87,9 @@ public class ShareLinkService {
 
         long id = IdWorker.getId();
         db.update(
-                "INSERT INTO share_link(id, space_id, node_id, creator_user_id, token_hash, token_prefix, password_hash, allow_download, max_downloads, expires_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                id, spaceId, nodeId, user, tokenHash, prefix, pwdHash, allowDownload ? 1 : 0, input.maxDownloads(), expiresAt);
+                "INSERT INTO share_link(id, space_id, node_id, creator_user_id, token_hash, token_prefix, token_encrypted, password_hash, allow_download, max_downloads, expires_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                id, spaceId, nodeId, user, tokenHash, prefix, secretCipher.encrypt(token), pwdHash, allowDownload ? 1 : 0, input.maxDownloads(), expiresAt);
         return new CreatedShareLink(
                 String.valueOf(id),
                 token,
@@ -115,6 +121,24 @@ public class ShareLinkService {
                         toIso(r.getObject("disabled_at")),
                         toIso(r.getObject("created_at"))),
                 user);
+    }
+
+    public CreatedShareLink recoverLink(long user, long linkId) {
+        var rows = db.queryForList("SELECT * FROM share_link WHERE id=? AND creator_user_id=?", linkId, user);
+        if (rows.isEmpty()) throw BizException.notFound("分享链接不存在");
+        var row = rows.get(0);
+        String encrypted = (String) row.get("token_encrypted");
+        if (encrypted == null || encrypted.isBlank()) throw BizException.conflict("旧版分享链接无法恢复，请重新创建分享链接");
+        String token = secretCipher.decrypt(encrypted);
+        if (!sha256Hex(token).equals(row.get("token_hash"))) throw BizException.conflict("分享链接无法恢复，请重新创建");
+        return new CreatedShareLink(String.valueOf(linkId), token, "/s/" + token,
+                row.get("password_hash") != null, Boolean.TRUE.equals(row.get("allow_download")) || Integer.valueOf(1).equals(row.get("allow_download")),
+                row.get("max_downloads") == null ? null : ((Number) row.get("max_downloads")).intValue(), toIso(row.get("expires_at")));
+    }
+
+    public Optional<Path> publicThumbnail(String token, String password, Long nodeId, int width) {
+        var access = publicLiveAccess(token, password, nodeId);
+        return thumbnails.getOrGenerateLazy(access.version(), () -> publicContent(token, password, nodeId, false), width);
     }
 
     @Transactional

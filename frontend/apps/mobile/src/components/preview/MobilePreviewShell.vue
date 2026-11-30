@@ -423,8 +423,10 @@ async function handleDownload() {
           </button>
 
           <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium truncate">{{ props.node.name }}</p>
-            <p class="text-xs opacity-70 truncate">{{ counterText }}</p>
+            <template v-if="previewKind !== 'video'">
+              <p class="text-sm font-medium truncate">{{ props.node.name }}</p>
+              <p class="text-xs opacity-70 truncate">{{ counterText }}</p>
+            </template>
           </div>
 
           <button

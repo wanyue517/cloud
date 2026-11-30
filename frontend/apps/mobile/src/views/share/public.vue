@@ -10,7 +10,6 @@ import {
   ChevronRight,
   CloudDownload,
   Download,
-  File,
   LayoutGrid,
   List,
   FolderPlus,
@@ -23,9 +22,10 @@ import { resolvePreviewKind } from '@repo/drive-core/preview-registry'
 import { getAccessToken } from '@repo/session/auth'
 import { mobileShareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
 import { triggerBlobDownload, loadFileViewMode, type FileViewMode } from '@/lib/file-actions'
+import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import { fetchSpaces } from '@/stores/spaces'
-import { BottomSheet, EmptyState, ErrorState, SkeletonList } from '@/components/common'
+import { BottomSheet, EmptyState, ErrorState } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 
 const route = useRoute()
@@ -53,7 +53,10 @@ function toggleViewMode() {
   viewMode.value = viewMode.value === 'list' ? 'grid' : 'list'
   try { localStorage.setItem('cloudlane.mobile.share.view', viewMode.value) } catch { /* storage unavailable */ }
 }
-function thumbNode(node: PublicNode) {
+function loadThumb(id: string, width: number) {
+  return mobileShareApi.publicShareThumbnail(token.value, id, unlockedPassword.value || undefined, width)
+}
+function thumbNode(node: Pick<PublicNode, 'id' | 'name' | 'nodeType' | 'mimeType'>) {
   return { ...node, spaceId: '', nodeType: node.nodeType === 'FOLDER' ? 'FOLDER' as const : 'FILE' as const }
 }
 const folderLoading = ref(false)
@@ -302,7 +305,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
     </header>
 
     <main class="flex-1 min-h-0 flex flex-col">
-      <SkeletonList v-if="loading" :count="5" variant="records" />
+      <DirectoryLoading v-if="loading" label="正在加载分享" />
 
       <ErrorState v-else-if="error || !meta" :message="error || '分享链接已失效'" @retry="loadMeta" />
 
@@ -343,11 +346,11 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       </div>
 
       <!-- 已解锁：单文件展示 -->
-      <div v-else-if="meta.nodeType !== 'FOLDER'" class="flex-1 flex flex-col items-center justify-center px-5 py-8">
+      <div v-else-if="meta.nodeType !== 'FOLDER'" class="flex-1 flex flex-col items-center px-4 py-6">
         <div class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 space-y-4 shadow-xs text-center">
-          <span class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-            <File :size="28" />
-          </span>
+          <div class="mx-auto w-40">
+            <NodeThumb :node="thumbNode({ id: meta.nodeId, name: meta.nodeName, nodeType: meta.nodeType, mimeType: meta.mimeType })" variant="grid" public-share :load-public-thumbnail="width => loadThumb(meta!.nodeId, width)" />
+          </div>
 
           <div class="space-y-1">
             <h2 class="text-base font-semibold text-foreground break-all">{{ meta.nodeName }}</h2>
@@ -394,7 +397,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 
       <!-- 已解锁：文件夹层级浏览 -->
       <div v-else class="flex-1 flex flex-col">
-        <div class="border-b border-border bg-card/80 px-4 py-3 flex items-center justify-between gap-2">
+        <div class="mx-4 mt-4 rounded-2xl border border-border bg-card p-4 flex items-center justify-between gap-2">
           <div class="min-w-0">
             <p class="text-sm font-semibold truncate text-foreground">{{ meta.nodeName }}</p>
             <p class="text-xs text-muted-foreground">
@@ -427,11 +430,11 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           </template>
         </nav>
 
-        <SkeletonList v-if="folderLoading" :count="5" variant="records" />
+        <DirectoryLoading v-if="folderLoading" />
         <EmptyState v-else-if="folderNodes.length === 0" title="当前共享目录为空" />
         <div v-else-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
           <div v-for="node in folderNodes" :key="node.id" class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50" role="button" tabindex="0" :aria-label="node.name" @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)" @keydown.enter.self.prevent="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)">
-            <NodeThumb :node="thumbNode(node)" variant="list" public-share />
+            <NodeThumb :node="thumbNode(node)" variant="list" public-share :load-public-thumbnail="width => loadThumb(node.id, width)" />
             <div class="flex-1 min-w-0">
               <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
               <p class="text-xs text-muted-foreground mt-0.5 truncate">{{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}</p>
@@ -442,7 +445,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
           <div v-for="node in folderNodes" :key="node.id" class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none" :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'" role="button" tabindex="0" :aria-label="node.name" @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)" @keydown.enter.self.prevent="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)">
             <div class="relative">
-              <NodeThumb :node="thumbNode(node)" variant="grid" aspect-ratio="4:3" public-share class="!rounded-none" />
+              <NodeThumb :node="thumbNode(node)" variant="grid" aspect-ratio="4:3" public-share :load-public-thumbnail="width => loadThumb(node.id, width)" class="!rounded-none" />
               <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white backdrop-blur-sm">{{ formatBytes(node.size) }}</span>
               <button v-if="node.nodeType === 'FILE' && meta.allowDownload" type="button" class="absolute top-1 right-1 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/85 text-foreground shadow-xs" aria-label="下载" @click.stop="downloadItem(node)"><Download :size="14" /></button>
             </div>

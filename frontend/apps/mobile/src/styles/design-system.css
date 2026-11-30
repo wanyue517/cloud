@@ -52,6 +52,8 @@
 .ios-list-group ul { border-radius:var(--m-radius-card) !important; }
 .ios-settings-row,.ios-settings-row a,.ios-settings-row button { min-height:var(--m-settings-row); }
 .ios-settings-row { font-size:var(--m-font-body); }
+.me-menu-group .ios-settings-row :is(button,a):active { background-color: transparent !important; }
+.me-menu-group .ios-settings-row :is(button,a) { -webkit-tap-highlight-color: transparent; }
 .ios-sheet .version-preview-button > span { width:var(--m-icon-visual); height:var(--m-icon-visual); }
 :is(.mobile-app,.ios-sheet) :is(.m-record,.m-record-row) :where(p).text-sm { font-size:var(--m-font-body); }
 :is(.mobile-app,.ios-sheet) :is(.m-record,.m-record-row) :where(p,span).text-xs { font-size:var(--m-font-meta); }

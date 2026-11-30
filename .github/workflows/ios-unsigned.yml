@@ -10,6 +10,7 @@ on:
       - 'frontend/pnpm-lock.yaml'
       - 'frontend/pnpm-workspace.yaml'
       - 'frontend/package.json'
+      - 'frontend/apps/mobile/ios/**'
       - 'scripts/build-ios-unsigned.py'
       - '.github/workflows/ios-unsigned.yml'
 

@@ -236,14 +236,7 @@ async function confirmPcLogin() {
         v-else
         class="w-full max-w-sm space-y-4"
       >
-        <div class="text-center space-y-1.5">
-          <h2 class="text-base font-semibold text-foreground">扫一扫登录电脑端</h2>
-          <p class="text-xs text-muted-foreground">
-            将电脑端 Cloudlane 登录二维码放入取景框
-          </p>
-        </div>
-
-        <div class="relative overflow-hidden rounded-3xl bg-black aspect-[3/4]">
+        <div class="relative mx-auto w-full max-w-[320px] overflow-hidden rounded-3xl bg-black aspect-square">
           <video v-if="scanning" ref="videoRef" autoplay playsinline muted class="h-full w-full object-cover" />
           <div v-if="startingCamera" class="absolute inset-0 flex flex-col items-center justify-center gap-3 text-white/80" role="status">
             <Loader2 :size="28" class="animate-spin" />

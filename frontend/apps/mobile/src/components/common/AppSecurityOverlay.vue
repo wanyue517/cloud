@@ -10,6 +10,7 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi } from '@/api/drive'
 import {
   authenticateBiometric,
+  getNativePlatform,
   checkBiometricAvailability,
   loadSecurityLockPrefs,
   mobileCapabilities,
@@ -85,11 +86,15 @@ onMounted(() => {
   window.addEventListener('cloudlane-native-background', lockAfterBackground)
   stopStateWatch = onAppStateChange((isActive) => {
     // Native foreground event owns the unlock handshake; a permission sheet is not a background transition.
-    if (isActive) return
+    if (isActive) {
+      // Android uses the Capacitor event as a fallback; iOS waits for the native background flag.
+      if (getNativePlatform() !== 'ios') void onActive()
+      return
+    }
     const latest = loadSecurityLockPrefs()
     privacyBlurActive.value = latest.backgroundBlurEnabled || latest.appStartupLockEnabled || hasVaultToken()
   })
-  void checkBiometricAvailability().then(info => { biometricInfo.value = info })
+  void checkBiometricAvailability().then(info => { biometricInfo.value = info }).catch(() => {})
   void onActive()
 })
 onBeforeUnmount(() => {

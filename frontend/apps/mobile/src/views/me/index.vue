@@ -109,12 +109,11 @@ async function handleLogout() {
       <button
         v-if="mobileCapabilities.isNative"
         type="button"
-        class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary active:bg-primary/20"
+        class="inline-flex h-10 w-10 items-center justify-center rounded-full text-foreground"
         aria-label="扫一扫登录 PC"
         @click="router.push('/qr-confirm')"
       >
-        <QrCode :size="14" />
-        <span>扫一扫</span>
+        <QrCode :size="23" />
       </button>
     </template>
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
@@ -123,7 +122,7 @@ async function handleLogout() {
         <!-- 用户资料卡片 -->
         <button
           type="button"
-          class="tap-press w-full flex items-center gap-3.5 m-panel text-left active:bg-accent/50"
+          class="w-full flex items-center gap-3.5 m-panel text-left"
           @click="router.push('/settings/profile')"
         >
           <div class="h-14 w-14 rounded-full bg-primary/15 text-primary flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">

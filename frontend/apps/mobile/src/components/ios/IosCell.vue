@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { kListItem } from 'konsta/vue'
 import { useRouter } from 'vue-router'
-defineProps<{
+const props = defineProps<{
   title?: string
   label?: string
   value?: string | number
@@ -11,6 +11,12 @@ defineProps<{
   center?: boolean
 }>()
 const router = useRouter()
+function navigate(event: MouseEvent) {
+  const target = event.currentTarget as HTMLElement | null
+  target?.blur()
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  if (props.to) void router.push(props.to)
+}
 </script>
 <template>
   <k-list-item
@@ -22,7 +28,7 @@ const router = useRouter()
     link-component="button"
     class="ios-settings-row"
     media-class="ios-settings-media"
-    @click="to && router.push(to)"
+    @click="navigate"
   >
     <template v-if="$slots.icon" #media
       ><span class="ios-settings-icon"><slot name="icon" /></span

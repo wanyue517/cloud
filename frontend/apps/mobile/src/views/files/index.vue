@@ -72,13 +72,13 @@ import {
   FloatingActionButton,
   InfiniteList,
   PullRefresh,
-  SkeletonList,
   type MobileActionItem,
 } from '@/components/common'
 import CapturePreviewSheet from '@/components/drive/CapturePreviewSheet.vue'
 import CreateActionSheet from '@/components/drive/CreateActionSheet.vue'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
+import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import SortSheet from '@/components/drive/SortSheet.vue'
@@ -1444,7 +1444,7 @@ async function confirmTrashNode(node: DriveNode) {
     </Transition>
 
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <SkeletonList v-if="initialLoading" :count="7" :variant="viewMode" />
+      <DirectoryLoading v-if="initialLoading" />
       <ErrorState v-else-if="error" :message="error" @retry="loadDirectory(true)" />
       <EmptyState
         v-else-if="!currentSpace"

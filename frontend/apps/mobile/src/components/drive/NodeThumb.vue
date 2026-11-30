@@ -26,6 +26,7 @@ const props = withDefaults(
     ephemeral?: boolean
     /** Public shares must not use authenticated thumbnail caches or endpoints. */
     publicShare?: boolean
+    loadPublicThumbnail?: (width: number) => Promise<Blob>
   }>(),
   {
     variant: 'list',
@@ -101,7 +102,7 @@ function revokeEphemeralUrl() {
   }
 }
 
-const canThumb = computed(() => !props.publicShare && supportsFileThumbnail(props.node))
+const canThumb = computed(() => (!props.publicShare || !!props.loadPublicThumbnail) && supportsFileThumbnail(props.node))
 
 const isVideo = computed(() => {
   if (props.node.nodeType !== 'FILE') return false
@@ -154,9 +155,9 @@ async function loadThumb() {
   if (!canThumb.value || !visible.value) return
   const sequence = ++loadSequence
   const width = getMobileThumbWidth(networkPrefs, networkStatus)
-  if (props.ephemeral) {
+  if (props.ephemeral || props.publicShare) {
     try {
-      const blob = await fetchThumbnail(width)
+      const blob = props.publicShare ? await props.loadPublicThumbnail?.(width) : await fetchThumbnail(width)
       if (!disposed && sequence === loadSequence && blob && blob.size > 0) {
         revokeEphemeralUrl()
         ephemeralObjectUrl = URL.createObjectURL(blob)
@@ -183,7 +184,7 @@ async function loadThumb() {
 // Restore cached bytes synchronously during setup, before the first DOM render.
 showCached()
 const unsubscribeClear = mobileThumbCache.onClear(() => {
-  if (props.ephemeral) return
+  if (props.ephemeral || props.publicShare) return
   loadSequence++
   clearTimeout(thumbnailRetry)
   releaseDisplayed()
