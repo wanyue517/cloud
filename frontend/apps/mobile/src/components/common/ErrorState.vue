@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { AlertCircle, RefreshCw } from '@lucide/vue'
+import { RefreshCw } from '@lucide/vue'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import IosButton from '@/components/ios/IosButton.vue'
 
 withDefaults(
@@ -22,9 +23,7 @@ const emit = defineEmits<{
 
 <template>
   <div role="alert" class="flex flex-col items-center justify-center py-14 px-6 text-center">
-    <div class="w-12 h-12 rounded-2xl bg-destructive/10 text-destructive flex items-center justify-center mb-3">
-      <AlertCircle :size="24" />
-    </div>
+    <CloudIllustration kind="error" class="size-24 mb-2" />
     <p class="text-sm font-medium text-foreground">{{ title }}</p>
     <p class="mt-1 text-xs text-muted-foreground max-w-xs">{{ message }}</p>
     <IosButton variant="outline" size="sm" class="mt-4" @click="emit('retry')">

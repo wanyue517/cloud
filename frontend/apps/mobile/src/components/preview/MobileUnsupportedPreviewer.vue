@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
-import { Download, ExternalLink, FileQuestion } from '@lucide/vue'
+import { Download, ExternalLink } from '@lucide/vue'
 import { formatBytes, formatDateTime } from '@repo/drive-core/format'
 import { getExtension } from '@repo/drive-core/preview-registry'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
@@ -55,9 +56,7 @@ async function handleOpenExternal() {
       class="rounded-2xl border border-border bg-card p-6 w-full max-w-xs space-y-3 shadow-xs"
       @click.stop
     >
-      <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-        <FileQuestion :size="28" />
-      </div>
+      <CloudIllustration kind="unsupported" class="mx-auto size-20" />
 
       <p class="text-base font-semibold text-foreground break-all">{{ props.node.name }}</p>
       <p class="text-xs text-muted-foreground">暂不支持在线预览此格式，可下载后使用本地应用打开</p>

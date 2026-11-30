@@ -1650,3 +1650,8 @@
 .grid .file-item.folder-item:hover:not(.selected):not(.is-drop-target) { background:var(--muted); }
 .grid .folder-item .filename { text-align:center; }
 .file-collection.grid { grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr)); gap:12px; }
+
+.file-icon.illustrated-file { background:transparent; box-shadow:none; }
+.file-icon .file-type-illustration { width:100%; height:100%; }
+.grid .file-icon .file-type-illustration { width:78%; height:78%; max-width:108px; }
+.drive-empty .cloud-illustration { width:112px; height:112px; }

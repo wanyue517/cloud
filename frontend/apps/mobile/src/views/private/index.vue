@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
@@ -18,7 +19,6 @@ import {
   Lock,
   MoreVertical,
   Plus,
-  ShieldCheck,
   Upload,
 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -544,9 +544,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
         @submit.prevent="handleUnlock"
       >
         <div class="flex flex-col items-center text-center gap-2">
-          <span class="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-            <ShieldCheck :size="28" />
-          </span>
+          <CloudIllustration kind="vault" class="size-20" />
           <h2 class="text-base font-semibold text-foreground">解锁私密保险箱</h2>
           <p class="text-xs text-muted-foreground">
             私密空间与隐藏文件独立隔离，未解锁前绝不加载或缓存任何内容。

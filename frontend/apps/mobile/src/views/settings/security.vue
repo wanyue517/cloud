@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { onMounted, reactive, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog } from '@/lib/feedback'
-import { Eye, EyeOff, Fingerprint, Laptop, RefreshCw, Shield, Smartphone, Trash2 } from '@lucide/vue'
+import { Eye, EyeOff, Fingerprint, RefreshCw, Shield, Trash2 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
@@ -258,10 +259,7 @@ function clientBadge(clientType: string): string {
             :key="item.id"
             class="m-record flex items-center gap-3"
           >
-            <div class="h-10 w-10 rounded-xl bg-muted text-foreground flex items-center justify-center shrink-0">
-              <Smartphone v-if="isMobileClient(item.clientType)" :size="18" />
-              <Laptop v-else :size="18" />
-            </div>
+            <CloudIllustration :kind="isMobileClient(item.clientType) ? 'phone' : 'device'" class="size-11" />
             <div class="flex-1 min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <p class="text-sm font-medium text-foreground truncate">{{ item.deviceName }}</p>

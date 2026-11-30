@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { downloadNode } from '@/lib/download-node'
 import { Button } from '@repo/ui/button'
 import { Checkbox } from '@repo/ui/checkbox'
@@ -1486,7 +1487,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
 
         <div v-if="loading" class="drive-empty" role="status">正在加载文件…</div>
         <div v-else-if="!nodes.length && !inlineCreateActive" class="drive-empty">
-          <Folder :size="48" />
+          <CloudIllustration :kind="query || category ? 'search' : 'empty'" class="size-28" />
           <h2>{{ query || category ? '没有找到相关文件' : mode === 'favorites' ? '还没有收藏' : '为想法留一个位置' }}</h2>
           <p>{{ mode === 'files' ? '拖拽文件到此处，或点击右上角「上传」开始整理你的空间' : '文件会在这里集中显示' }}</p>
           <Button variant="outline" v-if="mode === 'files' && category" @click="selectCategory('')">清除类型筛选</Button>
@@ -1548,7 +1549,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         @update:model-value="v => toggleNodeSelected(node, v)"
                       />
                     </span>
-                    <span class="file-icon" :class="{ folder: node.nodeType === 'FOLDER' }">
+                    <span class="file-icon" :class="{ folder: node.nodeType === 'FOLDER', 'illustrated-file': node.nodeType === 'FILE' && !thumbUrls[`${node.id}:${node.currentVersionId || ''}`] }">
                       <img
                         v-if="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
                         :src="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
@@ -1556,7 +1557,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         class="file-thumb-img"
                       />
                       <img v-else-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                      <File v-else :size="48" />
+                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
                     </span>
                     <span class="item-more-wrap" @click.stop @dblclick.stop>
                       <DropdownMenu>
@@ -1625,7 +1626,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         @update:model-value="v => toggleNodeSelected(node, v)"
                       />
                     </span>
-                    <span class="file-icon" :class="{ folder: node.nodeType === 'FOLDER' }">
+                    <span class="file-icon" :class="{ folder: node.nodeType === 'FOLDER', 'illustrated-file': node.nodeType === 'FILE' && !thumbUrls[`${node.id}:${node.currentVersionId || ''}`] }">
                       <img
                         v-if="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
                         :src="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
@@ -1633,7 +1634,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         class="file-thumb-img"
                       />
                       <img v-else-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                      <File v-else :size="19" />
+                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
                     </span>
                     <input
                       v-if="inlineRenameId === node.id"

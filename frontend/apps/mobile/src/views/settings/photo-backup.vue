@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { accountApi } from '@/api/account'
 import { getAccessToken } from '@repo/session/auth'
@@ -8,7 +9,7 @@ import { readBackupStatus, requestBackupPermission, supportsNativeLivePhoto } fr
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { CloudUpload, FolderOpen, Image as ImageIcon, RefreshCw, Trash2, Wifi } from '@lucide/vue'
+import { FolderOpen, Image as ImageIcon, RefreshCw, Trash2, Wifi } from '@lucide/vue'
 import { formatDateTime } from '@repo/drive-core/format'
 import { MobileShell } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
@@ -190,9 +191,7 @@ async function handleResetLedger() {
       <section class="m-panel space-y-3.5">
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
-            <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
-              <CloudUpload :size="20" />
-            </span>
+            <CloudIllustration kind="backup" class="size-12" />
             <div class="min-w-0">
               <p class="text-sm font-semibold text-foreground">相册自动增量备份</p>
               <p class="text-xs text-muted-foreground">

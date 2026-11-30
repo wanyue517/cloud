@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
-import { CheckCircle2, Globe, RotateCcw, Server } from '@lucide/vue'
+import { CheckCircle2, Globe, RotateCcw } from '@lucide/vue'
 import { setApiBaseUrl } from '@repo/session/request'
 import { MobileShell } from '@/components/common'
 import {
@@ -91,9 +92,7 @@ async function handleReset() {
     <div class="space-y-4 pb-6">
       <section class="m-panel space-y-3">
         <div class="flex items-center gap-2.5">
-          <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
-            <Server :size="20" />
-          </span>
+          <CloudIllustration kind="server" class="size-12" />
           <div class="min-w-0">
             <h2 class="text-sm font-semibold text-foreground">自托管 Cloudlane 服务器</h2>
             <p class="text-xs text-muted-foreground">当前运行环境：{{ platformLabel }}</p>

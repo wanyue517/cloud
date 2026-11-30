@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Download, FileQuestion } from '@lucide/vue'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
+import { Download } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import type { DriveNode, Version } from '@/api/drive'
 import { getExtension } from '@/lib/preview-registry'
@@ -18,9 +19,7 @@ function formatSize(bytes: number) {
 <template>
   <div class="flex h-full min-h-0 flex-1 items-center justify-center bg-muted/20 p-6">
     <div class="flex w-full max-w-md flex-col items-center gap-4 rounded-xl border border-border bg-card p-8 text-center shadow-sm">
-      <div class="flex size-16 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-        <FileQuestion :size="32" />
-      </div>
+      <CloudIllustration kind="unsupported" class="mx-auto size-20" />
       <div class="space-y-1">
         <h3 class="break-all text-base font-semibold">{{ props.node.name }}</h3>
         <p class="text-xs text-muted-foreground">当前文件类型暂不支持在线预览，请下载到本地使用专业软件打开。</p>

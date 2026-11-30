@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { nextTick, onMounted, ref } from 'vue'
 const props = defineProps<{ unlock: (password: string, minutes: number) => Promise<void>; leave: () => void }>()
 const password = ref('')
@@ -27,9 +28,7 @@ onMounted(async () => { await nextTick(); input.value?.focus({ preventScroll: tr
 </script>
 <template>
   <form ref="form" class="private-lock-panel" role="dialog" aria-modal="true" aria-label="解锁私密空间" @submit.prevent="submit" @keydown.stop="trapFocus">
-    <div class="private-lock-symbol" aria-hidden="true">
-      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/><path d="M12 14v3"/></svg>
-    </div>
+    <CloudIllustration kind="vault" style="width:76px;height:76px;margin:0 auto 12px" />
     <h2>私密内容已锁定</h2>
     <p class="private-lock-description">请验证当前账号的登录密码，解锁后继续访问。</p>
     <label>账号密码<input ref="input" v-model="password" type="password" autocomplete="current-password" placeholder="输入登录密码" :disabled="busy" /></label>

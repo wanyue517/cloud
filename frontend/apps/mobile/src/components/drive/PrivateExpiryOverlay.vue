@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { LockKeyhole } from '@lucide/vue'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { setVaultToken } from '@repo/session/private-session'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi } from '@/api/drive'
@@ -56,7 +56,7 @@ function trap(event: KeyboardEvent) {
     <div v-if="open" class="private-expiry-cover" role="dialog" aria-modal="true" aria-label="私密会话已锁定" @keydown="trap">
       <form ref="panel" tabindex="-1" class="private-expiry-panel ios-sheet ios-sheet-open flex flex-col gap-4" @submit.prevent="unlock">
         <div class="flex flex-col items-center text-center gap-2">
-          <span class="grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary"><LockKeyhole :size="26" /></span>
+          <CloudIllustration kind="vault" class="size-20" />
           <h2 class="text-lg font-semibold">私密内容已锁定</h2>
           <p class="text-sm text-muted-foreground">会话已过期，已清除本页私密内容。请重新验证身份。</p>
         </div>

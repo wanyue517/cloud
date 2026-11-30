@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
-import { Camera, CheckCircle2, Loader2, Monitor } from '@lucide/vue'
+import { Camera, CheckCircle2, Loader2 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { request } from '@repo/session/request'
 import { MobileShell } from '@/components/common'
@@ -198,9 +199,7 @@ async function confirmPcLogin() {
         v-else-if="qrId"
         class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 text-center space-y-4 shadow-xs"
       >
-        <span class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-          <Monitor :size="28" />
-        </span>
+        <CloudIllustration kind="device" class="mx-auto size-24" />
         <div class="space-y-1">
           <h2 class="text-base font-semibold text-foreground">确认登录 PC 端 Cloudlane？</h2>
           <p class="text-xs text-muted-foreground">请确认正在登录的电脑为您本人操作</p>

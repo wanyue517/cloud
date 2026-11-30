@@ -3,7 +3,8 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { hasVaultToken, getPrivateSpaceToken, clearPrivateSpaceToken, onPrivateSessionChange } from '@repo/session/private-session'
 import { acknowledgeNativePrivacy, syncNativePrivacy } from '@/native/privacy'
 import IosButton from '@/components/ios/IosButton.vue'
-import { Fingerprint, Lock, ShieldCheck } from '@lucide/vue'
+import { Fingerprint } from '@lucide/vue'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { getAccessToken } from '@repo/session/auth'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi } from '@/api/drive'
@@ -104,9 +105,7 @@ onBeforeUnmount(() => {
     class="fixed inset-0 z-[2147483647] flex flex-col items-center justify-center bg-background select-none"
     aria-label="后台隐私保护遮罩"
   >
-    <span class="flex h-16 w-16 items-center justify-center rounded-3xl bg-primary/15 text-primary shadow-md">
-      <ShieldCheck :size="32" />
-    </span>
+    <CloudIllustration kind="shield" class="size-24" />
     <p class="mt-3 text-sm font-semibold text-foreground">Cloudlane 隐私保护中</p>
   </div>
 
@@ -119,9 +118,7 @@ onBeforeUnmount(() => {
     aria-label="应用安全锁"
   >
     <div class="w-full max-w-xs space-y-5 text-center">
-      <span class="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-primary/10 text-primary">
-        <Lock :size="28" />
-      </span>
+      <CloudIllustration kind="vault" class="mx-auto size-24" />
       <div class="space-y-1">
         <h2 class="text-lg font-semibold text-foreground">Cloudlane 已锁定</h2>
         <p class="text-xs text-muted-foreground">请验证身份以继续访问您的云端文件</p>

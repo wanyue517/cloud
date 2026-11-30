@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./CloudIllustration.vue": "./src/components/CloudIllustration.vue",
     "./DocxPreview.vue": "./src/components/DocxPreview.vue",
     "./LivePhotoOverlay.vue": "./src/components/LivePhotoOverlay.vue",
     "./styles.css": "./src/styles/index.css",

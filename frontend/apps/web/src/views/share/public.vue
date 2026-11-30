@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import folderIllustration from "@/assets/illustrations/folder.svg"
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { computed, onMounted, ref } from 'vue'
@@ -10,15 +11,6 @@ import {
   Code2,
   Download,
   Eye,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileMusic,
-  FileText,
-  FileVideo,
-  Lock,
-  ShieldAlert,
   User,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
@@ -189,17 +181,6 @@ function downloadFile(nodeId?: string) {
   window.open(contentUrl(nodeId, true), '_blank')
 }
 
-function fileIconComponent(name: string, mime: string) {
-  const t = detectPreviewType(name, mime)
-  if (t === 'image') return FileImage
-  if (t === 'video') return FileVideo
-  if (t === 'audio') return FileMusic
-  if (t === 'html') return FileCode2
-  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : ''
-  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return FileArchive
-  if (t === 'text' || t === 'pdf') return FileText
-  return File
-}
 
 onMounted(() => {
   void request.get<{ siteName?: string; siteLogoUrl?: string }>('/v1/public/site-config', undefined, { silent: true })
@@ -240,9 +221,7 @@ onMounted(() => {
         v-else-if="!meta"
         class="my-auto mx-auto w-full max-w-md rounded-xl border border-border bg-card p-8 text-center shadow-xs"
       >
-        <div class="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-destructive/10 text-destructive">
-          <ShieldAlert :size="24" />
-        </div>
+        <CloudIllustration kind="error" class="mx-auto mb-4 size-20" />
         <h1 class="text-lg font-semibold">无法访问该分享</h1>
         <p class="mt-2 text-sm text-muted-foreground">{{ error || '分享链接不存在、已过期或已被分享者停用。' }}</p>
       </div>
@@ -253,9 +232,7 @@ onMounted(() => {
         class="my-auto mx-auto w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-xs sm:p-7"
       >
         <div class="mb-5 flex items-center gap-3">
-          <div class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-            <Lock :size="19" />
-          </div>
+          <CloudIllustration kind="vault" class="size-14" />
           <div class="min-w-0">
             <h1 class="text-base font-semibold">需要提取码</h1>
             <p class="truncate text-xs text-muted-foreground">「{{ meta.nodeName }}」· {{ meta.ownerName || '匿名用户' }}</p>
@@ -277,12 +254,10 @@ onMounted(() => {
           <div class="flex min-w-0 items-center gap-3.5">
             <div
               class="flex size-11 shrink-0 items-center justify-center rounded-xl"
-              :class="meta.nodeType === 'FOLDER'
-                ? 'bg-transparent'
-                : 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/20'"
+              
             >
               <img v-if="meta.nodeType === 'FOLDER'" :src="folderIllustration" class="size-11 object-contain" alt="" />
-              <component :is="fileIconComponent(meta.nodeName, meta.mimeType)" v-else :size="22" />
+              <CloudIllustration v-else :name="meta.nodeName" :mime-type="meta.mimeType" class="size-11" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -352,8 +327,8 @@ onMounted(() => {
                 <span class="truncate">{{ n.name }}</span>
               </button>
               <div v-else class="flex min-w-0 items-center gap-2.5">
-                <span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/75 text-muted-foreground ring-1 ring-inset ring-border/60">
-                  <component :is="fileIconComponent(n.name, n.mimeType)" :size="16" />
+                <span class="flex size-8 shrink-0 items-center justify-center">
+                  <CloudIllustration :name="n.name" :mime-type="n.mimeType" class="size-8" />
                 </span>
                 <span class="truncate font-medium">{{ n.name }}</span>
               </div>
@@ -409,9 +384,7 @@ onMounted(() => {
           </div>
 
           <div v-else-if="singleFilePreviewType === 'audio'" class="my-auto flex flex-col items-center gap-4 rounded-xl border border-border/75 bg-muted/25 px-6 py-12">
-            <div class="flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-              <FileMusic :size="28" />
-            </div>
+            <CloudIllustration kind="audio" class="size-20" />
             <p class="text-sm font-medium">{{ meta.nodeName }}</p>
             <audio :src="contentUrl(undefined, false)" controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="w-full max-w-md" />
           </div>
@@ -446,9 +419,7 @@ onMounted(() => {
           </div>
 
           <div v-else class="my-auto flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/25 py-16 text-center">
-            <div class="flex size-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-              <File :size="24" />
-            </div>
+            <CloudIllustration kind="unsupported" class="size-20" />
             <p class="text-sm text-muted-foreground">
               {{ meta.allowDownload ? '该文件格式暂不支持在线预览，点击右上角按钮即可安全下载。' : '该文件格式暂不支持在线预览，且分享者已关闭下载权限。' }}
             </p>
@@ -463,7 +434,7 @@ onMounted(() => {
         <template v-if="previewTarget">
           <DialogHeader>
             <DialogTitle class="flex items-center gap-2 truncate">
-              <component :is="fileIconComponent(previewTarget.name, previewTarget.mimeType)" :size="18" class="shrink-0 text-primary" />
+              <CloudIllustration :name="previewTarget.name" :mime-type="previewTarget.mimeType" class="size-8" />
               <span class="truncate">{{ previewTarget.name }}</span>
             </DialogTitle>
             <DialogDescription>{{ formatSize(previewTarget.size) }} · 只读预览</DialogDescription>
