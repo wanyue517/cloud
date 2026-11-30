@@ -90,18 +90,22 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
 }
 .ios-tab-layout { height: 100dvh; overflow: hidden; }
 .ios-tab-content {
-  padding-bottom: calc(72px + var(--safe-bottom));
   overflow: hidden;
 }
 .ios-tab-content > .ios-page {
   height: 100% !important;
   max-height: 100%;
+  /* Padding belongs to the scrollable page, not the fixed viewport. */
+  padding-bottom: calc(82px + var(--safe-bottom)) !important;
+  scroll-padding-bottom: calc(82px + var(--safe-bottom));
+  box-sizing: border-box;
 }
 .ios-tabs-hidden {
   --floating-bottom: calc(18px + var(--safe-bottom));
 }
-.ios-tabs-hidden .ios-tab-content {
-  padding-bottom: 0;
+.ios-tabs-hidden .ios-tab-content > .ios-page {
+  padding-bottom: var(--safe-bottom) !important;
+  scroll-padding-bottom: var(--safe-bottom);
 }
 .ios-navbar,
 .mobile-app header.sticky {
@@ -111,6 +115,9 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   border-bottom: 0.5px solid var(--border);
 }
 .ios-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   position: fixed;
   z-index: 30;
   bottom: calc(12px + var(--safe-bottom));
@@ -128,7 +135,15 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   backdrop-filter: blur(28px) saturate(180%);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
 }
-.ios-tabbar button {
+.ios-tabbar .ios-tab-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  background: transparent;
+  color: var(--muted-foreground);
+  min-width: 0;
   min-height: 48px;
   height: 48px;
   flex: 1;
@@ -137,7 +152,9 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
 }
 .ios-tabbar [aria-current='page'] {
   background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
 }
+.ios-tab-label { font-size: 11px; line-height: 14px; font-weight: 500; }
 .ios-badge {
   position: absolute;
   top: -5px;
@@ -253,13 +270,6 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
 .ios-settings-row button {
   width: 100%;
   text-align: left;
-}
-.ios-tabbar .k-glass {
-  background: transparent !important;
-  box-shadow: none !important;
-}
-.ios-tabbar .k-toolbar > .pointer-events-none {
-  display: none;
 }
 .ios-auth {
   padding-top: calc(var(--safe-top) + 12px);

@@ -14,26 +14,29 @@ export const userState = reactive<{
 })
 
 let inflight: Promise<UserProfile | null> | null = null
+let profileEpoch = 0
 
 export async function fetchUserProfile(force = false): Promise<UserProfile | null> {
   if (userState.profile && !force) return userState.profile
-  if (inflight && !force) return inflight
+  if (inflight) return inflight
+  const epoch = profileEpoch
 
   userState.loading = true
   userState.error = ''
   inflight = accountApi
     .me()
     .then(profile => {
+      if (epoch !== profileEpoch) return null
       userState.profile = profile
       return profile
     })
     .catch(err => {
+      if (epoch !== profileEpoch) return null
       userState.error = normalizeErrorMessage(err, '获取用户信息失败')
       return userState.profile
     })
     .finally(() => {
-      userState.loading = false
-      inflight = null
+      if (epoch === profileEpoch) { userState.loading = false; inflight = null }
     })
 
   return inflight
@@ -45,6 +48,9 @@ export function updateLocalProfile(patch: Partial<UserProfile>) {
 }
 
 export function clearUserProfile() {
+  profileEpoch++
+  inflight = null
+  userState.loading = false
   userState.profile = null
   userState.error = ''
 }

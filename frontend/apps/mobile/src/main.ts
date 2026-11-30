@@ -23,11 +23,15 @@ import { imagePreviewCache } from '@/lib/image-preview-cache'
 import { clearAllOfflineFiles } from '@/native/offline-cache'
 import { stopAndCloseAudioPlayer } from '@/stores/audio-player'
 import { onPrivateSessionChange } from '@repo/session/private-session'
+import { clearPageScroll } from '@/lib/page-scroll'
+import { clearUserProfile } from '@/stores/user'
+import { clearAccountSettings, prepareMobileAccount } from '@/stores/account-settings'
 
 window.addEventListener('cloudlane-session-reset', () => {
+  clearPageScroll(); clearUserProfile(); clearAccountSettings()
   mobileThumbCache.clear(); imagePreviewCache.clear(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
 })
-onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); imagePreviewCache.clear() } })
+onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); imagePreviewCache.clear(); clearPageScroll() } })
 async function bootstrap() {
   await clearPersistentCache()
   await hydrateNativeTokenStorage()
@@ -51,6 +55,9 @@ async function bootstrap() {
   watch(isDarkTheme, dark => { void syncNativeStatusBar(dark) })
   initNetworkGuard()
 
+  // Start account bootstrap before the router renders the first authenticated view.
+  // The route guard and background runner share the same in-flight profile request.
+  void prepareMobileAccount()
   createApp(App).use(router).mount('#app')
 }
 

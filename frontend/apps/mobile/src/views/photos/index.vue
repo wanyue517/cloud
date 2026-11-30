@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { pageScrollMemory, resetCurrentPageScroll } from '@/lib/page-scroll'
 import { triggerBlobDownload } from '@/lib/file-actions'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
@@ -13,7 +15,10 @@ import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type FilterKind = 'ALL' | 'IMAGE' | 'VIDEO'
 
-const filter = ref<FilterKind>('ALL')
+const route = useRoute()
+const savedFilter = pageScrollMemory.view('/photos')?.filter
+const filter = ref<FilterKind>(savedFilter === 'IMAGE' || savedFilter === 'VIDEO' ? savedFilter : 'ALL')
+let timelineSeq = 0
 const items = ref<TimelineMediaItem[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -49,42 +54,48 @@ function toDriveNode(item: TimelineMediaItem): DriveNode {
   }
 }
 
-async function loadTimeline(reset = true) {
+async function loadTimeline(reset = true, restoring = false) {
+  if (!reset && (!hasMore.value || loadingMore.value || loading.value)) return
+  const seq = ++timelineSeq
+  const kind = filter.value
+  const depth = restoring ? pageScrollMemory.depth('photos:' + kind) : 1
   if (reset) {
     loading.value = true
     page.value = 1
     errorText.value = ''
   } else {
-    if (!hasMore.value || loadingMore.value) return
     loadingMore.value = true
   }
   try {
-    const res = await mobileDriveApi.mediaTimeline({
-      mediaType: filter.value,
-      page: reset ? 1 : page.value + 1,
-      pageSize: 60,
-    })
+    const pages = await Promise.all(Array.from({ length: reset ? depth : 1 }, (_, i) => mobileDriveApi.mediaTimeline({
+      mediaType: kind, page: reset ? i + 1 : page.value + 1, pageSize: 60,
+    })))
+    if (seq !== timelineSeq) return
+    const res = pages[pages.length - 1]!
     if (reset) {
-      items.value = res.items
-      page.value = 1
+      items.value = pages.flatMap(p => p.items)
+      page.value = depth
     } else {
       items.value = [...items.value, ...res.items]
       page.value += 1
     }
     total.value = res.total
     hasMore.value = res.hasMore
+    pageScrollMemory.saveDepth('photos:' + kind, page.value)
   } catch (err) {
+    if (seq !== timelineSeq) return
     if (reset) errorText.value = normalizeErrorMessage(err, '加载云端相册失败')
     else showToast(normalizeErrorMessage(err, '加载更多照片失败'))
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (seq === timelineSeq) { loading.value = false; loadingMore.value = false }
   }
 }
 
 function setFilter(next: FilterKind) {
   if (filter.value === next) return
+  resetCurrentPageScroll(route.path)
   filter.value = next
+  pageScrollMemory.saveView('/photos', { filter: next })
   exitSelectMode()
   void loadTimeline(true)
 }
@@ -169,7 +180,7 @@ async function handleBatchDelete() {
 }
 
 onMounted(() => {
-  void loadTimeline(true)
+  void loadTimeline(true, true)
 })
 </script>
 

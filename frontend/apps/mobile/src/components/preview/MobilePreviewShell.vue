@@ -442,12 +442,12 @@ async function handleDownload() {
           @touchstart.capture="onMediaStart" @touchmove.capture="onMediaMove"
           @touchend.capture="onMediaEnd" @touchcancel.capture="onMediaEnd" @click.capture="suppressMediaClick">
           <div class="media-page-track relative flex flex-col flex-1 min-h-0 w-full" :class="{ 'media-page-track-active': isMedia, 'media-page-track-dismissing': dismissY > 0 }" :style="trackStyle" @transitionend="onTrackTransitionEnd">
-            <div v-if="previewKind === 'video' && prevMedia" class="media-adjacent-page media-adjacent-prev" :class="{ 'media-adjacent-image': previewKind === 'image' }" aria-hidden="true">
+            <div v-if="previewKind === 'video' && prevMedia" class="media-adjacent-page media-adjacent-prev" aria-hidden="true">
               <img v-if="prevPreview?.url" :src="prevPreview.url" alt="" draggable="false" />
               <div v-else class="media-adjacent-placeholder"><component :is="previewKind === 'video' ? Play : ImageIcon" :size="32" /><span>{{ prevMedia.name }}</span></div>
               <span v-if="previewKind === 'video' && prevPreview?.url" class="media-adjacent-play"><Play :size="30" /></span>
             </div>
-            <div v-if="previewKind === 'video' && nextMedia" class="media-adjacent-page media-adjacent-next" :class="{ 'media-adjacent-image': previewKind === 'image' }" aria-hidden="true">
+            <div v-if="previewKind === 'video' && nextMedia" class="media-adjacent-page media-adjacent-next" aria-hidden="true">
               <img v-if="nextPreview?.url" :src="nextPreview.url" alt="" draggable="false" />
               <div v-else class="media-adjacent-placeholder"><component :is="previewKind === 'video' ? Play : ImageIcon" :size="32" /><span>{{ nextMedia.name }}</span></div>
               <span v-if="previewKind === 'video' && nextPreview?.url" class="media-adjacent-play"><Play :size="30" /></span>

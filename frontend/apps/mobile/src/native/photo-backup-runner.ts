@@ -2,13 +2,14 @@ import { reactive } from 'vue'
 import { Network } from '@capacitor/network'
 import { getAccessToken } from '@repo/session/auth'
 import { canWriteInRole } from '@repo/drive-core/categories'
-import { accountApi } from '@/api/account'
+import { accountBackupScope, prepareMobileAccount, updateBackupSettings } from '@/stores/account-settings'
+export { accountBackupScope } from '@/stores/account-settings'
 import { mobileDriveApi } from '@/api/drive'
 import { getServerOrigin } from './server-config'
 import { onAppStateChange } from './lifecycle'
 import { supportsNativeLivePhoto, listBackupAssets, readBackupStatus, uploadBackupAsset, beginNativeBackup, endNativeBackup, cancelNativeBackupTransfers, setBackupNotifications } from './live-photo'
 import { removeBackupJournal } from './backup-journal'
-import { backupLedgerScope, loadBackedUpLedger, loadPhotoBackupConfig, markBackedUpFingerprints, savePhotoBackupConfig, shouldRunAutoBackup, skippedBackupKey } from './photo-backup'
+import { backupLedgerScope, loadBackedUpLedger, loadPhotoBackupConfig, markBackedUpFingerprints, shouldRunAutoBackup, skippedBackupKey } from './photo-backup'
 
 export const backupRun = reactive({ running: false, message: '', revision: 0 })
 let active = true
@@ -17,7 +18,6 @@ let retryAfter = 0
 let controller: AbortController | undefined
 const scanOffsets = new Map<string, number>()
 export function resetBackupScan() { retryAfter = 0; scanOffsets.clear() }
-export function accountBackupScope(userId: string) { return JSON.stringify([getServerOrigin(), userId]) }
 export function stopPhotoBackup() {
   controller?.abort()
   if (supportsNativeLivePhoto()) void cancelNativeBackupTransfers().catch(() => {})
@@ -36,8 +36,8 @@ export async function runPhotoBackup() {
   let nativeStarted = false
   let outcome = 'interrupted'
   try {
-    const profile = await accountApi.me()
-    if (!sameSession()) return
+    const profile = await prepareMobileAccount()
+    if (!profile || !sameSession()) return
     const scope = accountBackupScope(profile.id)
     const config = loadPhotoBackupConfig(scope)
     if (!config.enabled || !config.targetSpaceId || config.selectedAlbums.length === 0) return
@@ -83,7 +83,7 @@ export async function runPhotoBackup() {
           if (result !== 'skipped') ledger.delete(skippedBackupKey(item.key))
           removeBackupJournal(ledgerScope, item.key)
           scanOffsets.set(ledgerScope, ++offset)
-          savePhotoBackupConfig({ lastRunAt: new Date().toISOString() }, scope)
+          updateBackupSettings({ lastRunAt: new Date().toISOString() }, scope)
           if (result === 'skipped') skipped++
           else uploaded++
           backupRun.revision++

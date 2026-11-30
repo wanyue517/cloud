@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { accountApi } from '@/api/account'
-import { getAccessToken } from '@repo/session/auth'
+import { backupSettings, prepareMobileAccount, updateBackupSettings } from '@/stores/account-settings'
 import { Network } from '@capacitor/network'
-import { accountBackupScope, backupRun, resetBackupScan, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
+import { backupRun, resetBackupScan, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
 import { readBackupStatus, requestBackupPermission, requestBackupNotifications, setBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
@@ -24,15 +23,14 @@ import {
   loadBackedUpLedger,
   loadPhotoBackupConfig,
   markBackedUpFingerprints,
-  savePhotoBackupConfig,
   shouldRunAutoBackup,
 } from '@/native/photo-backup'
 import { enqueueFilesWithGuard } from '@/stores/uploads'
 
 const ALBUM_OPTIONS = ['Camera', 'Screenshots', 'WeChat', 'Download'] as const
 
-const scope = ref('')
-const config = ref(loadPhotoBackupConfig('uninitialized'))
+const scope = computed(() => backupSettings.scope)
+const config = computed(() => backupSettings.config ?? loadPhotoBackupConfig('uninitialized'))
 const ledgerCount = ref(0)
 const skippedCount = ref(0)
 const notificationBusy = ref(false)
@@ -63,24 +61,15 @@ async function refreshStatus() {
     online.value = net.connected
   } catch { charging.value = false; wifi.value = false }
 }
-onMounted(async () => {
-  try {
-    const token = getAccessToken()
-    const user = await accountApi.me()
-    if (!token || token !== getAccessToken()) return
-    scope.value = accountBackupScope(user.id)
-    config.value = loadPhotoBackupConfig(scope.value)
-    refreshLedger()
-    await refreshStatus()
-  } catch { showToast('无法读取备份账号，请重新登录') }
-})
-watch(() => backupRun.revision, () => {
-  if (scope.value) {
-    config.value = loadPhotoBackupConfig(scope.value)
-    refreshLedger()
-  }
+onMounted(() => {
+  if (!scope.value) void prepareMobileAccount()
   void refreshStatus()
 })
+watch(() => [scope.value, ledgerScope.value, backupRun.revision] as const, () => {
+  if (scope.value) refreshLedger()
+  else { ledgerCount.value = 0; skippedCount.value = 0 }
+}, { immediate: true })
+watch(() => backupRun.revision, () => { void refreshStatus() })
 
 const statusCheck = computed(() =>
   shouldRunAutoBackup(config.value, {
@@ -92,7 +81,7 @@ const statusCheck = computed(() =>
 
 function updateConfig(patch: Partial<typeof config.value>) {
   if (!scope.value) return
-  config.value = savePhotoBackupConfig(patch, scope.value)
+  updateBackupSettings(patch, scope.value)
   refreshLedger()
   if (patch.enabled === false || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined || patch.selectedAlbums !== undefined) stopPhotoBackup()
   if (patch.conflictPolicy !== undefined) { resetBackupScan(); if (config.value.enabled) void runPhotoBackup() }
@@ -181,10 +170,9 @@ async function handleBackupFilesSelected(event: Event) {
       freshFiles,
       (file, skipped) => {
         markBackedUpFingerprints([skipped ? skippedBackupKey(buildMediaFingerprint(file)) : buildMediaFingerprint(file)], destination)
-        savePhotoBackupConfig({ lastRunAt: new Date().toISOString() }, accountScope)
+        updateBackupSettings({ lastRunAt: new Date().toISOString() }, accountScope)
         if (scope.value === accountScope && ledgerScope.value === destination) {
           refreshLedger()
-          config.value = loadPhotoBackupConfig(accountScope)
         }
       },
       { conflict, scope: destination },
@@ -216,7 +204,11 @@ async function handleResetLedger() {
 
 <template>
   <MobileShell title="相册自动增量备份" fallback-path="/me" padded>
-    <div class="space-y-4 pb-6">
+    <div v-if="!backupSettings.config" class="m-panel space-y-3 text-sm text-muted-foreground">
+      <p>正在初始化备份账号配置，请确认网络及登录状态。</p>
+      <IosButton block plain @click="prepareMobileAccount">重新加载</IosButton>
+    </div>
+    <div v-else class="space-y-4 pb-6">
       <section class="m-panel space-y-3.5">
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">

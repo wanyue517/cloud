@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { kTabbar, kTabbarLink } from 'konsta/vue'
 import { Folder, Home, Share2, User } from '@lucide/vue'
 import { mobileUi } from '@/stores/mobile-ui'
 import { navigation } from '@/router/navigation'
@@ -24,7 +23,7 @@ watch(() => route.fullPath, () => {
 }, { immediate: true })
 async function selectTab(name: string) {
   const target = lastTabPaths.get(name) || `/${name}`
-  if (route.path === target) return
+  if (route.fullPath === target) return
   navigation.instant = true
   try {
     await router.push(target)
@@ -46,27 +45,14 @@ async function selectTab(name: string) {
       </RouterView>
     </div>
     <nav v-show="!mobileUi.tabBarHidden" class="ios-tabbar" aria-label="主导航">
-      <k-tabbar labels icons :outline="false" inner-class="!h-12 !gap-1" class="!relative !bg-transparent !p-0">
-        <k-tabbar-link
-          v-for="tab in tabs"
-          :key="tab.name"
-          component="button"
-          :active="route.meta.tab === tab.name"
-          :label="tab.label"
-          :aria-current="route.meta.tab === tab.name ? 'page' : undefined"
-          @click="selectTab(tab.name)"
-        >
-          <template #icon
-            ><span class="relative"
-              ><component
-                :is="tab.icon"
-                :size="22"
-                :stroke-width="route.meta.tab === tab.name ? 2.2 : 1.7"
-              /><span v-if="tab.name === 'me' && meBadge" class="ios-badge">{{ meBadge }}</span></span
-            ></template
-          >
-        </k-tabbar-link>
-      </k-tabbar>
+      <button v-for="tab in tabs" :key="tab.name" type="button" class="ios-tab-item"
+        :aria-current="route.meta.tab === tab.name ? 'page' : undefined" @click="selectTab(tab.name)">
+        <span class="relative inline-flex">
+          <component :is="tab.icon" :size="22" :stroke-width="route.meta.tab === tab.name ? 2.2 : 1.7" />
+          <span v-if="tab.name === 'me' && meBadge" class="ios-badge">{{ meBadge }}</span>
+        </span>
+        <span class="ios-tab-label">{{ tab.label }}</span>
+      </button>
     </nav>
   </div>
 </template>

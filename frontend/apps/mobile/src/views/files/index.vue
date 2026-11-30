@@ -4,6 +4,7 @@ import { mobileThumbCache } from '@/lib/thumb-cache'
 import { listOfflineEntries, removeOfflineFile } from '@/native/offline-cache'
 import { audioState, stopAndCloseAudioPlayer } from '@/stores/audio-player'
 import { smoothScrollTo } from '@/lib/motion'
+import { pageScrollMemory, resetCurrentPageScroll } from '@/lib/page-scroll'
 import { kPage } from 'konsta/vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -416,7 +417,7 @@ async function loadDirectory(reset = true) {
 
   const key = directoryKey.value
   const silent = reset && loadedDirectoryKey === key
-  const pagesToRefresh = silent ? Math.max(1, page.value - 1) : 1
+  const pagesToRefresh = silent ? Math.max(1, page.value - 1) : !showHidden.value ? pageScrollMemory.depth('files:' + key) : 1
   if (reset) {
     void loadSpaceFavorites(space.id)
     abortPendingDirectoryRequest()
@@ -485,6 +486,7 @@ async function loadDirectory(reset = true) {
     total.value = pageRes.total
     finished.value = nodes.value.length >= pageRes.total || pageRes.items.length < PAGE_SIZE * (reset ? pagesToRefresh : 1)
     page.value = reset ? pagesToRefresh + 1 : page.value + 1
+    if (!showHidden.value) pageScrollMemory.saveDepth('files:' + key, page.value - 1)
   } catch (err) {
     if (signal.aborted || seq !== directorySeq || isAbortError(err)) return
     if (isLockedError(err)) {
@@ -591,7 +593,8 @@ watch(
   ([ready, active, spaceId], [, , prevSpaceId]) => {
     if (!ready || !active || loadedDirectoryKey === directoryKey.value) return
     exitSelectMode()
-    activeCategory.value = 'ALL'
+    const savedCategory = pageScrollMemory.view(route.path)?.category
+    activeCategory.value = typeof savedCategory === 'string' ? savedCategory : 'ALL'
     if (spaceId !== prevSpaceId) {
       showHidden.value = false
     }
@@ -648,17 +651,21 @@ function goBreadcrumb(folderId?: string) {
 
 function selectCategory(key: string) {
   if (activeCategory.value === key) return
+  resetCurrentPageScroll(route.path)
   activeCategory.value = key
+  if (!showHidden.value) pageScrollMemory.saveView(route.path, { category: key })
   void loadDirectory(true)
 }
 
 function toggleViewMode() {
+  resetCurrentPageScroll(route.path)
   viewMode.value = viewMode.value === 'list' ? 'grid' : 'list'
   saveFileViewMode(viewMode.value)
   void accountApi.updatePreferences({ fileView: viewMode.value }).catch(() => undefined)
 }
 
 function onSortChange(next: SortConfig) {
+  resetCurrentPageScroll(route.path)
   sortConfig.value = next
   saveSortConfig(next)
   void accountApi.updatePreferences({ fileSort: next.field }).catch(() => undefined)

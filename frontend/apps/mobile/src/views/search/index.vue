@@ -2,6 +2,7 @@
 import { kPage } from 'konsta/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { pageScrollMemory, resetCurrentPageScroll } from '@/lib/page-scroll'
 import { ArrowLeft, FolderOpen, Search, Trash2, X } from '@lucide/vue'
 import { CATEGORY_LABELS } from '@repo/drive-core/categories'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -22,10 +23,12 @@ const PAGE_SIZE = 30
 const router = useRouter()
 
 const inputRef = ref<HTMLInputElement | null>(null)
-const query = ref('')
-const selectedSpaceId = ref('')
-const selectedCategory = ref('')
-const includeContent = ref(true)
+const returning = Boolean(window.history.state?.forward)
+const previousSearch = returning ? pageScrollMemory.view('/search') : undefined
+const query = ref(String(previousSearch?.query ?? ''))
+const selectedSpaceId = ref(String(previousSearch?.space ?? ''))
+const selectedCategory = ref(String(previousSearch?.category ?? ''))
+const includeContent = ref(previousSearch?.includeContent !== false)
 
 const history = ref<string[]>(loadSearchHistory())
 const hits = ref<SearchHit[]>([])
@@ -50,7 +53,7 @@ const hasFilterCriteria = computed(
   () => Boolean(query.value.trim() || selectedCategory.value),
 )
 
-async function executeSearch(reset: boolean) {
+async function executeSearch(reset: boolean, restoring = false) {
   if (!hasFilterCriteria.value) {
     abortCtrl?.abort()
     hits.value = []
@@ -78,22 +81,25 @@ async function executeSearch(reset: boolean) {
   const seq = searchSeq
   const signal = abortCtrl?.signal
   try {
-    const res = await mobileDriveApi.search(
+    const depth = reset && restoring ? pageScrollMemory.depth('search') : 1
+    const pages = await Promise.all(Array.from({ length: depth }, (_, index) => mobileDriveApi.search(
       {
         query: query.value.trim() || undefined,
         spaceId: selectedSpaceId.value || undefined,
         category: selectedCategory.value || undefined,
         includeContent: includeContent.value,
-        page: page.value,
+        page: page.value + index,
         pageSize: PAGE_SIZE,
       },
       signal,
-    )
+    )))
+    const res = pages[pages.length - 1]!
     if (signal?.aborted || seq !== searchSeq) return
-    hits.value = reset ? res.items : [...hits.value, ...res.items]
+    hits.value = reset ? pages.flatMap(p => p.items) : [...hits.value, ...res.items]
     total.value = res.total
     hasMore.value = res.hasMore
-    page.value += 1
+    page.value += depth
+    pageScrollMemory.saveDepth('search', page.value - 1)
     searchedOnce.value = true
   } catch (err) {
     if (signal?.aborted || seq !== searchSeq) return
@@ -114,13 +120,16 @@ function scheduleSearch() {
 }
 
 watch([query, selectedSpaceId, selectedCategory, includeContent], () => {
+  pageScrollMemory.saveView('/search', { query: query.value, space: selectedSpaceId.value, category: selectedCategory.value, includeContent: includeContent.value })
+  resetCurrentPageScroll('/search')
   scheduleSearch()
 })
 
 onMounted(async () => {
   await fetchSpaces()
   await nextTick()
-  inputRef.value?.focus()
+  if (previousSearch && hasFilterCriteria.value) void executeSearch(true, true)
+  else { resetCurrentPageScroll('/search'); inputRef.value?.focus() }
 })
 
 onBeforeUnmount(() => {
@@ -241,7 +250,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
       </div>
     </header>
 
-    <main class="flex-1 min-h-0 overflow-y-auto">
+    <main class="flex-1 min-h-0">
       <!-- 搜索历史 -->
       <div v-if="!hasFilterCriteria" class="px-4 py-4 space-y-3">
         <div v-if="history.length > 0" class="space-y-2.5">

@@ -136,6 +136,20 @@ class InstantUploadAndTimelineTest {
         long folderId = IdWorker.getId();
         db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,created_by) VALUES (?,?,0,'FOLDER','folder.jpg',?)", folderId, aliceSpaceId, aliceId);
         var folder = uploads.create(aliceId, new DriveModels.UploadInput(aliceSpaceId, 0, "folder.jpg", first.length, "image/jpeg", hash1), java.util.UUID.randomUUID().toString(), "REPLACE");
+        // The original hash is now only in history, so an instant hit is not guaranteed.
+        if (!"COMPLETED".equals(folder.status())) {
+            org.junit.jupiter.api.Assertions.assertEquals("UPLOADING", folder.status());
+            long folderSession = Long.parseLong(folder.id());
+            uploads.chunk(aliceId, folderSession, 0, new java.io.ByteArrayInputStream(first), first.length);
+            try {
+                uploads.requestCompletion(aliceId, folderSession, hash1, "REPLACE");
+                var folderRow = uploads.beginCompletion(aliceId, folderSession);
+                var folderPrepared = uploads.prepareCompletion(folderSession, folderRow);
+                uploads.finishCompletion(aliceId, folderSession, folderPrepared);
+                folder = uploads.status(aliceId, folderSession, false);
+            } finally { uploads.cleanupCompletion(folderSession, folder.chunkCount()); }
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", folder.status());
         org.junit.jupiter.api.Assertions.assertEquals("folder (1).jpg", drive.getNode(aliceSpaceId, Long.parseLong(folder.fileId()), false).name());
         org.junit.jupiter.api.Assertions.assertEquals("FOLDER", drive.getNode(aliceSpaceId, folderId, false).nodeType());
     }
