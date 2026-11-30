@@ -184,7 +184,7 @@ jobs:
           ssh cloudlane "test \$(df -Pk /tmp | awk 'NR==2 {print \$4}') -ge $((size + 2097152))"
           stage=$(ssh cloudlane 'umask 077; mktemp -d /tmp/cloudlane-deploy.XXXXXXXX')
           [[ "$stage" =~ ^/tmp/cloudlane-deploy\.[A-Za-z0-9]+$ ]]
-          rsync -az "$bundle/" "cloudlane:$stage/"
+          rsync -az --info=progress2 --stats "$bundle/" "cloudlane:$stage/"
           ssh cloudlane "sudo -n bash '$stage/scripts/deploy.sh' '$stage' '$GITHUB_SHA' '$BACKEND_ROLLBACK' ${modules[*]}"
 
       - name: 清理 SSH 临时凭据
