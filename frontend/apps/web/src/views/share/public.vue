@@ -16,6 +16,8 @@ import {
   FileText,
   FileVideo,
   Folder,
+  Grid2X2,
+  List,
   Lock,
   ShieldAlert,
   User,
@@ -25,6 +27,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@repo/ui/input'
 import { shareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
 import { request } from '@/utils/request'
+import '@/styles/drive.css'
 
 const route = useRoute()
 const token = computed(() => String(route.params.token || ''))
@@ -39,6 +42,15 @@ const meta = ref<PublicShareMeta | null>(null)
 const password = ref('')
 const verifying = ref(false)
 const nodes = ref<PublicNode[]>([])
+const view = ref<'list' | 'grid'>(localStorage.getItem('cloudlane.share.view') === 'grid' ? 'grid' : 'list')
+function setView(value: 'list' | 'grid') {
+  view.value = value
+  localStorage.setItem('cloudlane.share.view', value)
+}
+function openNode(node: PublicNode) {
+  if (node.nodeType === 'FOLDER') void openSubfolder(node)
+  else void openPreview(node)
+}
 const trail = ref<{ id: string; name: string }[]>([])
 
 interface PreviewTarget {
@@ -178,7 +190,8 @@ async function jumpTrail(index: number) {
 }
 
 function downloadFile(nodeId?: string) {
-  window.open(contentUrl(nodeId, true), '_blank')
+  if (!meta.value?.unlocked || !meta.value.allowDownload) return
+  window.open(contentUrl(nodeId, true), '_blank', 'noopener')
 }
 
 function fileIconComponent(name: string, mime: string) {
@@ -217,7 +230,7 @@ onMounted(() => {
       </div>
     </header>
 
-    <main class="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-6 sm:px-6">
+    <main class="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-6 sm:px-6">
       <!-- 加载中 -->
       <div
         v-if="loading"
@@ -263,7 +276,7 @@ onMounted(() => {
       </div>
 
       <!-- 分享内容主卡片 -->
-      <div v-else class="flex flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+      <div v-else class="flex flex-1 flex-col overflow-hidden">
         <!-- 头部元信息 -->
         <div class="flex flex-wrap items-center justify-between gap-4 border-b border-border/80 px-5 py-4 sm:px-6">
           <div class="flex min-w-0 items-center gap-3.5">
@@ -302,8 +315,9 @@ onMounted(() => {
         </div>
 
         <!-- 文件夹分享列表 -->
-        <div v-if="meta.nodeType === 'FOLDER'" class="flex-1 p-4 sm:p-6">
-          <nav class="mb-4 flex flex-wrap items-center gap-1 text-xs" aria-label="目录路径">
+        <div v-if="meta.nodeType === 'FOLDER'" class="flex-1 py-4">
+          <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <nav class="flex flex-wrap items-center gap-1 text-xs" aria-label="目录路径">
             <template v-for="(c, idx) in trail" :key="c.id">
               <ChevronRight v-if="idx > 0" :size="13" class="text-muted-foreground" />
               <button
@@ -316,6 +330,11 @@ onMounted(() => {
               </button>
             </template>
           </nav>
+          <div class="flex items-center gap-2">
+            <Button variant="outline" size="sm" class="h-8 px-2.5" aria-label="列表视图" :aria-pressed="view === 'list'" @click="setView('list')"><List :size="16" /></Button>
+            <Button variant="outline" size="sm" class="h-8 px-2.5" aria-label="网格视图" :aria-pressed="view === 'grid'" @click="setView('grid')"><Grid2X2 :size="16" /></Button>
+          </div>
+          </div>
 
           <p v-if="error" role="alert" class="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{{ error }}</p>
 
@@ -323,61 +342,41 @@ onMounted(() => {
           <div v-else-if="!nodes.length" class="rounded-xl border border-dashed border-border/80 bg-muted/25 py-16 text-center text-sm text-muted-foreground">
             此目录为空
           </div>
-          <div v-else class="space-y-1">
-            <div class="grid grid-cols-[minmax(0,1fr)_88px_auto] items-center gap-3 border-b border-border/75 px-3 pb-2.5 text-xs font-medium text-muted-foreground">
-              <span>名称</span>
-              <span class="text-right">大小</span>
-              <span class="w-28 text-right">操作</span>
+          <div v-else class="file-collection public-share-files" :class="view" role="list" aria-label="文件列表">
+            <div v-if="view === 'list'" class="file-columns">
+              <span>名称</span><span class="col-size">大小</span><span class="col-time">修改时间</span><span class="col-type">类型</span><span class="col-actions" />
             </div>
-            <div
-              v-for="n in nodes"
-              :key="n.id"
-              class="group grid grid-cols-[minmax(0,1fr)_88px_auto] items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted/65"
-            >
-              <button
-                v-if="n.nodeType === 'FOLDER'"
-                type="button"
-                class="flex min-w-0 cursor-pointer items-center gap-2.5 text-left font-medium hover:text-primary"
-                @click="openSubfolder(n)"
-              >
-                <span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-amber-500/12 text-amber-500 ring-1 ring-inset ring-amber-500/20">
-                  <Folder :size="16" />
+            <div v-for="n in nodes" :key="n.id" class="file-item" role="listitem" tabindex="0" @click="openNode(n)" @keydown.enter.self="openNode(n)">
+              <template v-if="view === 'grid'">
+                <div class="file-thumb-stage">
+                  <span class="file-icon" :class="{ folder: n.nodeType === 'FOLDER' }">
+                    <Folder v-if="n.nodeType === 'FOLDER'" :size="56" />
+                    <component :is="fileIconComponent(n.name, n.mimeType)" v-else :size="48" />
+                  </span>
+                  <span v-if="n.nodeType === 'FILE' && meta.allowDownload" class="item-more-wrap" @click.stop>
+                    <Button variant="ghost" size="icon-xs" aria-label="下载文件" @click="downloadFile(n.id)"><Download :size="16" /></Button>
+                  </span>
+                </div>
+                <div class="file-card-body">
+                  <span class="filename" :title="n.name">{{ n.name }}</span>
+                  <div class="file-card-meta"><span>{{ n.nodeType === 'FOLDER' ? '文件夹' : formatSize(n.size) }}</span><span>{{ n.nodeType === 'FOLDER' ? '' : n.name.split('.').pop()?.toUpperCase() || '文件' }}</span></div>
+                </div>
+              </template>
+              <template v-else>
+                <span class="file-name">
+                  <span class="file-icon" :class="{ folder: n.nodeType === 'FOLDER' }">
+                    <Folder v-if="n.nodeType === 'FOLDER'" :size="20" />
+                    <component :is="fileIconComponent(n.name, n.mimeType)" v-else :size="19" />
+                  </span>
+                  <span class="filename" :title="n.name">{{ n.name }}</span>
                 </span>
-                <span class="truncate">{{ n.name }}</span>
-              </button>
-              <div v-else class="flex min-w-0 items-center gap-2.5">
-                <span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/75 text-muted-foreground ring-1 ring-inset ring-border/60">
-                  <component :is="fileIconComponent(n.name, n.mimeType)" :size="16" />
+                <span class="col-size">{{ n.nodeType === 'FOLDER' ? '—' : formatSize(n.size) }}</span>
+                <time class="col-time" :datetime="n.updatedAt">{{ new Date(n.updatedAt).toLocaleString('zh-CN') }}</time>
+                <small class="col-type">{{ n.nodeType === 'FOLDER' ? '文件夹' : n.name.split('.').pop()?.toUpperCase() || '文件' }}</small>
+                <span class="col-actions item-more-wrap flex justify-end" @click.stop>
+                  <Button v-if="n.nodeType === 'FILE' && meta.allowDownload" variant="ghost" size="icon-xs" aria-label="下载文件" @click="downloadFile(n.id)"><Download :size="16" /></Button>
                 </span>
-                <span class="truncate font-medium">{{ n.name }}</span>
-              </div>
-
-              <span class="text-right text-xs tabular-nums text-muted-foreground">
-                {{ n.nodeType === 'FOLDER' ? '目录' : formatSize(n.size) }}
-              </span>
-
-              <div class="flex w-28 shrink-0 items-center justify-end gap-1.5">
-                <Button
-                  v-if="n.nodeType === 'FILE' && detectPreviewType(n.name, n.mimeType) !== 'none'"
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2 text-xs"
-                  @click="openPreview(n)"
-                >
-                  <Eye :size="13" /> 预览
-                </Button>
-                <Button
-                  v-if="n.nodeType === 'FILE' && meta.allowDownload"
-                  variant="ghost"
-                  size="icon-sm"
-                  class="h-7 w-7"
-                  title="下载文件"
-                  aria-label="下载文件"
-                  @click="downloadFile(n.id)"
-                >
-                  <Download :size="14" />
-                </Button>
-              </div>
+              </template>
             </div>
           </div>
         </div>
@@ -522,3 +521,8 @@ onMounted(() => {
     </Dialog>
   </div>
 </template>
+
+<style scoped>
+.public-share-files .file-item { cursor: pointer; }
+.public-share-files .item-more-wrap { opacity: 1; }
+</style>
