@@ -3,7 +3,6 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { Fingerprint, Lock, ShieldCheck } from '@lucide/vue'
 import { getAccessToken } from '@repo/session/auth'
-import { setVaultToken } from '@repo/session/request'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi } from '@/api/drive'
 import {
@@ -44,8 +43,8 @@ async function handlePasswordUnlock() {
   verifying.value = true
   errorText.value = ''
   try {
-    const res = await mobileDriveApi.unlockVault(password.value, 15)
-    setVaultToken(res.privateToken)
+    // The application lock verifies the password; do not grant access to the private vault as a side effect.
+    await mobileDriveApi.unlockVault(password.value, 15)
     startupLocked.value = false
     password.value = ''
   } catch (err) {

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { onPrivateSessionChange } from '@repo/session/private-session'
+import { onPrivateSessionChange, trackPrivateSpace } from '@repo/session/private-session'
 import { downloadNode } from '@/lib/download-node'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import {
@@ -39,10 +41,11 @@ import {
   checkBiometricAvailability,
   loadSecurityLockPrefs,
   mobileCapabilities,
+  onAppStateChange,
   type BiometricAvailability,
 } from '@/native'
 import { fetchSpaces } from '@/stores/spaces'
-import { enqueueFilesWithGuard, onUploadCompleted } from '@/stores/uploads'
+import { enqueueFilesWithGuard, onUploadCompleted, pauseUploadTask, uploadState } from '@/stores/uploads'
 import { ActionSheet, EmptyState, MobileShell, SkeletonList, type MobileActionItem } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import VersionsSheet from '@/components/drive/VersionsSheet.vue'
@@ -53,6 +56,9 @@ import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type VaultTab = 'spaces' | 'hidden'
 
+const router = useRouter()
+const expiryOpen = ref(false)
+let stopAppState: (() => void) | undefined
 const unlocked = ref(false)
 const password = ref('')
 const idleMinutes = ref(15)
@@ -258,6 +264,10 @@ const privateOnlySpaces = computed(() => privateSpaces.value.filter(s => s.priva
 function wipeAllPrivateMemory() {
   privateLoadSeq++
   clearPress()
+  const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
+  for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
+  createSpaceOpen.value = createFolderOpen.value = false
+  newSpaceName.value = ''
   unlocked.value = false
   menuOpen.value = renameOpen.value = pickerOpen.value = privacyOpen.value = versionsOpen.value = detailOpen.value = false
   operationNode.value = null
@@ -275,6 +285,7 @@ function wipeAllPrivateMemory() {
 }
 
 function onVault423() {
+  expiryOpen.value = true
   wipeAllPrivateMemory()
   showToast('私密空间会话已过期或已锁定，请重新验证')
 }
@@ -290,8 +301,10 @@ async function loadOverview() {
     const res = await mobileDriveApi.privateOverview()
     if (seq !== privateLoadSeq || !hasVaultToken()) return
     privateSpaces.value = res.spaces
+    for (const space of res.spaces) if (space.privateEnabled) trackPrivateSpace(space.id)
     hiddenItems.value = res.items
     unlocked.value = true
+    expiryOpen.value = false
   } catch (err) {
     if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
     showToast(normalizeErrorMessage(err, '加载私密空间失败'))
@@ -324,7 +337,12 @@ async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0') {
 }
 
 onMounted(() => {
-  unsubVault = onPrivateSessionChange(event => { if (!event.scope && (event.reason === 'lock' || event.reason === 'expired')) wipeAllPrivateMemory() })
+  unsubVault = onPrivateSessionChange(event => {
+    if (event.scope || !['lock','expired'].includes(event.reason)) return
+    if (event.reason === 'expired' && unlocked.value) expiryOpen.value = true
+    wipeAllPrivateMemory()
+  })
+  stopAppState = onAppStateChange(active => { if (active && unlocked.value && !hasVaultToken()) onVault423() })
   // 安全红线：仅当本地已有有效 vaultToken 时才加载，绝不提前请求任何私密节点
   if (hasVaultToken()) {
     void loadOverview()
@@ -345,6 +363,7 @@ onBeforeUnmount(() => {
   unsubUpload?.()
   unsubUpload = null
   unsubVault?.()
+  stopAppState?.()
   wipeAllPrivateMemory()
 })
 
@@ -504,6 +523,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
 </script>
 
 <template>
+  <PrivateExpiryOverlay :open="expiryOpen" @unlocked="loadOverview" @leave="expiryOpen = false; router.replace('/me')" />
   <MobileShell title="私密空间与隐藏项" back-to="/me">
     <template #right>
       <button

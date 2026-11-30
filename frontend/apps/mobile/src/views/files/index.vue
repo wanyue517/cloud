@@ -31,7 +31,9 @@ import {
 import { canWriteInRole, roleLabel } from '@repo/drive-core/categories'
 import { isConflictError, isLockedError, normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
-import { clearPrivateSpaceToken, hasPrivateSpaceToken } from '@repo/session/request'
+import { clearPrivateSpaceToken, hasVaultToken, onPrivateSessionChange } from '@repo/session/request'
+import { onAppStateChange } from '@/native'
+import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
 import { accountApi } from '@/api/account'
 import {
   mobileDriveApi,
@@ -118,6 +120,9 @@ const activeCategory = ref<string>('ALL')
 const showHidden = ref(false)
 const sortSheetOpen = ref(false)
 const unlockHiddenOpen = ref(false)
+const hiddenExpiryOpen = ref(false)
+let stopPrivateSession: (() => void) | undefined
+let stopAppState: (() => void) | undefined
 const breadcrumbRef = ref<HTMLElement | null>(null)
 
 // Quick access pinned & favorite nodeIds sets (for accurate star / pin state)
@@ -394,7 +399,8 @@ async function loadSpaceFavorites(spaceId: string) {
 }
 
 async function loadDirectory(reset = true) {
-  if (!isFilesRoute.value) return
+  if (!isFilesRoute.value || hiddenExpiryOpen.value) return
+  if (showHidden.value && !hasVaultToken()) { expireHiddenView(); return }
   const space = currentSpace.value
   if (!space) {
     nodes.value = []
@@ -479,10 +485,8 @@ async function loadDirectory(reset = true) {
   } catch (err) {
     if (signal.aborted || seq !== directorySeq || isAbortError(err)) return
     if (isLockedError(err)) {
-      clearPrivateSpaceToken(space.id)
-      showHidden.value = false
-      showToast('隐藏项解锁已过期，请重新验证')
-      void loadDirectory(true)
+      expireHiddenView()
+      clearPrivateSpaceToken()
       return
     }
     const status = (err as { httpStatus?: number; code?: number } | null)?.httpStatus
@@ -526,7 +530,24 @@ async function onLoadMore() {
   await loadDirectory(false)
 }
 
+function expireHiddenView() {
+  const wasHidden = showHidden.value || nodes.value.some(n => n.hidden) || ancestors.value.some(n => n.hidden) || Boolean(activeNode.value?.hidden)
+  if (wasHidden && isFilesRoute.value) hiddenExpiryOpen.value = true
+  directorySeq++; abortPendingDirectoryRequest(); loadedDirectoryKey = ''
+  showHidden.value = false; nodes.value = []; ancestors.value = []; stats.value = null
+  directoryLoading.value = loadingMore.value = refreshing.value = false
+  activeNode.value = null; replacingNode.value = null; shareTargetNode.value = null
+  actionSheetOpen.value = detailSheetOpen.value = versionsSheetOpen.value = renameSheetOpen.value = pickerOpen.value = shareChoiceOpen.value = shareLinkOpen.value = folderShareOpen.value = unlockHiddenOpen.value = false
+  exitSelectMode(); clearLongPress()
+  if (isFilesRoute.value && currentSpace.value) { void router.replace(`/files/${currentSpace.value.id}`); if (!hiddenExpiryOpen.value) void loadDirectory(true) }
+}
+function resumeHiddenView() { hiddenExpiryOpen.value = false; showHidden.value = true; void loadDirectory(true) }
+function leaveHiddenView() { hiddenExpiryOpen.value = false; showHidden.value = false; void loadDirectory(true) }
 onMounted(async () => {
+  stopPrivateSession = onPrivateSessionChange(event => {
+    if (!event.scope && ['expired','lock'].includes(event.reason) && (showHidden.value || nodes.value.some(n => n.hidden) || ancestors.value.some(n => n.hidden))) expireHiddenView()
+  })
+  stopAppState = onAppStateChange(active => { if (active && showHidden.value && !hasVaultToken()) expireHiddenView() })
   unsubUploadComplete = onUploadCompleted(evt => {
     if (evt.spaceId === currentSpace.value?.id && evt.parentId === routeFolderId.value) {
       void loadDirectory(true)
@@ -542,6 +563,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   unsubUploadComplete?.()
   unsubUploadComplete = null
+  stopPrivateSession?.(); stopAppState?.()
   exitSelectMode()
   abortPendingDirectoryRequest()
   clearLongPress()
@@ -555,6 +577,8 @@ onActivated(() => {
   }
 })
 onDeactivated(() => {
+  hiddenExpiryOpen.value = false
+  if (showHidden.value) { showHidden.value = false; nodes.value = []; ancestors.value = []; loadedDirectoryKey = ''; abortPendingDirectoryRequest(); directorySeq++ }
   exitSelectMode()
   clearLongPress()
 })
@@ -646,7 +670,7 @@ function toggleHidden() {
     void loadDirectory(true)
     return
   }
-  if (hasPrivateSpaceToken(space.id)) {
+  if (hasVaultToken()) {
     showHidden.value = true
     void loadDirectory(true)
   } else {
@@ -1476,7 +1500,7 @@ async function confirmTrashNode(node: DriveNode) {
               @update:model-value="toggleNodeSelection(node.id)"
             />
 
-            <NodeThumb :node="node" variant="list" />
+            <NodeThumb :node="node" variant="list" :ephemeral="node.hidden" />
 
             <div class="flex-1 min-w-0">
               <div class="flex items-center gap-1.5">
@@ -1530,7 +1554,7 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
           >
             <div class="relative">
-              <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" class="!rounded-none" />
+              <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" :ephemeral="node.hidden" class="!rounded-none" />
               <span
                 v-if="node.nodeType !== 'FOLDER'"
                 class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white backdrop-blur-sm"
@@ -1693,6 +1717,7 @@ async function confirmTrashNode(node: DriveNode) {
       @update:model-value="onSortChange"
     />
 
+    <PrivateExpiryOverlay :open="hiddenExpiryOpen && isFilesRoute" @unlocked="resumeHiddenView" @leave="leaveHiddenView" />
     <UnlockHiddenSheet
       v-model:open="unlockHiddenOpen"
       :space-id="currentSpace?.id || ''"
@@ -1725,6 +1750,7 @@ async function confirmTrashNode(node: DriveNode) {
     <MobilePreviewShell
       :open="Boolean(previewNode)"
       :node="previewNode"
+      :private-mode="Boolean(previewNode?.hidden)"
       :siblings="nodes"
       :favorite="previewNode ? favoriteNodeIds.has(previewNode.id) : false"
       @close="closePreview"
@@ -1778,6 +1804,7 @@ async function confirmTrashNode(node: DriveNode) {
 
     <NodeDetailSheet
       v-model:open="detailSheetOpen"
+      :ephemeral="Boolean(activeNode?.hidden)"
       :node="activeNode"
       :space="currentSpace"
       :ancestors="ancestors"
@@ -1786,6 +1813,7 @@ async function confirmTrashNode(node: DriveNode) {
 
     <VersionsSheet
       v-model:open="versionsSheetOpen"
+      :private-mode="Boolean(activeNode?.hidden)"
       :node="activeNode"
       :space="currentSpace"
       @restored="loadDirectory(true)"

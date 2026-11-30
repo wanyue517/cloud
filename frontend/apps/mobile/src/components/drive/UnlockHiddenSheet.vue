@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
 import { Lock } from '@lucide/vue'
-import { setPrivateSpaceToken } from '@repo/session/request'
+import { setVaultToken } from '@repo/session/request'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi } from '@/api/drive'
 import { BottomSheet } from '@/components/common'
@@ -42,8 +42,8 @@ async function submit() {
   submitting.value = true
   errorText.value = ''
   try {
-    const res = await mobileDriveApi.unlockPrivateSpace(props.spaceId, password.value, idleMinutes.value)
-    setPrivateSpaceToken(props.spaceId, res.privateToken)
+    const res = await mobileDriveApi.unlockVault(password.value, idleMinutes.value)
+    setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     showToast('已解锁隐藏项')
     emit('update:open', false)
     emit('unlocked')
