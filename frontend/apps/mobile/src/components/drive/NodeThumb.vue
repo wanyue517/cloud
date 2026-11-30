@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
-import { mobileThumbCache, supportsFileThumbnail } from '@/lib/thumb-cache'
+import { acquireCachedNodeThumbnail, mobileThumbCache, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
 
 export interface ThumbNodeLike {
   id: string
@@ -36,7 +36,31 @@ const props = withDefaults(
 const rootEl = ref<HTMLElement | null>(null)
 const thumbUrl = ref<string | null>(null)
 const imageReady = ref(false)
-watch(thumbUrl, () => { imageReady.value = false })
+const fromCache = ref(false)
+let lease: ReturnType<typeof mobileThumbCache.acquire> = null
+const identity = computed(() => JSON.stringify([thumbnailIdentity(props.node), props.ephemeral, props.node.nodeType]))
+function releaseDisplayed() {
+  lease?.release()
+  lease = null
+  revokeEphemeralUrl()
+}
+function showCached() {
+  if (props.ephemeral || !supportsFileThumbnail(props.node)) return false
+  const cached = acquireCachedNodeThumbnail(props.node, getMobileThumbWidth(networkPrefs, networkStatus))
+  if (!cached) return false
+  releaseDisplayed()
+  lease = cached
+  // Cache hits are visible on the first render: no fade, no skeleton, no IO wait.
+  fromCache.value = true
+  imageReady.value = true
+  thumbUrl.value = cached.url
+  return true
+}
+function showNew(url: string) {
+  fromCache.value = false
+  imageReady.value = false
+  thumbUrl.value = url
+}
 const visible = ref(false)
 let observer: IntersectionObserver | null = null
 let ephemeralObjectUrl: string | null = null
@@ -45,22 +69,22 @@ let thumbnailAttempts = 0
 let disposed = false
 let loadSequence = 0
 
-async function fetchThumbnail(width: number) {
-  const node = props.node
+async function fetchThumbnail(width: number, node = { ...props.node }, requestedIdentity = identity.value) {
   let blob: Blob | null
   try {
     blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, width, node.currentVersionId ?? undefined)
   } catch (error) {
     // Busy, timeout and network failures are temporary; retry with a small bounded backoff.
     const status = (error as { httpStatus?: number })?.httpStatus
-    if ((!status || status === 429 || status === 503) && !disposed && node === props.node && ++thumbnailAttempts < 4) {
+    if ((!status || status === 429 || status === 503) && !disposed && requestedIdentity === identity.value && ++thumbnailAttempts < 4) {
       clearTimeout(thumbnailRetry)
       thumbnailRetry = setTimeout(() => { void loadThumb() }, 1500 * thumbnailAttempts)
     }
     return null
   }
-  if (disposed || node.spaceId !== props.node.spaceId || node.id !== props.node.id || node.currentVersionId !== props.node.currentVersionId) return null
-  if (blob && blob.size === 0 && ++thumbnailAttempts < 10) {
+  // An ordinary coalesced request can finish after its first caller unmounts.
+  // Its cache key is immutable; private/ephemeral results are never shared.
+  if (blob && blob.size === 0 && !disposed && requestedIdentity === identity.value && ++thumbnailAttempts < 10) {
     clearTimeout(thumbnailRetry)
     thumbnailRetry = setTimeout(() => { void loadThumb() }, 3000)
   }
@@ -133,32 +157,41 @@ async function loadThumb() {
       if (!disposed && sequence === loadSequence && blob && blob.size > 0) {
         revokeEphemeralUrl()
         ephemeralObjectUrl = URL.createObjectURL(blob)
-        thumbUrl.value = ephemeralObjectUrl
+        showNew(ephemeralObjectUrl)
       }
     } catch {
       // ignore missing thumbnail
     }
     return
   }
-  const verKey = props.node.currentVersionId || String(props.node.revision ?? '')
-  const key = `${props.node.spaceId}:${props.node.id}:${verKey}:${width}`
-  const cached = mobileThumbCache.get(key)
-  if (cached) {
-    thumbUrl.value = cached
-    return
-  }
-  const url = await mobileThumbCache.getOrFetch(key, async () => {
-    try {
-      return await fetchThumbnail(width)
-    } catch {
-      return null
-    }
-  })
-  if (!disposed && sequence === loadSequence && url) thumbUrl.value = url
+  if (thumbUrl.value || showCached()) return
+  const node = { ...props.node }
+  const requestedIdentity = identity.value
+  const key = thumbnailCacheKey(node, width)
+  const url = await mobileThumbCache.getOrFetch(key, () => fetchThumbnail(width, node, requestedIdentity))
+  if (disposed || sequence !== loadSequence || !url) return
+  const acquired = mobileThumbCache.acquire(key)
+  if (!acquired) return
+  releaseDisplayed()
+  lease = acquired
+  showNew(acquired.url)
 }
+
+// Restore cached bytes synchronously during setup, before the first DOM render.
+showCached()
+const unsubscribeClear = mobileThumbCache.onClear(() => {
+  if (props.ephemeral) return
+  loadSequence++
+  clearTimeout(thumbnailRetry)
+  releaseDisplayed()
+  thumbUrl.value = null
+  imageReady.value = false
+  fromCache.value = false
+})
 
 onMounted(() => {
   if (!canThumb.value) return
+  if (thumbUrl.value) { visible.value = true; return }
   if (typeof IntersectionObserver !== 'undefined' && rootEl.value) {
     observer = new IntersectionObserver(
       entries => {
@@ -178,14 +211,21 @@ onMounted(() => {
   }
 })
 
+onActivated(() => {
+  if (!thumbUrl.value && visible.value && canThumb.value) void loadThumb()
+})
+
 watch(
-  () => [props.node.spaceId, props.node.id, props.node.revision, props.node.currentVersionId, props.ephemeral],
+  identity,
   () => {
     loadSequence++
     clearTimeout(thumbnailRetry)
     thumbnailAttempts = 0
-    revokeEphemeralUrl()
+    releaseDisplayed()
     thumbUrl.value = null
+    imageReady.value = false
+    fromCache.value = false
+    if (showCached()) return
     if (visible.value && canThumb.value) {
       void loadThumb()
     }
@@ -197,7 +237,8 @@ onBeforeUnmount(() => {
   clearTimeout(thumbnailRetry)
   observer?.disconnect()
   observer = null
-  revokeEphemeralUrl()
+  unsubscribeClear()
+  releaseDisplayed()
 })
 </script>
 
@@ -223,16 +264,16 @@ onBeforeUnmount(() => {
       v-else-if="thumbUrl"
       :src="thumbUrl"
       :alt="props.node.name"
-      class="absolute inset-0 h-full w-full pointer-events-none select-none transition-opacity duration-200"
+      class="absolute inset-0 h-full w-full pointer-events-none select-none"
       draggable="false"
-      :class="[props.fit === 'contain' ? 'object-contain' : 'object-cover', { 'opacity-0': !imageReady }]"
+      :class="[props.fit === 'contain' ? 'object-contain' : 'object-cover', { 'opacity-0': !imageReady, 'transition-opacity duration-150': !fromCache }]"
       @load="imageReady = true"
-      loading="lazy"
-      @error="thumbUrl = null"
+      loading="eager"
+      @error="releaseDisplayed(); thumbUrl = null; imageReady = false"
     />
     <CloudIllustration v-else :name="props.node.name" :mime-type="props.node.mimeType" :class="props.variant === 'grid' ? 'h-[76%] w-[76%]' : 'h-full w-full'" />
 
-    <span v-if="thumbUrl && !imageReady" class="ios-skeleton absolute inset-0" aria-hidden="true" />
+    <span v-if="thumbUrl && !imageReady && !fromCache" class="absolute inset-0 bg-muted" aria-hidden="true" />
     <!-- 视频缩略图播放角标 -->
     <span
       v-if="thumbUrl && isVideo"

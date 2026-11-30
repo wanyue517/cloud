@@ -51,21 +51,31 @@ export function createThumbLruCache(
       URL.revokeObjectURL(url)
     }
   },
+  maxBytes = Number.POSITIVE_INFINITY,
 ) {
   const entries = new Map<string, ThumbCacheEntry>()
+  // A mounted image can still be using an entry after it leaves the LRU.
+  const leases = new Map<string, number>()
+  const retired = new Set<string>()
+  const clearListeners = new Set<() => void>()
   const inflight = new Map<string, Promise<string | null>>()
   let totalBytes = 0
   let generation = 0
 
+  function retire(url: string) {
+    if (leases.has(url)) retired.add(url)
+    else revokeFn(url)
+  }
+
   function evictIfNeeded() {
-    while (entries.size > maxEntries) {
+    while (entries.size > maxEntries || totalBytes > maxBytes) {
       const oldestKey = entries.keys().next().value
       if (oldestKey === undefined) break
       const oldest = entries.get(oldestKey)
       entries.delete(oldestKey)
       if (oldest) {
         totalBytes = Math.max(0, totalBytes - oldest.bytes)
-        revokeFn(oldest.url)
+        retire(oldest.url)
       }
     }
   }
@@ -79,6 +89,30 @@ export function createThumbLruCache(
       entries.set(key, hit)
       return hit.url
     },
+    acquire(key: string): { url: string; release: () => void } | null {
+      const url = this.get(key)
+      if (!url) return null
+      leases.set(url, (leases.get(url) ?? 0) + 1)
+      let released = false
+      return {
+        url,
+        release() {
+          if (released) return
+          released = true
+          const count = leases.get(url)
+          if (!count) return // A session reset already invalidated this URL.
+          if (count > 1) leases.set(url, count - 1)
+          else {
+            leases.delete(url)
+            if (retired.delete(url)) revokeFn(url)
+          }
+        },
+      }
+    },
+    onClear(listener: () => void) {
+      clearListeners.add(listener)
+      return () => { clearListeners.delete(listener) }
+    },
     getBlob(key: string): Blob | undefined {
       this.get(key)
       return entries.get(key)?.blob
@@ -87,7 +121,7 @@ export function createThumbLruCache(
       const prev = entries.get(key)
       if (prev) {
         totalBytes = Math.max(0, totalBytes - prev.bytes)
-        if (prev.url !== url) revokeFn(prev.url)
+        if (prev.url !== url) retire(prev.url)
         entries.delete(key)
       }
       const safeBytes = Math.max(0, bytes)
@@ -104,14 +138,14 @@ export function createThumbLruCache(
       const current = generation
       const task = (async () => {
         try {
-          const blob = await fetcher()
+          const blob = await Promise.resolve().then(fetcher)
           if (current !== generation) return null
           if (!blob || blob.size === 0) {
             return null
           }
           const url = URL.createObjectURL(blob)
           this.set(key, url, blob.size, blob)
-          return url
+          return this.get(key)
         } catch {
           return null
         } finally {
@@ -124,12 +158,16 @@ export function createThumbLruCache(
     },
     clear() {
       generation++
-      for (const entry of entries.values()) {
-        revokeFn(entry.url)
-      }
+      const urls = new Set([...entries.values()].map(entry => entry.url))
+      for (const url of retired) urls.add(url)
+      for (const url of leases.keys()) urls.add(url)
+      for (const url of urls) revokeFn(url)
+      leases.clear()
+      retired.clear()
       entries.clear()
       inflight.clear()
       totalBytes = 0
+      for (const listener of clearListeners) listener()
       void clearPersistentCache()
     },
     stats(): ThumbCacheStats {
@@ -138,13 +176,33 @@ export function createThumbLruCache(
   }
 }
 
-export const mobileThumbCache = createThumbLruCache(120)
+// Keep enough compressed thumbnails for several album pages, but never grow the
+// reusable cache without a byte limit. Live DOM consumers own a temporary lease.
+export const mobileThumbCache = createThumbLruCache(360, undefined, 24 * 1024 * 1024)
 
+type ThumbIdentity = { spaceId: string; id: string; currentVersionId?: string | null; revision?: number }
+export function thumbnailIdentity(node: ThumbIdentity) {
+  return JSON.stringify([node.spaceId, node.id, node.currentVersionId || String(node.revision ?? '')])
+}
+export function thumbnailCacheKey(node: ThumbIdentity, width: number) {
+  // The backend normalizes 360 and 480 to the same derivative.
+  const normalized = width <= 240 ? 240 : width <= 480 ? 480 : 640
+  return thumbnailIdentity(node) + ':' + normalized
+}
+export function thumbnailCandidateKeys(node: ThumbIdentity, preferredWidth = 480) {
+  return [...new Set([preferredWidth, 480, 240, 640].map(width => thumbnailCacheKey(node, width)))]
+}
+export function acquireCachedNodeThumbnail(node: ThumbIdentity, preferredWidth: number) {
+  for (const key of thumbnailCandidateKeys(node, preferredWidth)) {
+    const lease = mobileThumbCache.acquire(key)
+    if (lease) return lease
+  }
+  return null
+}
 // Reuse the exact same list resource without borrowing its revocable object URL.
-export function cachedNodeThumbnail(node: { spaceId: string; id: string; currentVersionId?: string | null; revision?: number }): Blob | undefined {
-  const version = node.currentVersionId || String(node.revision ?? '')
-  for (const width of [480, 360, 240, 640]) {
-    const blob = mobileThumbCache.getBlob(`${node.spaceId}:${node.id}:${version}:${width}`)
+export function cachedNodeThumbnail(node: ThumbIdentity): Blob | undefined {
+  for (const key of thumbnailCandidateKeys(node)) {
+    const blob = mobileThumbCache.getBlob(key)
     if (blob) return blob
   }
   return undefined

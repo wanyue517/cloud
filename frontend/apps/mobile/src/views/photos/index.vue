@@ -58,10 +58,9 @@ async function loadTimeline(reset = true, restoring = false) {
   if (!reset && (!hasMore.value || loadingMore.value || loading.value)) return
   const seq = ++timelineSeq
   const kind = filter.value
-  const depth = restoring ? pageScrollMemory.depth('photos:' + kind) : 1
+  const depth = restoring ? pageScrollMemory.depth('photos:' + kind) : reset && items.value.length ? Math.max(1, page.value) : 1
   if (reset) {
     loading.value = true
-    page.value = 1
     errorText.value = ''
   } else {
     loadingMore.value = true
@@ -84,8 +83,14 @@ async function loadTimeline(reset = true, restoring = false) {
     pageScrollMemory.saveDepth('photos:' + kind, page.value)
   } catch (err) {
     if (seq !== timelineSeq) return
-    if (reset) errorText.value = normalizeErrorMessage(err, '加载云端相册失败')
-    else showToast(normalizeErrorMessage(err, '加载更多照片失败'))
+    const status = (err as { httpStatus?: number; code?: number } | null)?.httpStatus
+      ?? (err as { code?: number } | null)?.code
+    if (reset && (!items.value.length || status === 401 || status === 403)) {
+      items.value = []
+      page.value = 1
+      hasMore.value = false
+      errorText.value = normalizeErrorMessage(err, '加载云端相册失败')
+    } else showToast(normalizeErrorMessage(err, reset ? '刷新相册失败' : '加载更多照片失败'))
   } finally {
     if (seq === timelineSeq) { loading.value = false; loadingMore.value = false }
   }
@@ -95,6 +100,7 @@ function setFilter(next: FilterKind) {
   if (filter.value === next) return
   resetCurrentPageScroll(route.path)
   filter.value = next
+  items.value = []
   pageScrollMemory.saveView('/photos', { filter: next })
   exitSelectMode()
   void loadTimeline(true)
@@ -234,7 +240,7 @@ onMounted(() => {
 
     </template>
     <div class="relative flex-1 min-h-0 px-2 py-3 pb-24">
-      <SkeletonList v-if="loading" :count="9" variant="photos" />
+      <SkeletonList v-if="loading && !items.length" :count="9" variant="photos" />
       <ErrorState v-else-if="errorText" :message="errorText" @retry="loadTimeline(true)" />
       <EmptyState
         v-else-if="items.length === 0"

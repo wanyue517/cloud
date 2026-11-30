@@ -160,3 +160,40 @@ test('media swipe uses smooth progressive resistance and velocity-dependent sett
   assert.ok(mediaSettleDuration(400, 1.5, 400) < mediaSettleDuration(400, 0, 400))
   assert.ok(smoothMediaVelocity(0, 100, 16) < 3.5)
 })
+
+test('thumbnail URLs remain valid while a mounted consumer holds a lease', async () => {
+  const { createThumbLruCache } = await import(thumbCacheUrl)
+  const revoked = []
+  const cache = createThumbLruCache(2, url => revoked.push(url), 10)
+  cache.set('a', 'blob:a', 5)
+  const first = cache.acquire('a')
+  const second = cache.acquire('a')
+  cache.set('b', 'blob:b', 5)
+  cache.set('c', 'blob:c', 5)
+  assert.equal(cache.get('a'), null)
+  assert.deepEqual(revoked, [])
+  first.release()
+  assert.deepEqual(revoked, [])
+  second.release()
+  assert.deepEqual(revoked, ['blob:a'])
+  assert.equal(cache.stats().bytes, 10)
+  const active = cache.acquire('b')
+  let reset = 0
+  const off = cache.onClear(() => reset++)
+  cache.clear()
+  assert.equal(reset, 1)
+  assert.ok(revoked.includes('blob:b'))
+  active.release()
+  assert.equal(revoked.filter(url => url === 'blob:b').length, 1)
+  off()
+})
+
+test('thumbnail keys share server size buckets and ignore metadata-only revisions', async () => {
+  const { thumbnailCacheKey, thumbnailCandidateKeys } = await import(thumbCacheUrl)
+  const node = { spaceId: 's', id: 'n', currentVersionId: 'v1', revision: 1 }
+  assert.equal(thumbnailCacheKey(node, 360), thumbnailCacheKey(node, 480))
+  assert.equal(thumbnailCacheKey(node, 480), thumbnailCacheKey({ ...node, revision: 2 }, 480))
+  assert.notEqual(thumbnailCacheKey(node, 480), thumbnailCacheKey({ ...node, currentVersionId: 'v2' }, 480))
+  assert.notEqual(thumbnailCacheKey(node, 480), thumbnailCacheKey({ ...node, spaceId: 'other' }, 480))
+  assert.equal(thumbnailCandidateKeys(node, 360).length, 3)
+})
