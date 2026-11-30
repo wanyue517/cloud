@@ -216,6 +216,15 @@ public class LivePhotoService {
                 : new Part(content, 0, segment.offset(), "photo.jpg", "image/jpeg");
     }
 
+    public java.util.Optional<DriveModels.MediaSource> thumbnailPosterSource(long user, long space, long node, long version) {
+        var rows = db.queryForList("SELECT video_node_id,video_version_id,poster_node_id,poster_version_id FROM live_photo_pair WHERE photo_version_id=?", version);
+        if (rows.isEmpty() || rows.get(0).get("poster_node_id") == null) return java.util.Optional.empty();
+        var row = rows.get(0);
+        // The caller has already authorized the photo version; match part()'s independent track checks.
+        drive.mediaSource(user, space, ((Number) row.get("video_node_id")).longValue(), ((Number) row.get("video_version_id")).longValue());
+        return java.util.Optional.of(drive.mediaSource(user, space, ((Number) row.get("poster_node_id")).longValue(), ((Number) row.get("poster_version_id")).longValue()));
+    }
+
     public java.util.Optional<DriveModels.Content> posterSource(long user, long space, long node, long version) throws IOException {
         var rows = db.queryForList("SELECT poster_node_id FROM live_photo_pair WHERE photo_version_id=?", version);
         if (rows.isEmpty() || rows.get(0).get("poster_node_id") == null) return java.util.Optional.empty();

@@ -124,4 +124,66 @@ class ThumbnailServiceTest {
         image.flush();
         rotated.flush();
     }
+
+    @Test
+    void regeneratesLegacyLandscapeThumbAndAppliesExifAtEveryWidth() throws Exception {
+        var service = new ThumbnailService(tempDir.toString(), "ffmpeg");
+        try {
+            Path raw = tempDir.resolve("sensor.jpg");
+            var image = new BufferedImage(120, 80, BufferedImage.TYPE_INT_RGB);
+            assertTrue(ImageIO.write(image, "jpeg", raw.toFile()));
+            byte[] jpeg = Files.readAllBytes(raw);
+            for (int orientation = 1; orientation <= 8; orientation++) {
+                var tiff = java.nio.ByteBuffer.allocate(26).order(orientation % 2 == 0
+                        ? java.nio.ByteOrder.LITTLE_ENDIAN : java.nio.ByteOrder.BIG_ENDIAN);
+                boolean little = tiff.order() == java.nio.ByteOrder.LITTLE_ENDIAN;
+                tiff.put((byte)(little ? 'I' : 'M')).put((byte)(little ? 'I' : 'M')).putShort((short)42).putInt(8);
+                tiff.putShort((short)1).putShort((short)0x112).putShort((short)3).putInt(1).putShort((short)orientation).putShort((short)0).putInt(0);
+                var bytes = new java.io.ByteArrayOutputStream();
+                bytes.write(jpeg, 0, 2);
+                bytes.write(new byte[]{(byte)0xff, (byte)0xe1, 0, 34, 'E','x','i','f',0,0});
+                bytes.write(tiff.array());
+                bytes.write(jpeg, 2, jpeg.length - 2);
+                Path original = tempDir.resolve("photo-" + orientation + ".jpg");
+                Files.write(original, bytes.toByteArray());
+                assertEquals(orientation, ThumbnailService.jpegOrientation(original));
+                for (int width : new int[]{240,480,640,2048}) {
+                    Path old = tempDir.resolve("thumbs/" + orientation + "_" + width + ".jpg");
+                    Files.write(old, jpeg);
+                    var result = service.getOrGenerate(orientation, content(original, "photo.jpg", "image/jpeg"), width).orElseThrow();
+                    assertNotEquals(old, result);
+                    assertEquals(result, service.findCached(orientation, width).orElseThrow());
+                    var thumb = ImageIO.read(result.toFile());
+                    assertEquals(orientation >= 5 ? 80 : 120, thumb.getWidth());
+                    assertEquals(orientation >= 5 ? 120 : 80, thumb.getHeight());
+                    thumb.flush();
+                }
+            }
+        } finally { service.close(); }
+    }
+
+    @Test
+    void readsExifFromPngAndWebpContainersWithoutDecodingPixels() throws Exception {
+        var tiff = java.nio.ByteBuffer.allocate(26).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        tiff.put((byte)'I').put((byte)'I').putShort((short)42).putInt(8);
+        tiff.putShort((short)1).putShort((short)0x112).putShort((short)3).putInt(1).putShort((short)8).putShort((short)0).putInt(0);
+        var png = tempDir.resolve("exif.png");
+        var pngBytes = java.nio.ByteBuffer.allocate(8 + 12 + 26);
+        pngBytes.putLong(0x89504e470d0a1a0aL).putInt(26).putInt(0x65584966).put(tiff.array());
+        var crc = new java.util.zip.CRC32();
+        crc.update(new byte[]{'e','X','I','f'});
+        crc.update(tiff.array());
+        pngBytes.putInt((int) crc.getValue());
+        Files.write(png, pngBytes.array());
+        assertEquals(8, ThumbnailService.jpegOrientation(png));
+
+        var webp = tempDir.resolve("exif.webp");
+        var webpBytes = java.nio.ByteBuffer.allocate(12 + 8 + 26);
+        webpBytes.putInt(0x52494646).putInt(Integer.reverseBytes(38)).putInt(0x57454250)
+                .putInt(0x45584946).putInt(Integer.reverseBytes(26)).put(tiff.array());
+        Files.write(webp, webpBytes.array());
+        assertEquals(8, ThumbnailService.jpegOrientation(webp));
+        Files.write(webp, new byte[]{'R','I','F','F'});
+        assertEquals(1, ThumbnailService.jpegOrientation(webp));
+    }
 }

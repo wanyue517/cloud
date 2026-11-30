@@ -269,7 +269,12 @@ public class PreviewController {
         long uid = user(auth);
         var source = drive.mediaSource(uid, space, id, versionId);
         long resolvedVersion = source.versionId();
-        String etag = "\"thumb-" + resolvedVersion + "-" + width + "\"";
+        var poster = "IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))
+                ? livePhotos.thumbnailPosterSource(uid, space, id, resolvedVersion)
+                : java.util.Optional.<DriveModels.MediaSource>empty();
+        long derivativeVersion = poster.map(DriveModels.MediaSource::versionId).orElse(resolvedVersion);
+        String etag = "\"thumb-" + resolvedVersion + "-" + derivativeVersion + "-" + width + "-"
+                + ThumbnailService.IMAGE_CACHE_REVISION + "\"";
         CacheControl cc = drive.isProtectedMedia(space, id) ? CacheControl.noStore() : CacheControl.noCache().cachePrivate();
         if (webRequest.checkNotModified(etag)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(cc).build();
@@ -284,12 +289,9 @@ public class PreviewController {
         } else if (storage.isRemote(source.profileId()) && isVideo(source)) {
             String input = storage.signedReadUrl(source.profileId(), source.storageKey(), 300, false);
             thumb = thumbnailService.getOrRequestVideo(resolvedVersion, source.name(), input, width);
-        } else if (source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.hei[cf]$")) {
-            // A linked poster requires its own access check, even on a cache hit.
-            var poster = livePhotos.posterSource(uid, space, id, resolvedVersion);
-            thumb = thumbnailService.getOrGenerateLazy(resolvedVersion, () -> poster.orElseGet(() -> drive.materializeMediaSource(source)), width);
         } else {
-            thumb = thumbnailService.getOrGenerateLazy(resolvedVersion, () -> drive.materializeMediaSource(source), width);
+            var still = poster.orElse(source);
+            thumb = thumbnailService.getOrGenerateLazy(derivativeVersion, () -> drive.materializeMediaSource(still), width);
         }
         if (thumb.isEmpty()) {
             if (isVideo(source)) return ResponseEntity.accepted().cacheControl(CacheControl.noStore())

@@ -68,6 +68,7 @@ public class ThumbnailService {
     );
     private static final Set<String> TEXT_EXTS = Set.of("md", "markdown", "mdx", "txt", "log", "env");
 
+    public static final String IMAGE_CACHE_REVISION = "orientation-v2";
     private static final long MAX_IMAGE_PIXELS = 40_000_000L;
     private static final long MAX_PDF_BYTES = 100L * 1024 * 1024;
     private static final long MAX_OFFICE_BYTES = 50L * 1024 * 1024;
@@ -96,9 +97,16 @@ public class ThumbnailService {
         this.ffmpegBin = ffmpegBin;
     }
 
+    private static int normalizedWidth(int requestedWidth) {
+        return requestedWidth == 2048 ? 2048 : requestedWidth <= 240 ? 240 : requestedWidth <= 480 ? 480 : 640;
+    }
+
+    private Path cachedPath(long versionId, int width, boolean video) {
+        return thumbDir.resolve(versionId + "_" + width + (video ? "" : "_" + IMAGE_CACHE_REVISION) + ".jpg");
+    }
+
     public Optional<Path> findCached(long versionId, int requestedWidth) {
-        int width = requestedWidth == 2048 ? 2048 : requestedWidth <= 240 ? 240 : requestedWidth <= 480 ? 480 : 640;
-        Path cached = thumbDir.resolve(versionId + "_" + width + ".jpg");
+        Path cached = cachedPath(versionId, normalizedWidth(requestedWidth), false);
         return Files.isRegularFile(cached) ? Optional.of(cached) : Optional.empty();
     }
 
@@ -107,7 +115,7 @@ public class ThumbnailService {
     }
 
     public Optional<Path> getOrGenerateLazy(long versionId, java.util.function.Supplier<DriveModels.Content> loader, int requestedWidth) {
-        return generateCached(versionId, requestedWidth, (target, width) -> {
+        return generateCached(versionId, requestedWidth, false, (target, width) -> {
             var source = loader.get();
             return generate(source.name(), source.path(), source.path().toAbsolutePath().toString(), target, width);
         });
@@ -154,12 +162,12 @@ public class ThumbnailService {
     @PreDestroy public void close() { videoWorkers.shutdownNow(); imageWarmWorker.shutdownNow(); }
 
     private Optional<Path> getOrGenerate(long versionId, String fileName, Path localPath, String input, int requestedWidth) {
-        return generateCached(versionId, requestedWidth, (target, width) -> generate(fileName, localPath, input, target, width));
+        return generateCached(versionId, requestedWidth, VIDEO_EXTS.contains(extensionOf(fileName)), (target, width) -> generate(fileName, localPath, input, target, width));
     }
 
-    private Optional<Path> generateCached(long versionId, int requestedWidth, java.util.function.BiFunction<Path, Integer, Optional<Path>> generator) {
-        int width = requestedWidth == 2048 ? 2048 : requestedWidth <= 240 ? 240 : (requestedWidth <= 480 ? 480 : 640);
-        Path cached = thumbDir.resolve(versionId + "_" + width + ".jpg").normalize();
+    private Optional<Path> generateCached(long versionId, int requestedWidth, boolean video, java.util.function.BiFunction<Path, Integer, Optional<Path>> generator) {
+        int width = normalizedWidth(requestedWidth);
+        Path cached = cachedPath(versionId, width, video);
         if (Files.isRegularFile(cached)) {
             return Optional.of(cached);
         }
@@ -241,17 +249,33 @@ public class ThumbnailService {
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) {
                 // ImageIO 不原生支持 webp 等格式时，回退到 FFmpeg 转换
-                return runFfmpegFrame(src, target, List.of(
+                int orientation = jpegOrientation(src);
+                if (orientation == 1) return runFfmpegFrame(src, target, List.of(
                         ffmpegBin, "-loglevel", "error", "-y", "-i", src.toAbsolutePath().toString(),
                         "-vframes", "1", "-vf", "scale='min(" + maxWidth + ",iw)':-2"));
+                Path raw = Files.createTempFile(thumbDir, "orientation-", ".tmp.jpg");
+                try {
+                    if (runFfmpegFrame(src, raw, List.of(ffmpegBin, "-loglevel", "error", "-y", "-noautorotate",
+                            "-i", src.toAbsolutePath().toString(), "-vframes", "1",
+                            "-vf", "scale=w='min(" + (maxWidth * 2) + ",iw)':h='min(" + (maxWidth * 2) + ",ih)':force_original_aspect_ratio=decrease")).isEmpty())
+                        return Optional.empty();
+                    BufferedImage image = ImageIO.read(raw.toFile());
+                    if (image == null) return Optional.empty();
+                    try {
+                        BufferedImage oriented = orientJpeg(image, orientation);
+                        try { return writeScaledJpeg(oriented, target, maxWidth); }
+                        finally { if (oriented != image) oriented.flush(); }
+                    } finally { image.flush(); }
+                } finally { Files.deleteIfExists(raw); }
             }
             ImageReader reader = readers.next();
             try {
                 reader.setInput(input, true, true);
-                BufferedImage img = readSampledImage(reader, maxWidth);
+                int orientation = jpegOrientation(src);
+                BufferedImage img = readSampledImage(reader, maxWidth, orientation);
                 if (img == null) return Optional.empty();
                 try {
-                    BufferedImage oriented = orientJpeg(img, jpegOrientation(src));
+                    BufferedImage oriented = orientJpeg(img, orientation);
                     try { return writeScaledJpeg(oriented, target, maxWidth); }
                     finally { if (oriented != img) oriented.flush(); }
                 } finally {
@@ -265,42 +289,81 @@ public class ThumbnailService {
         }
     }
 
-    // ImageIO does not apply EXIF orientation. Parse only bounded JPEG APP1 metadata.
+    // ImageIO ignores EXIF orientation. Read bounded metadata without decoding pixels.
+    private static final int MAX_EXIF_BYTES = 1024 * 1024;
     static int jpegOrientation(Path src) {
         try (var in = new java.io.DataInputStream(new java.io.BufferedInputStream(Files.newInputStream(src)))) {
-            if (in.readUnsignedShort() != 0xffd8) return 1;
-            int scanned = 2;
-            while (scanned < 1024 * 1024) {
-                if (in.readUnsignedByte() != 0xff) break;
-                int marker;
-                do { marker = in.readUnsignedByte(); scanned++; } while (marker == 0xff && scanned < 1024 * 1024);
-                if (marker == 0xda || marker == 0xd9) break;
-                if (marker == 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
-                int length = in.readUnsignedShort() - 2;
-                if (length < 0 || scanned + length > 1024 * 1024) break;
-                byte[] data = in.readNBytes(length);
-                scanned += length + 3;
-                if (marker != 0xe1 || data.length < 14 || data[0] != 'E' || data[1] != 'x'
-                        || data[2] != 'i' || data[3] != 'f' || data[4] != 0 || data[5] != 0) continue;
-                var tiff = java.nio.ByteBuffer.wrap(data, 6, data.length - 6).slice();
-                if (tiff.get(0) == 'I' && tiff.get(1) == 'I') tiff.order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                else if (tiff.get(0) != 'M' || tiff.get(1) != 'M') continue;
-                if (Short.toUnsignedInt(tiff.getShort(2)) != 42) continue;
-                int offset = tiff.getInt(4);
-                if (offset < 8 || offset > tiff.limit() - 2) continue;
-                int count = Short.toUnsignedInt(tiff.getShort(offset));
-                for (int i = 0; i < count; i++) {
-                    long entry = offset + 2L + i * 12L;
-                    if (entry + 12 > tiff.limit()) break;
-                    int pos = (int) entry;
-                    if (Short.toUnsignedInt(tiff.getShort(pos)) == 0x112
-                            && Short.toUnsignedInt(tiff.getShort(pos + 2)) == 3 && tiff.getInt(pos + 4) == 1) {
-                        int value = Short.toUnsignedInt(tiff.getShort(pos + 8));
-                        return value >= 1 && value <= 8 ? value : 1;
+            int magic = in.readUnsignedShort();
+            if (magic == 0xffd8) {
+                int scanned = 2;
+                while (scanned < MAX_EXIF_BYTES) {
+                    if (in.readUnsignedByte() != 0xff) break;
+                    int marker;
+                    do { marker = in.readUnsignedByte(); scanned++; } while (marker == 0xff && scanned < MAX_EXIF_BYTES);
+                    if (marker == 0xda || marker == 0xd9) break;
+                    if (marker == 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
+                    int length = in.readUnsignedShort() - 2;
+                    if (length < 0 || scanned + length > MAX_EXIF_BYTES) break;
+                    byte[] data = in.readNBytes(length);
+                    scanned += length + 4;
+                    if (marker == 0xe1 && hasExifPrefix(data)) return tiffOrientation(data, 6);
+                }
+            } else if (magic == 0x8950 && in.readUnsignedShort() == 0x4e47 && in.readInt() == 0x0d0a1a0a) {
+                // PNG eXIf carries a raw TIFF header. Skip image chunks without allocating them.
+                long remaining = Files.size(src) - 8;
+                for (int i = 0; i < 10000 && remaining >= 12; i++) {
+                    long len = Integer.toUnsignedLong(in.readInt());
+                    int type = in.readInt();
+                    if (len > remaining - 12) break;
+                    if (type == 0x65584966 && len <= MAX_EXIF_BYTES) return tiffOrientation(in.readNBytes((int) len), 0);
+                    if (type == 0x49454e44) break;
+                    in.skipNBytes(len + 4);
+                    remaining -= len + 12;
+                }
+            } else if (magic == 0x5249 && in.readUnsignedShort() == 0x4646) {
+                long riffSize = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
+                if (in.readInt() != 0x57454250) return 1;
+                long remaining = Math.min(riffSize - 4, Files.size(src) - 12);
+                for (int i = 0; i < 10000 && remaining >= 8; i++) {
+                    int type = in.readInt();
+                    long len = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
+                    long padded = len + (len & 1);
+                    if (padded > remaining - 8) break;
+                    if (type == 0x45584946 && len <= MAX_EXIF_BYTES) {
+                        byte[] data = in.readNBytes((int) len);
+                        return tiffOrientation(data, hasExifPrefix(data) ? 6 : 0);
                     }
+                    in.skipNBytes(padded);
+                    remaining -= padded + 8;
                 }
             }
         } catch (IOException | RuntimeException ignored) { /* malformed EXIF is not fatal */ }
+        return 1;
+    }
+
+    private static boolean hasExifPrefix(byte[] data) {
+        return data.length >= 14 && data[0] == 'E' && data[1] == 'x' && data[2] == 'i' && data[3] == 'f' && data[4] == 0 && data[5] == 0;
+    }
+
+    private static int tiffOrientation(byte[] data, int start) {
+        if (data.length - start < 8) return 1;
+        var tiff = java.nio.ByteBuffer.wrap(data, start, data.length - start).slice();
+        if (tiff.get(0) == 'I' && tiff.get(1) == 'I') tiff.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        else if (tiff.get(0) != 'M' || tiff.get(1) != 'M') return 1;
+        if (Short.toUnsignedInt(tiff.getShort(2)) != 42) return 1;
+        int offset = tiff.getInt(4);
+        if (offset < 8 || offset > tiff.limit() - 2) return 1;
+        int count = Short.toUnsignedInt(tiff.getShort(offset));
+        for (int i = 0; i < count; i++) {
+            long entry = offset + 2L + i * 12L;
+            if (entry + 12 > tiff.limit()) break;
+            int pos = (int) entry;
+            if (Short.toUnsignedInt(tiff.getShort(pos)) == 0x112
+                    && Short.toUnsignedInt(tiff.getShort(pos + 2)) == 3 && tiff.getInt(pos + 4) == 1) {
+                int value = Short.toUnsignedInt(tiff.getShort(pos + 8));
+                return value >= 1 && value <= 8 ? value : 1;
+            }
+        }
         return 1;
     }
 
@@ -324,11 +387,18 @@ public class ThumbnailService {
     }
 
     static BufferedImage readSampledImage(ImageReader reader, int maxWidth) throws IOException {
+        return readSampledImage(reader, maxWidth, 1);
+    }
+
+    static BufferedImage readSampledImage(ImageReader reader, int maxWidth, int orientation) throws IOException {
         int w = reader.getWidth(0);
         int h = reader.getHeight(0);
         if (w <= 0 || h <= 0 || (long) w * h > MAX_IMAGE_PIXELS) return null;
         // Preserve the requested width for ordinary portraits; bound tall images too.
-        int sample = Math.max(1, Math.max(w / maxWidth, h / (maxWidth * 2)));
+        // Subsample according to the displayed axes, not the encoded sensor axes.
+        int displayWidth = orientation >= 5 && orientation <= 8 ? h : w;
+        int displayHeight = orientation >= 5 && orientation <= 8 ? w : h;
+        int sample = Math.max(1, Math.max(displayWidth / maxWidth, displayHeight / (maxWidth * 2)));
         var param = reader.getDefaultReadParam();
         param.setSourceSubsampling(sample, sample, 0, 0);
         return reader.read(0, param);
