@@ -1,14 +1,7 @@
 name: 生产环境自动部署
 
+# 暂停推送触发的自动部署，保留手动触发入口及全部部署脚本。
 on:
-  push:
-    branches: [fix/mobile-app-polish]
-    paths:
-      - 'frontend/**'
-      - 'backend/**'
-      - 'docs/api/**'
-      - 'scripts/deploy/**'
-      - '.github/workflows/deploy-cloudlane.yml'
   workflow_dispatch:
 
 permissions:
