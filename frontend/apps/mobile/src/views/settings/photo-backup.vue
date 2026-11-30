@@ -5,7 +5,7 @@ import { accountApi } from '@/api/account'
 import { getAccessToken } from '@repo/session/auth'
 import { Network } from '@capacitor/network'
 import { accountBackupScope, backupRun, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
-import { readBackupStatus, requestBackupPermission, supportsNativeLivePhoto } from '@/native/live-photo'
+import { readBackupStatus, requestBackupPermission, requestBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
@@ -89,6 +89,7 @@ async function toggleAutomatic(value: boolean) {
     try {
       const permission = await requestBackupPermission()
       if (!permission.authorized) { showToast('需要相册访问权限才能自动备份'); return }
+      await requestBackupNotifications().catch(() => undefined)
     } catch { showToast('无法获取相册权限'); return }
   }
   updateConfig({ enabled: value })
@@ -195,7 +196,7 @@ async function handleResetLedger() {
             <div class="min-w-0">
               <p class="text-sm font-semibold text-foreground">相册自动增量备份</p>
               <p class="text-xs text-muted-foreground">
-                {{ autoSupported ? '在 App 前台自动扫描，后台暂停' : '当前平台仅支持手动增量备份' }}
+                {{ autoSupported ? '前台自动扫描，已开始的直传分片可由 iOS 在后台继续；系统暂停后自动续传' : '当前平台仅支持手动增量备份' }}
               </p>
             </div>
           </div>
@@ -211,6 +212,9 @@ async function handleResetLedger() {
           <span>{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
           <span class="shrink-0 tabular-nums font-medium text-foreground">已记录 {{ ledgerCount }} 项</span>
         </div>
+        <button v-if="autoSupported" type="button" class="text-xs text-primary" @click="requestBackupNotifications().then(result => showToast(result.authorized ? '已允许备份状态通知' : '请在系统设置中允许 Cloudlane 通知')).catch(() => showToast('无法读取通知权限'))">
+          开启后台备份状态通知
+        </button>
       </section>
 
       <!-- 备份目标与条件 -->

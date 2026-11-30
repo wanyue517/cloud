@@ -92,6 +92,16 @@ class UploadCompletionTest {
     }
 
     @Test
+    void backupCreateReplaysSameRequestWithoutAllocatingAnotherSession() throws Exception {
+        String key = UUID.randomUUID().toString();
+        var input = new DriveModels.UploadInput(space, 0, "backup.jpg", 6, "image/jpeg");
+        var first = uploads.create(user, input, key);
+        assertEquals(first.id(), uploads.create(user, input, key).id());
+        assertEquals(1L, db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE user_id=?", Long.class, user));
+        assertThrows(BizException.class, () -> uploads.create(user, new DriveModels.UploadInput(space, 0, "different.jpg", 6, "image/jpeg"), key));
+    }
+
+    @Test
     void directUploadVerifiesRemotePartsAndCommitsWithoutReadingFileBytesOrTrustingClientHash() throws Exception {
         long id = directUpload("DIRECT", false);
         assertEquals("DIRECT", uploads.status(user, id, false).uploadMode());

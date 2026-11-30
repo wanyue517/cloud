@@ -123,3 +123,23 @@ test('backup ledger and config isolate accounts and destinations; only explicit 
     assert.equal(api.loadBackedUpLedger(one).has('asset'), true)
   } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
 })
+
+test('backup journal persists one upload request identity per asset and resource', async () => {
+  const api = await import(pathToFileURL(path.join(mobileRoot, 'src/native/backup-journal.ts')).href)
+  const previous = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) }
+  try {
+    const journal = api.openBackupJournal('account-a', 'asset')
+    const track = api.backupTrack(journal, 'photo')
+    track.uploadId = '123'
+    api.writeBackupJournal('account-a', 'asset', journal)
+    const restored = api.openBackupJournal('account-a', 'asset')
+    assert.equal(api.backupTrack(restored, 'photo').requestId, track.requestId)
+    assert.equal(api.backupTrack(restored, 'photo').uploadId, '123')
+    assert.notEqual(api.backupTrack(restored, 'video').requestId, track.requestId)
+    assert.notEqual(api.openBackupJournal('account-b', 'asset').stem, journal.stem)
+    api.removeBackupJournal('account-a', 'asset')
+    assert.notEqual(api.openBackupJournal('account-a', 'asset').stem, journal.stem)
+  } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
+})

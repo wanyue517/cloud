@@ -29,6 +29,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillResignActive(_ scene: UIScene) { coverWindow() }
     func sceneDidEnterBackground(_ scene: UIScene) {
         wasBackgrounded = true
+        BackupBackgroundTransfer.shared.enteredBackground()
         coverWindow()
         (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
     }

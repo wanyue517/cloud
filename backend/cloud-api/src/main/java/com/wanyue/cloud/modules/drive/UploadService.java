@@ -46,17 +46,38 @@ public class UploadService {
         Files.createDirectories(this.temp);
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Upload create(long user, UploadInput input) throws IOException {
+        return create(user, input, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Upload create(long user, UploadInput input, String requestId) throws IOException {
         drive.access(user, input.spaceId(), true);
         DriveService.validName(input.name());
         drive.ancestors(input.spaceId(), input.parentId());
         drive.checkUploadPolicy(input.name(), input.size());
+        // Serialize creation per owner; a lost response can safely replay the same request ID.
+        if (requestId != null && !requestId.matches("[0-9a-fA-F-]{36}"))
+            throw new BizException(HttpStatus.BAD_REQUEST, 400, "上传请求标识无效");
+        db.queryForList("SELECT id FROM sys_user WHERE id=? FOR UPDATE", user);
+        if (requestId != null) {
+            var existing = db.queryForList("SELECT * FROM upload_session WHERE user_id=? AND request_id=? FOR UPDATE", user, requestId);
+            if (!existing.isEmpty()) {
+                var row = existing.get(0);
+                if (number(row, "space_id") != input.spaceId() || number(row, "parent_id") != input.parentId()
+                        || number(row, "size_bytes") != input.size() || !input.name().equals(row.get("name")))
+                    throw BizException.conflict("上传请求标识与文件不匹配");
+                if (Set.of("CANCELLED", "EXPIRED").contains(row.get("status"))) throw BizException.notFound("上传任务已取消或过期");
+                return status(user, number(row, "id"), true);
+            }
+        }
         drive.checkQuota(user, input.size());
         int maxConcurrent = policy.uploadMaxConcurrentSessions();
-        long active = db.queryForObject(
-                "SELECT COUNT(*) FROM upload_session WHERE user_id=? AND status IN ('UPLOADING','QUEUED','PROCESSING') AND (expires_at>UTC_TIMESTAMP(3) OR status IN ('QUEUED','PROCESSING'))",
-                Long.class, user);
+        // Locking read observes concurrent creates even under MySQL REPEATABLE READ.
+        long active = db.queryForList(
+                "SELECT id FROM upload_session WHERE user_id=? AND status IN ('UPLOADING','QUEUED','PROCESSING') AND (expires_at>UTC_TIMESTAMP(3) OR status IN ('QUEUED','PROCESSING')) FOR UPDATE",
+                user).size();
         if (active >= maxConcurrent) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, "同时上传任务不能超过 " + maxConcurrent + " 个");
         }
@@ -82,6 +103,7 @@ public class UploadService {
                                 + "VALUES (?,?,?,?,?,?,?,?,?,?,'COMPLETED',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR))",
                         id, user, input.spaceId(), profileId, input.parentId(), input.name(), input.size(), chunkSize, count,
                         DriveService.safeMime(input.name()), Long.parseLong(instantNode.id()), ttlHours);
+                if (requestId != null) db.update("UPDATE upload_session SET request_id=? WHERE id=?", requestId, id);
                 List<Integer> allParts = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) allParts.add(i);
                 return new Upload(String.valueOf(id), chunkSize, count, allParts, List.of(), "COMPLETED", instantNode.id(), true);
@@ -95,6 +117,7 @@ public class UploadService {
                 DriveService.safeMime(input.name()), ttlHours);
         db.update("UPDATE upload_session SET upload_mode=?,direct_concurrency=?,direct_url_ttl=?,direct_fallback=? WHERE id=?",
                 isDirect ? "DIRECT" : "PROXY", number(uploadConfig, "direct_concurrency"), number(uploadConfig, "direct_url_ttl"), uploadConfig.get("direct_fallback"), id);
+        if (requestId != null) db.update("UPDATE upload_session SET request_id=? WHERE id=?", requestId, id);
         return status(user, id, false);
     }
 
@@ -244,6 +267,7 @@ public class UploadService {
                 }
             }
             Files.move(staging, part(id, index), StandardCopyOption.REPLACE_EXISTING);
+            db.update("UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", id);
             if ("FAILED".equals(s.get("status"))) {
                 db.update("UPDATE upload_session SET status='UPLOADING',completion_error=NULL WHERE id=?", id);
             }

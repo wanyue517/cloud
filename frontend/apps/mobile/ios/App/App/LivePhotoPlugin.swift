@@ -5,6 +5,8 @@ import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
 import LocalAuthentication
+import UserNotifications
+import CryptoKit
 
 @objc(LivePhotoPlugin)
 public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
@@ -20,6 +22,12 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupNotificationPermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupDigest", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupBegin", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupEnd", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupCancelTransfers", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupPutPart", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
@@ -120,6 +128,55 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0, size <= maxBytes else { throw failure("实况原件须在 64 MB 以内") }
         return file
+    }
+
+    @objc func backupDigest(_ call: CAPPluginCall) {
+        guard let path = call.getString("path"), let source = URL(string: path), source.isFileURL else {
+            call.reject("备份文件路径无效"); return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                let root = cache.appendingPathComponent("cloudlane-live").resolvingSymlinksInPath().path + "/"
+                guard source.resolvingSymlinksInPath().path.hasPrefix(root) else { throw Self.failure("备份文件路径无效") }
+                let input = try FileHandle(forReadingFrom: source)
+                defer { try? input.close() }
+                var hash = SHA256()
+                while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty { hash.update(data: data) }
+                let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+                call.resolve(["sha256": digest])
+            } catch { call.reject("备份文件校验失败") }
+        }
+    }
+
+    @objc func backupNotificationPermission(_ call: CAPPluginCall) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            call.resolve(["authorized": granted])
+        }
+    }
+
+    @objc func backupBegin(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            BackupBackgroundTransfer.shared.begin { [weak self] in
+                self?.bridge?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-backup-expired'))", completionHandler: nil)
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func backupEnd(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            BackupBackgroundTransfer.shared.end(state: call.getString("state") ?? "interrupted")
+            call.resolve()
+        }
+    }
+
+    @objc func backupCancelTransfers(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { BackupBackgroundTransfer.shared.cancel(); call.resolve() }
+    }
+
+    @objc func backupPutPart(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { BackupBackgroundTransfer.shared.put(call) }
     }
 
     private func backupAuthorized() -> Bool {
@@ -432,5 +489,158 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
             call.resolve()
         } catch { call.reject("实况临时文件清理失败", nil, error) }
+    }
+}
+
+
+// Native file-backed URLSession tasks can finish an already scheduled PUT while
+// the WebView is suspended. Server finalization and the next asset resume in JS.
+final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
+    static let shared = BackupBackgroundTransfer()
+    static let identifier = "com.wanyue.cloudlane.photo-backup"
+    private var lease: UIBackgroundTaskIdentifier = .invalid
+    private var running = false
+    private var expiration: (() -> Void)?
+    private var calls: [String: CAPPluginCall] = [:]
+    private var cancelledGeneration = 0
+    var completion: (() -> Void)?
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: Self.identifier)
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.timeoutIntervalForResource = 1800
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config, delegate: self, delegateQueue: .main)
+    }()
+    private func partDirectory() throws -> URL {
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var dir = root.appendingPathComponent("backup-parts", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        return dir
+    }
+    private func notify(_ title: String, _ body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: ["cloudlane-backup-state"])
+        center.add(UNNotificationRequest(identifier: "cloudlane-backup-state", content: content, trigger: nil))
+    }
+    func begin(expire: @escaping () -> Void) {
+        running = true
+        expiration = expire
+        acquireLease()
+        if UIApplication.shared.applicationState != .active { enteredBackground() }
+    }
+    func enteredBackground() {
+        guard running else { return }
+        notify("Cloudlane · 后台备份进行中", "系统将继续已开始的传输。")
+        acquireLease()
+    }
+    private func acquireLease() {
+        guard running, lease == .invalid else { return }
+        lease = UIApplication.shared.beginBackgroundTask(withName: "Cloudlane photo backup") { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.expiration?()
+                self.running = false
+                self.notify("Cloudlane · 后台备份已暂停", "已调度分片可能继续传输，打开 App 后自动恢复。")
+                self.releaseLease()
+            }
+        }
+    }
+    private func releaseLease() {
+        if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
+    }
+    func end(state: String) {
+        let wasRunning = running
+        running = false
+        expiration = nil
+        releaseLease()
+        if UIApplication.shared.applicationState != .active && wasRunning {
+            notify(state == "finished" ? "Cloudlane · 本轮备份结束" : "Cloudlane · 后台备份已中断",
+                   state == "finished" ? "打开 App 可继续扫描剩余相册。" : "打开 App 后将从原上传会话继续。")
+        }
+    }
+    func cancel() {
+        cancelledGeneration += 1
+        session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        end(state: "interrupted")
+    }
+    func reconnect(_ handler: @escaping () -> Void) {
+        completion = handler
+        _ = session
+    }
+    func put(_ call: CAPPluginCall) {
+        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme == "https",
+              let path = call.getString("path"), let source = URL(string: path), source.isFileURL,
+              let key = call.getString("key"), key.range(of: "^[0-9]+-[0-9]+$", options: .regularExpression) != nil,
+              let start = call.getInt("start"), let end = call.getInt("end"), start >= 0, end > start,
+              end - start <= 128 * 1024 * 1024 else { call.reject("后台分片参数无效"); return }
+        let generation = cancelledGeneration
+        session.getAllTasks { tasks in
+            DispatchQueue.main.async {
+                guard self.cancelledGeneration == generation else { call.reject("备份已暂停"); return }
+                if tasks.contains(where: { $0.taskDescription == key && $0.state != .completed }) {
+                    self.calls[key] = call
+                    return
+                }
+                do {
+                    let file = try self.partDirectory().appendingPathComponent(key)
+                    // The bridge only reads exports from this app's own photo cache.
+                    let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                    let root = cache.appendingPathComponent("cloudlane-live").resolvingSymlinksInPath().path + "/"
+                    guard source.resolvingSymlinksInPath().path.hasPrefix(root) else { throw LivePhotoPlugin.failure("后台文件路径无效") }
+                    try? FileManager.default.removeItem(at: file)
+                    guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+                        throw LivePhotoPlugin.failure("无法创建后台分片")
+                    }
+                    do {
+                        let input = try FileHandle(forReadingFrom: source)
+                        defer { try? input.close() }
+                        let output = try FileHandle(forWritingTo: file)
+                        defer { try? output.close() }
+                        try input.seek(toOffset: UInt64(start))
+                        var remaining = end - start
+                        while remaining > 0 {
+                            let data = try input.read(upToCount: min(remaining, 256 * 1024)) ?? Data()
+                            guard !data.isEmpty else { throw LivePhotoPlugin.failure("后台分片读取不完整") }
+                            try output.write(contentsOf: data)
+                            remaining -= data.count
+                        }
+                    } catch { try? FileManager.default.removeItem(at: file); throw error }
+                    var request = URLRequest(url: url)
+                    request.httpMethod = "PUT"
+                    request.allowsCellularAccess = !(call.getBool("wifiOnly") ?? true)
+                    request.httpShouldHandleCookies = false
+                    self.calls[key] = call
+                    let task = self.session.uploadTask(with: request, fromFile: file)
+                    task.taskDescription = key
+                    task.resume()
+                } catch { call.reject(error.localizedDescription) }
+            }
+        }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let key = task.taskDescription else { return }
+        if let file = try? partDirectory().appendingPathComponent(key) { try? FileManager.default.removeItem(at: file) }
+        let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        let ok = error == nil && (200..<300).contains(code)
+        let call = calls.removeValue(forKey: key)
+        if ok { call?.resolve() } else { call?.reject("后台分片传输失败（HTTP \(code)）") }
+        if UIApplication.shared.applicationState != .active && (!running || !ok) {
+            notify(ok ? "Cloudlane · 后台分片已上传" : "Cloudlane · 后台备份已中断",
+                   "打开 App 后继续剩余分片及入库处理。")
+        }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let handler = completion
+        completion = nil
+        handler?()
     }
 }

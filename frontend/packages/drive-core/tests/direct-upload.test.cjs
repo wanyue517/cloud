@@ -84,3 +84,28 @@ test('paused or cancelled uploads do not fallback, queued uploads do not send ag
   await assert.rejects(executeDirectUpload(api, session, file, undefined, controller.signal))
   assert.equal((await executeDirectUpload(api, { ...session, status: 'QUEUED' }, file)).status, 'QUEUED')
 })
+
+test('initialization failure asks the server whether fallback is permitted', async () => {
+  const { executeDirectUpload } = await load()
+  let calls = 0
+  const api = {
+    info: async () => { throw new Error('init timeout') },
+    presign: async () => assert.fail(),
+    fallback: async () => { calls++; return { ...session, uploadMode: 'PROXY' } },
+  }
+  assert.equal((await executeDirectUpload(api, session, file)).uploadMode, 'PROXY')
+  assert.equal(calls, 1)
+  api.fallback = async () => { throw new Error('disabled') }
+  await assert.rejects(executeDirectUpload(api, session, file), /init timeout/)
+})
+test('native range sender bypasses WebView blob reads', async () => {
+  const { executeDirectUpload } = await load()
+  const ranges = []
+  await executeDirectUpload({
+    info: async () => ({ received: [0, 1, 2], concurrency: 4, fallbackAllowed: false }),
+    presign: async () => ({ uploadUrl: 'signed' }),
+    fallback: async () => assert.fail(),
+  }, session, { size: 20, slice: () => assert.fail() }, undefined, undefined, undefined, undefined,
+  async (url, index, start, end) => ranges.push([url, index, start, end]))
+  assert.deepEqual(ranges, [['signed', 3, 15, 20]])
+})

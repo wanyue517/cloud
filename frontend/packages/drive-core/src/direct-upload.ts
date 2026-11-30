@@ -46,13 +46,14 @@ export async function executeDirectUpload<T extends DirectSession>(
   signal?: AbortSignal,
   send = putDirectPart,
   readPart?: (start: number, end: number) => Promise<Blob>,
+  sendRange?: (url: string, index: number, start: number, end: number, signal: AbortSignal) => Promise<void>,
 ): Promise<T> {
   if (session.uploadMode !== 'DIRECT' || ['COMPLETED', 'QUEUED', 'PROCESSING'].includes(session.status)) return session
   const controller = new AbortController()
   const abort = () => controller.abort(signal?.reason)
   signal?.addEventListener('abort', abort, { once: true })
   if (signal?.aborted) abort()
-  let fallbackAllowed = false
+  let fallbackAllowed: boolean | undefined
   try {
     const info = await client.info(session.id, controller.signal)
     fallbackAllowed = info.fallbackAllowed
@@ -68,26 +69,34 @@ export async function executeDirectUpload<T extends DirectSession>(
         if (received.has(index)) continue
         const start = index * session.chunkSize
         const end = Math.min(file.size, (index + 1) * session.chunkSize)
-        const part = readPart ? await readPart(start, end) : file.slice(start, end)
+        const part = sendRange ? undefined : readPart ? await readPart(start, end) : file.slice(start, end)
         await withExponentialBackoff(async () => {
           const signed = await client.presign(session.id, index, controller.signal)
           loaded.set(index, 0)
-          await send(signed.uploadUrl, part, value => { loaded.set(index, Math.min(value, part.size)); notify() }, controller.signal)
+          if (sendRange) await sendRange(signed.uploadUrl, index, start, end, controller.signal)
+          else if (part) await send(signed.uploadUrl, part, value => { loaded.set(index, Math.min(value, part.size)); notify() }, controller.signal)
         }, { signal: controller.signal })
-        loaded.set(index, part.size)
+        loaded.set(index, end - start)
         received.add(index)
         notify()
       }
     }
-    const results = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(6, info.concurrency)) }, () =>
+    const results = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(sendRange ? 1 : 6, info.concurrency)) }, () =>
       worker().catch(error => { controller.abort(); throw error })))
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failure) throw failure.reason
     return { ...session, received: [...received] }
   } catch (error) {
-    if (signal?.aborted || !fallbackAllowed) throw error
-    progress?.(0, '直传失败，正在切换后端中转，需要重新上传')
-    return { ...session, ...await client.fallback(session.id, signal) }
+    if (signal?.aborted || fallbackAllowed === false) throw error
+    const status = (error as { httpStatus?: number })?.httpStatus
+    if (fallbackAllowed === undefined && status && status < 500) throw error
+    // Initialization may fail before the client learns the policy. The authenticated
+    // fallback endpoint is the authority and refuses fallback when disabled.
+    try {
+      const fallback = await client.fallback(session.id, signal)
+      progress?.(0, '直传失败，正在切换后端中转，需要重新上传')
+      return { ...session, ...fallback }
+    } catch { throw error }
   } finally {
     controller.abort()
     signal?.removeEventListener('abort', abort)

@@ -50,8 +50,12 @@ public class DirectUploadService {
         if (uploadId == null) {
             key = "objects/" + UUID.randomUUID().toString().replace("-", "");
             uploadId = s3.initiateMultipart(profile, secret, key, DriveService.safeMime(String.valueOf(row.get("name"))));
-            db.update("UPDATE upload_session SET direct_key=?,direct_upload_id=? WHERE id=?", key, uploadId, id);
+            db.update("UPDATE upload_session SET direct_key=?,direct_upload_id=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", key, uploadId, id);
+            // New multipart uploads have no parts. Avoid rolling back their remote ID if an unnecessary ListParts fails.
+            return Map.of("received", List.of(), "concurrency", number(row, "direct_concurrency"),
+                    "fallbackAllowed", enabled(row.get("direct_fallback")));
         }
+        db.update("UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", id);
         java.util.List<S3StorageProvider.RemotePart> parts;
         try { parts = s3.listParts(profile, secret, key, uploadId); }
         catch (S3StorageProvider.S3ResponseException e) {
@@ -79,6 +83,7 @@ public class DirectUploadService {
         var profile = storage.getProfile(number(row, "storage_profile_id"));
         String url = s3.presignPart(profile, cipher.decrypt(profile.secretCipher()), (String) row.get("direct_key"),
                 (String) row.get("direct_upload_id"), index + 1, (int) number(row, "direct_url_ttl"));
+        db.update("UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3) WHERE id=? AND status IN ('UPLOADING','FAILED')", id);
         return Map.of("uploadUrl", url);
     }
 

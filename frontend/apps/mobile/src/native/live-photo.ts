@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
-import { mobileDriveApi, uploadFileDirect, type DriveNode } from '@/api/drive'
+import { mobileDriveApi, uploadFileDirect, type DriveNode, type UploadSession } from '@/api/drive'
+import { backupTrack, openBackupJournal, writeBackupJournal, type BackupTrack } from './backup-journal'
 
 interface Resource { path: string; name: string; mimeType: string }
 interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
@@ -8,6 +9,12 @@ type MediaSelection = (Selection & { kind: 'live' }) | { kind: 'file'; sessionId
 interface BackupAsset { id: string; key: string }
 interface LivePhotoBridge {
   backupPermission(): Promise<{ authorized: boolean }>
+  backupNotificationPermission(): Promise<{ authorized: boolean }>
+  backupDigest(options: { path: string }): Promise<{ sha256: string }>
+  backupBegin(): Promise<void>
+  backupEnd(options: { state: string }): Promise<void>
+  backupCancelTransfers(): Promise<void>
+  backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
   backupStatus(): Promise<{ authorized: boolean; charging: boolean }>
   backupList(options: { albums: string[]; offset: number; limit: number }): Promise<{ items: BackupAsset[]; more: boolean }>
   backupExport(options: { id: string; key: string }): Promise<MediaSelection>
@@ -41,7 +48,8 @@ async function resourceFile(resource: Resource, name: string, maxBytes = 64 * 10
 }
 
 /** Ordinary videos can be much larger than live tracks: keep only one upload chunk in memory. */
-async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal): Promise<void> {
+async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal, resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean }): Promise<string> {
+  if (resume?.track.fileId) return resume.track.fileId
   const { size } = await Filesystem.stat({ path: resource.path })
   if (size <= 0 || size > 10 * 1024 ** 3) throw new Error('原件为空或超过上传大小限制')
   const readPart = async (start: number, end: number) => {
@@ -53,21 +61,86 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
     for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
     return new Blob([bytes], { type: resource.mimeType })
   }
-  let session = await mobileDriveApi.createUploadSession({ spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType }, signal)
+  let session: UploadSession | undefined
+  const track = resume?.track
+  if (track?.fileId) return track.fileId
+  if (track && resume) {
+    const { sha256 } = await bridge.backupDigest({ path: resource.path })
+    signal?.throwIfAborted()
+    if (track.size !== undefined && (track.size !== size || (track.digest && track.digest !== sha256))) {
+      // Never mix old and new chunks, including regenerated Live Photo posters.
+      let previous: UploadSession | undefined
+      try {
+        previous = track.uploadId
+          ? await mobileDriveApi.getUploadSession(track.uploadId, signal)
+          : await mobileDriveApi.createUploadSession({ spaceId, parentId, name: resource.name, size: track.size, mimeType: resource.mimeType }, signal, track.requestId)
+      } catch (error) {
+        if (signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
+      }
+      if (previous?.status === 'COMPLETED' && previous.fileId) {
+        track.fileId = previous.fileId; resume.save(); return previous.fileId
+      }
+      if (previous && ['QUEUED', 'PROCESSING'].includes(previous.status)) {
+        const completed = await mobileDriveApi.completeUploadSession(previous.id, signal)
+        track.fileId = completed; resume.save(); return completed
+      }
+      if (previous && !['CANCELLED', 'EXPIRED'].includes(previous.status)) await mobileDriveApi.cancelUploadSession(previous.id)
+      track.requestId = crypto.randomUUID()
+      track.uploadId = undefined
+    }
+    track.size = size
+    track.digest = sha256
+    resume.save()
+    if (track.uploadId) {
+      try { session = await mobileDriveApi.getUploadSession(track.uploadId, signal) }
+      catch (error) {
+        if (signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
+        track.uploadId = undefined
+        track.requestId = crypto.randomUUID()
+        resume.save()
+      }
+    }
+    if (session && ['CANCELLED', 'EXPIRED'].includes(session.status)) {
+      session = undefined
+      track.uploadId = undefined
+      track.requestId = crypto.randomUUID()
+      resume.save()
+    }
+  }
+  signal?.throwIfAborted()
+  if (!session) {
+    const payload = { spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType }
+    try { session = await mobileDriveApi.createUploadSession(payload, signal, track?.requestId) }
+    catch (error) {
+      if (!track || !resume || signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
+      track.requestId = crypto.randomUUID()
+      resume.save()
+      session = await mobileDriveApi.createUploadSession(payload, signal, track.requestId)
+    }
+    if (track && resume) { track.uploadId = session.id; resume.save() }
+  }
+  let fileId = session.fileId || ''
   if (session.status !== 'COMPLETED') {
-    session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart)
+    if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, resume ? async (url, index, start, end, partSignal) => {
+      partSignal.throwIfAborted()
+      await bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume.wifiOnly })
+      partSignal.throwIfAborted()
+    } : undefined)
     const received = new Set(session.received ?? [])
-    for (let index = 0; index < session.chunkCount; index++) {
+    for (let index = 0; !['QUEUED', 'PROCESSING'].includes(session.status) && index < session.chunkCount; index++) {
+      signal?.throwIfAborted()
       if (!received.has(index)) {
         const chunk = await readPart(index * session.chunkSize, Math.min(size, (index + 1) * session.chunkSize))
         await mobileDriveApi.uploadChunk(session.id, index, chunk, resource.name, () => {}, signal)
       }
       progress(Math.min(99, Math.round((index + 1) / session.chunkCount * 100)))
     }
-    const fileId = await mobileDriveApi.completeUploadSession(session.id, signal)
-    if (!fileId) throw new Error('服务端未返回已完成文件')
-  } else if (!session.fileId) throw new Error('服务端未返回已完成文件')
+    fileId = await mobileDriveApi.completeUploadSession(session.id, signal)
+  }
+  if (!fileId) throw new Error('服务端未返回已完成文件')
+  if (track && resume) { track.fileId = fileId; resume.save() }
   progress(100)
+  return fileId
 }
 
 /** Upload all original tracks before publishing the immutable pairing. Partial files are retained for recovery. */
@@ -201,7 +274,11 @@ export async function saveNativeLivePhotoFromParts(load: () => Promise<{ photo: 
 export function requestBackupPermission() { return bridge.backupPermission() }
 export function readBackupStatus() { return bridge.backupStatus() }
 export function listBackupAssets(albums: string[], offset: number) { return bridge.backupList({ albums, offset, limit: 500 }) }
-export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal) {
+export function requestBackupNotifications() { return bridge.backupNotificationPermission() }
+export function beginNativeBackup() { return bridge.backupBegin() }
+export function endNativeBackup(state: string) { return bridge.backupEnd({ state }) }
+export function cancelNativeBackupTransfers() { return bridge.backupCancelTransfers() }
+export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean) {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true
   let item: MediaSelection | undefined
@@ -209,9 +286,22 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
     signal.throwIfAborted()
     item = await bridge.backupExport(asset)
     signal.throwIfAborted()
+    const journal = openBackupJournal(scope, asset.key)
+    const save = () => writeBackupJournal(scope, asset.key, journal)
+    const upload = (resource: Resource, role: string) => {
+      const track = backupTrack(journal, role)
+      save()
+      return uploadResource(resource, spaceId, parentId, () => {}, signal, { track, save, wifiOnly })
+    }
     if (item.kind === 'live') {
-      if (!await uploadSelection(item, spaceId, parentId, () => {}, async () => true, signal)) throw new Error('备份未完成')
-    } else await uploadResource(item.file, spaceId, parentId, () => {}, signal)
+      const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo')
+      const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video')
+      const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster')
+      signal.throwIfAborted()
+      const version = (await mobileDriveApi.versions(spaceId, photo))[0]?.id
+      if (!version) throw new Error('照片版本不存在')
+      await mobileDriveApi.pairLivePhoto(spaceId, photo, version, video, poster)
+    } else await upload(item.file, 'file')
   } finally {
     if (item) await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})
     uploadInProgress = false

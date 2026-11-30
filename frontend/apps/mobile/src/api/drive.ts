@@ -496,19 +496,20 @@ export const mobileDriveApi = {
     }>('/v1/media/timeline', params),
 
   // Server upload sessions
-  uploadDirect: <T extends DirectSession>(session: T, file: Pick<File, 'size' | 'slice'>, progress?: (percent: number, message?: string) => void, signal?: AbortSignal, readPart?: (start: number, end: number) => Promise<Blob>) =>
+  uploadDirect: <T extends DirectSession>(session: T, file: Pick<File, 'size' | 'slice'>, progress?: (percent: number, message?: string) => void, signal?: AbortSignal, readPart?: (start: number, end: number) => Promise<Blob>, sendRange?: (url: string, index: number, start: number, end: number, signal: AbortSignal) => Promise<void>) =>
     executeDirectUpload({
       info: (id, sig) => request.post(`/v1/uploads/${id}/direct`, undefined, { signal: sig }),
       presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig }),
       fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig }),
-    }, session, file, progress, signal, undefined, readPart),
+    }, session, file, progress, signal, undefined, readPart, sendRange),
   listUploads: () => request.get<UploadSession[]>('/v1/uploads'),
   getUploadSession: (uploadId: string, signal?: AbortSignal) =>
     request.get<UploadSession>(`/v1/uploads/${uploadId}`, undefined, { signal, silent: true }),
   createUploadSession: (
     payload: { spaceId: string; parentId: string; name: string; size: number; mimeType: string },
     signal?: AbortSignal,
-  ) => request.post<UploadSession>('/v1/uploads', payload, { signal }),
+    requestId?: string,
+  ) => request.post<UploadSession>('/v1/uploads', payload, { signal, params: requestId ? { requestId } : undefined }),
   uploadChunk: (
     uploadId: string,
     chunkIndex: number,
