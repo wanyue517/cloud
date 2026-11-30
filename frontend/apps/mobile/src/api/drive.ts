@@ -1,5 +1,5 @@
 import { request } from '@repo/session/request'
-import type { ApiSchemas, ResourceId } from '@repo/api-client'
+import type { ApiSchemas, ApiPaths, ResourceId } from '@repo/api-client'
 import { waitForUploadCompletion } from '@repo/drive-core/upload-queue'
 import { executeDirectUpload, type DirectSession } from '@repo/drive-core/direct-upload'
 import { resolveServerAssetUrl } from '@/native/server-config'
@@ -8,6 +8,7 @@ export type UploadBackupConflict = BackupConflict | 'LIVE'
 
 export type LivePhotoState = { livePhoto: boolean; status: string; errorMessage?: string | null }
 
+export type NodeListQuery = Omit<NonNullable<ApiPaths['/api/v1/spaces/{space}/nodes']['get']['parameters']['query']>, 'parentId'> & { parentId?: string | number }
 export type Space = Required<ApiSchemas['DriveModels_Space']>
 export type DriveNode = Omit<Required<ApiSchemas['DriveModels_Node']>, 'nodeType' | 'currentVersionId'> & {
   nodeType: 'FILE' | 'FOLDER'
@@ -49,6 +50,10 @@ export interface QuickAccessItem {
   nodeType: 'FILE' | 'FOLDER'
   size: number
   updatedAt: string
+  parentId?: string
+  currentVersionId?: string | null
+  revision?: number
+  mimeType?: string
 }
 
 export interface RecentAccessItem {
@@ -257,7 +262,7 @@ export const mobileDriveApi = {
     request.post<void>(`/v1/spaces/${spaceId}/convert-personal`, undefined, { params: { keepMembers } }),
 
   // Nodes & directory browsing
-  nodes: (spaceId: string, params: Record<string, unknown> = {}, signal?: AbortSignal) =>
+  nodes: (spaceId: string, params: NodeListQuery = {}, signal?: AbortSignal) =>
     request.get<NodePage>(`/v1/spaces/${spaceId}/nodes`, params, { signal }),
   stats: (spaceId: string, parentId = '0', hidden = false, signal?: AbortSignal) =>
     request.get<DirectoryStats>(`/v1/spaces/${spaceId}/stats`, { parentId, hidden }, { signal }),
@@ -293,6 +298,8 @@ export const mobileDriveApi = {
     request.delete<number>(`/v1/spaces/${spaceId}/trash/${nodeId}`),
   emptyTrash: (spaceId: string) => request.delete<number>(`/v1/spaces/${spaceId}/trash`),
 
+  allFavorites: (params: { page?: number; pageSize?: number; query?: string; sort?: string; order?: 'asc' | 'desc' } = {}) =>
+    request.get<NodePage>('/v1/favorites', params, { silent: true }),
   // Flags & quick access
   favoriteNodes: (spaceId: string, page = 1, pageSize = 200, sort: 'name' | 'updated' = 'name') =>
     request.get<NodePage>(`/v1/spaces/${spaceId}/nodes`, { favorites: true, page, pageSize, sort }, { silent: true }),

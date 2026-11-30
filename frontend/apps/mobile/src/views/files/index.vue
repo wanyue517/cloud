@@ -43,6 +43,7 @@ import {
   mobileDriveApi,
   type DirectoryStats,
   type DriveNode,
+  type NodeListQuery,
   type Space,
 } from '@/api/drive'
 import {
@@ -436,7 +437,7 @@ async function loadDirectory(reset = true) {
   const signal = controller.signal
 
   const folderId = routeFolderId.value
-  const params: Record<string, unknown> = {
+  const params: NodeListQuery = {
     parentId: folderId,
     page: reset ? 1 : page.value,
     pageSize: PAGE_SIZE,

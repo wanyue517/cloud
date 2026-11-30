@@ -65,9 +65,11 @@ test('M030: router wires /search to real views/search/index.vue', () => {
 test('favorite queries use the plural backend filter and rename delegates initial focus', () => {
   for (const file of ['views/files/index.vue', 'components/preview/ManagedMediaPreview.vue']) {
     const source = fs.readFileSync(path.resolve(__dirname, '../src', file), 'utf8')
-    assert.match(source, /favorites:\s*true/)
+    assert.match(source, /mobileDriveApi\.favoriteNodes\(/)
     assert.doesNotMatch(source, /\bfavorite:\s*true/)
   }
+  const api = fs.readFileSync(path.resolve(__dirname, '../src/api/drive.ts'), 'utf8')
+  assert.match(api, /favoriteNodes:[\s\S]*?\{ favorites: true,/)
   const rename = fs.readFileSync(path.resolve(__dirname, '../src/components/drive/RenameDialogSheet.vue'), 'utf8')
   assert.match(rename, /initial-focus="\[data-rename-input\]"/)
   assert.match(rename, /mainFilenameRange/)

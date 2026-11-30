@@ -1,10 +1,11 @@
 import { request } from '@/utils/request'
-import type { ApiSchemas, ResourceId } from '@repo/api-client'
+import type { ApiSchemas, ApiPaths, ResourceId } from '@repo/api-client'
 import { waitForUploadCompletion } from '@repo/drive-core/upload-queue'
 import { executeDirectUpload } from '@repo/drive-core/direct-upload'
 import type { VideoAssetType, VideoStreamState } from '@repo/drive-core/video-streaming'
 export type { VideoStreamState } from '@repo/drive-core/video-streaming'
 
+export type NodeListQuery = Omit<NonNullable<ApiPaths['/api/v1/spaces/{space}/nodes']['get']['parameters']['query']>, 'parentId'> & { parentId?: string | number }
 export type Space = Required<ApiSchemas['DriveModels_Space']>
 export type DriveNode = Omit<Required<ApiSchemas['DriveModels_Node']>, 'nodeType' | 'currentVersionId'> & {
   nodeType: 'FILE' | 'FOLDER'
@@ -62,7 +63,8 @@ export const drive = {
     request.get<DirectoryStats>(`/v1/spaces/${space}/stats`, { parentId, hidden, includeSubdirs }),
   transfer: (node: DriveNode, targetSpaceId: string, targetParentId: string, mode: 'MOVE' | 'COPY', privacyMode: 'PRESERVE' | 'HIDDEN' | 'NORMAL' = 'PRESERVE') =>
     request.post<DriveNode>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/transfer`, { targetSpaceId, targetParentId, mode, privacyMode, revision: node.revision }),
-  nodes: (space: string, params: Record<string, unknown> = {}) => request.get<NodePage>(`/v1/spaces/${space}/nodes`, params),
+  allFavorites: (params: { page?: number; pageSize?: number; query?: string; sort?: string; order?: 'asc' | 'desc' } = {}) => request.get<NodePage>('/v1/favorites', params),
+  nodes: (space: string, params: NodeListQuery = {}) => request.get<NodePage>(`/v1/spaces/${space}/nodes`, params),
   ancestors: (space: string, id: string) => request.get<DriveNode[]>(`/v1/spaces/${space}/nodes/${id}/ancestors`),
   folder: (space: string, parentId: string, name: string) => request.post<DriveNode>(`/v1/spaces/${space}/folders`, { parentId, name }),
   change: (node: DriveNode, name: string, parentId = node.parentId) => request.patch<DriveNode>(`/v1/spaces/${node.spaceId}/nodes/${node.id}`, { name, parentId, revision: node.revision }),

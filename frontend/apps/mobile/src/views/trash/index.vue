@@ -74,14 +74,13 @@ async function loadTrash() {
   try {
     const results = await Promise.all(
       targetSpaces.map(async space => {
-        const res = await mobileDriveApi.nodes(space.id, {
-          trash: true,
-          page: 1,
-          pageSize: 100,
-          sort: 'updatedAt',
-          order: 'desc',
-        })
-        return res.items.map(node => ({ node, space }))
+        const items = new Map<string, TrashEntry>()
+        for (let page = 1; seq === loadSeq; page++) {
+          const res = await mobileDriveApi.nodes(space.id, { trash: true, page, pageSize: 200, sort: 'updated', order: 'desc' })
+          for (const node of res.items) items.set(node.id, { node, space })
+          if (!res.items.length || page * 200 >= res.total) break
+        }
+        return [...items.values()]
       }),
     )
     if (seq !== loadSeq) return
@@ -231,7 +230,7 @@ async function emptyCurrentSpaceTrash() {
   try {
     await showConfirmDialog({
       title: '清空回收站',
-      message: `确定清空「${space.name}」回收站中的全部 ${entries.value.length} 项吗？此操作不可恢复。`,
+      message: `确定清空「${space.name}」回收站中的全部内容吗？包括未显示的内容，此操作不可恢复。`,
       confirmButtonText: '确认清空',
       confirmButtonColor: 'var(--destructive)',
     })

@@ -1264,6 +1264,10 @@ export interface components {
       nodeType?: string
       size: number
       updatedAt?: string
+      parentId?: string
+      currentVersionId?: string | null
+      revision: number
+      mimeType?: string
     }
     VersionPinUndoService_UndoTokenReceipt: {
       tokenId?: string
@@ -3074,6 +3078,25 @@ export interface paths {
       response: Blob
     }
   }
+  "/api/v1/favorites": {
+    get: {
+      parameters: {
+        query?: {
+          page?: number
+          pageSize?: number
+          query?: string
+          sort?: string
+          order?: string
+        }
+      }
+      response: {
+        code: number
+        msg: string
+        data?: components['schemas']["DriveModels_Page"]
+        traceId?: string | null
+      }
+    }
+  }
   "/api/v1/me": {
     get: {
       response: {
@@ -3797,6 +3820,7 @@ export interface paths {
           hidden?: boolean
           favorites?: boolean
           category?: string
+          order?: string
         }
       }
       response: {

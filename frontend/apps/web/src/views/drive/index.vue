@@ -318,23 +318,14 @@ async function pinNode(node: DriveNode, enabled: boolean) {
 function openQuickAccessItem(item: QuickAccessItem) {
   closeDrawers()
   if (item.nodeType === 'FOLDER') {
-    router.push({ name: 'folders', params: { spaceId: item.spaceId, folderId: item.nodeId } })
+    navigate(item.nodeId, item.spaceId)
   } else {
-    previewVersion.value = undefined
-    preview.value = {
-      id: item.nodeId,
-      spaceId: item.spaceId,
-      parentId: '0',
-      name: item.name,
-      nodeType: 'FILE',
-      currentVersionId: null,
-      revision: 0,
-      size: item.size,
-      mimeType: '',
-      hidden: false,
-      updatedAt: item.updatedAt,
-      hasChildren: false,
-    }
+    open({
+      id: item.nodeId, spaceId: item.spaceId, parentId: item.parentId ?? '0',
+      name: item.name, nodeType: 'FILE', currentVersionId: item.currentVersionId ?? null,
+      revision: item.revision ?? 0, size: item.size, mimeType: item.mimeType ?? '',
+      hidden: false, updatedAt: item.updatedAt, hasChildren: false,
+    })
   }
 }
 
@@ -561,15 +552,17 @@ function onPrivateGuardUnlocked() {
   if (mode.value !== 'settings') void refresh()
 }
 async function refresh() {
-  if (privateContentLocked.value || mode.value === 'settings' || mode.value === 'tasks' || !spaceId.value) return
+  if (privateContentLocked.value || mode.value === 'settings' || mode.value === 'tasks' || (mode.value !== 'favorites' && !spaceId.value)) return
   const current = ++generation; loading.value = true; error.value = ''; selected.value = new Set()
   try {
     const [result, path, statsResult] = await Promise.all([
-      drive.nodes(spaceId.value, {
-        parentId: parentId.value, page: page.value, pageSize: 100, sort: sort.value,
-        query: query.value, hidden: false, trash: false,
-        favorites: mode.value === 'favorites', category: mode.value === 'files' && category.value ? category.value : undefined,
-      }),
+      mode.value === 'favorites'
+        ? drive.allFavorites({ page: page.value, pageSize: 100, sort: sort.value, query: query.value })
+        : drive.nodes(spaceId.value, {
+          parentId: parentId.value, page: page.value, pageSize: 100, sort: sort.value,
+          query: query.value, hidden: false, trash: false,
+          category: mode.value === 'files' && category.value ? category.value : undefined,
+        }),
       parentId.value === '0' || mode.value !== 'files' ? Promise.resolve([]) : drive.ancestors(spaceId.value, parentId.value),
       mode.value === 'files' ? drive.stats(spaceId.value, parentId.value, false, includeSubdirs.value) : Promise.resolve({ folders: 0, files: 0, categories: {} }),
     ])
@@ -679,7 +672,7 @@ async function commitInlineRename(node: DriveNode) {
 }
 
 function open(node: DriveNode) {
-  if (node.nodeType === 'FOLDER') navigate(node.id)
+  if (node.nodeType === 'FOLDER') navigate(node.id, node.spaceId)
   else {
     previewVersion.value = undefined
     preview.value = node

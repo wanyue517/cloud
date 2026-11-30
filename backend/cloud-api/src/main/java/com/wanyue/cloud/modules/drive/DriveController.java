@@ -30,8 +30,13 @@ public class DriveController {
             @RequestParam(defaultValue="false") boolean folders,@RequestParam(defaultValue="false") boolean trash,
             @RequestParam(required=false) String query,@RequestParam(defaultValue="name") String sort,
             @RequestParam(defaultValue="false") boolean hidden,@RequestParam(defaultValue="false") boolean favorites,
-            @RequestParam(required=false) String category) {
-        return R.ok(drive.list(user(a),space,parentId,page,pageSize,folders,trash,query,sort,hidden,favorites,category));
+            @RequestParam(required=false) String category,@RequestParam(required=false) String order) {
+        return R.ok(drive.list(user(a),space,parentId,page,pageSize,folders,trash,query,sort,hidden,favorites,category,order));
+    }
+    @GetMapping("/favorites")
+    public R<Page> favorites(Authentication a,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="100") int pageSize,
+            @RequestParam(required=false) String query,@RequestParam(defaultValue="updated") String sort,@RequestParam(required=false) String order) {
+        return R.ok(drive.favorites(user(a),page,pageSize,query,sort,order));
     }
     @GetMapping("/spaces/{space}/stats")
     public R<DirectoryStats> stats(Authentication a,@PathVariable long space,@RequestParam(defaultValue="0") long parentId,

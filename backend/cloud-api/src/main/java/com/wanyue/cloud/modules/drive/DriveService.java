@@ -427,6 +427,18 @@ public class DriveService {
         return list(user, space, parent, page, size, folders, trash, query, sort, hidden, favorites, null);
     }
     public Page list(long user,long space,long parent,int page,int size,boolean folders,boolean trash,String query,String sort,boolean hidden,boolean favorites,String category) {
+        return list(user,space,parent,page,size,folders,trash,query,sort,hidden,favorites,category,null);
+    }
+    private static String nodeOrder(String sort, String direction) {
+        String column = switch(sort == null ? "" : sort) {
+            case "updated", "updatedAt" -> "n.updated_at";
+            case "size" -> "size_bytes";
+            default -> "n.name";
+        };
+        String dir = "asc".equalsIgnoreCase(direction) ? " ASC" : "desc".equalsIgnoreCase(direction) ? " DESC" : "n.name".equals(column) ? " ASC" : " DESC";
+        return column + dir;
+    }
+    public Page list(long user,long space,long parent,int page,int size,boolean folders,boolean trash,String query,String sort,boolean hidden,boolean favorites,String category,String direction) {
         NodeAccess nodeAccess = resolveNodeAccess(user, space, parent, false, false);
         if (parent > 0) requireHiddenRead(user, space, getNode(space, parent, false));
         if (nodeAccess.sharedRootId() != null && (trash || favorites)) {
@@ -457,19 +469,33 @@ public class DriveService {
         if (normalizedCategory != null) {
             where += " AND n.node_type='FILE'";
         }
-        String order=switch(sort==null?"":sort) {case "updated"->"n.updated_at DESC"; case "size"->"size_bytes DESC"; default->"n.name ASC";};
+        String order=nodeOrder(sort,direction);
         if (normalizedCategory != null) {
             List<Node> allFiles = db.query(NODE_SELECT + where + " ORDER BY " + order + ",n.id", NODE_MAPPER, args.toArray());
             List<Node> filtered = allFiles.stream().filter(n -> normalizedCategory.equals(categorizeFile(n.name()))).toList();
             long total = filtered.size();
-            int from = Math.min((page - 1) * size, filtered.size());
+            int from = (int)Math.min((long)(page - 1) * size, filtered.size());
             int to = Math.min(from + size, filtered.size());
             return new Page(filtered.subList(from, to), total, page, size);
         }
         long total=db.queryForObject("SELECT COUNT(*) FROM file_node n "+where,Long.class,args.toArray());
         args.add(size); args.add((long)(page-1)*size);
-        String groupOrder = favorites && "updated".equals(sort) ? "" : "n.node_type DESC,";
+        String groupOrder = favorites || trash ? "" : "n.node_type DESC,";
         return new Page(db.query(NODE_SELECT+where+" ORDER BY "+groupOrder+order+",n.id LIMIT ? OFFSET ?",NODE_MAPPER,args.toArray()),total,page,size);
+    }
+    /** Global personal collection, never includes protected or inaccessible spaces/nodes. */
+    public Page favorites(long user,int page,int size,String query,String sort,String direction) {
+        page=Math.max(1,page);size=Math.max(1,Math.min(200,size));
+        String where="WHERE n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE "
+                +"AND EXISTS(SELECT 1 FROM file_favorite f WHERE f.file_id=n.id AND f.user_id=?) "
+                +"AND EXISTS(SELECT 1 FROM space s WHERE s.id=n.space_id AND s.deleted=0 AND s.status='ACTIVE' AND s.kind IN ('PERSONAL','SHARED') "
+                +"AND (s.owner_user_id=? OR (s.kind='SHARED' AND EXISTS(SELECT 1 FROM space_member sm WHERE sm.space_id=s.id AND sm.user_id=? AND sm.deleted=0 AND sm.role IS NOT NULL AND (sm.expires_at IS NULL OR sm.expires_at>UTC_TIMESTAMP(3)))))) "
+                +"AND NOT EXISTS(SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND (a.hidden=TRUE OR a.deleted_at IS NOT NULL))";
+        List<Object> args=new ArrayList<>(List.of(user,user,user));
+        if(query!=null&&!query.isBlank()){where+=" AND LOCATE(LOWER(?),LOWER(n.name))>0";args.add(query);}
+        long total=db.queryForObject("SELECT COUNT(*) FROM file_node n "+where,Long.class,args.toArray());
+        args.add(size);args.add((long)(page-1)*size);
+        return new Page(db.query(NODE_SELECT+where+" ORDER BY "+nodeOrder(sort,direction)+",n.id LIMIT ? OFFSET ?",NODE_MAPPER,args.toArray()),total,page,size);
     }
     @Transactional
     public Node folder(long user,long space,NodeInput input) {

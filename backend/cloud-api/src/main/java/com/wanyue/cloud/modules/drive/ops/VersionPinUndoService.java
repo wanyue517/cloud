@@ -30,7 +30,7 @@ public class VersionPinUndoService {
     public record UserVersionPolicy(int maxVersions, int systemMaxVersions) {}
     public record UpdateUserVersionPolicyInput(@Min(1) @Max(200) int maxVersions) {}
 
-    public record QuickAccessItem(String id, String spaceId, String spaceName, String nodeId, String name, String nodeType, long size, String updatedAt) {}
+    public record QuickAccessItem(String id, String spaceId, String spaceName, String nodeId, String name, String nodeType, long size, String updatedAt, String parentId, String currentVersionId, long revision, String mimeType) {}
 
     public record UndoTokenReceipt(String tokenId, String actionType, String summary, String expiresAt) {}
 
@@ -85,7 +85,7 @@ public class VersionPinUndoService {
         }
         drive.resolveNodeAccess(user, spaceId, nodeId, false, false);
         DriveModels.Node node = drive.getNode(spaceId, nodeId, false);
-        if (node.hidden()) {
+        if (node.hidden() || drive.isProtectedMedia(spaceId,nodeId)) {
             throw BizException.conflict("隐藏项不能固定到快捷访问");
         }
         db.update("INSERT IGNORE INTO user_quick_access(id, user_id, space_id, node_id, sort_order) VALUES (?, ?, ?, ?, 0)",
@@ -97,10 +97,10 @@ public class VersionPinUndoService {
     public List<QuickAccessItem> listQuickAccess(long user) {
         var rows = db.queryForList(
                 "SELECT qa.id, qa.space_id, qa.node_id, COALESCE(s.name, '') space_name, "
-                        + "n.name, n.node_type, n.hidden, n.live_photo_owner_id, n.deleted_at, COALESCE(b.size_bytes, 0) size_bytes, n.updated_at "
+                        + "n.name, n.node_type, n.parent_id, n.current_version_id, n.revision, COALESCE(v.mime_type,'') mime_type, n.hidden, n.live_photo_owner_id, n.deleted_at, COALESCE(b.size_bytes, 0) size_bytes, n.updated_at "
                         + "FROM user_quick_access qa "
                         + "LEFT JOIN space s ON s.id=qa.space_id AND s.deleted=0 AND s.status='ACTIVE' "
-                        + "LEFT JOIN file_node n ON n.id=qa.node_id "
+                        + "LEFT JOIN file_node n ON n.id=qa.node_id AND n.space_id=qa.space_id "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE qa.user_id=? ORDER BY qa.sort_order ASC, qa.created_at DESC",
@@ -112,7 +112,7 @@ public class VersionPinUndoService {
             long spaceId = ((Number) r.get("space_id")).longValue();
             long nodeId = ((Number) r.get("node_id")).longValue();
             boolean missingOrHidden = r.get("name") == null || r.get("live_photo_owner_id") != null || r.get("deleted_at") != null || Boolean.TRUE.equals(r.get("hidden"));
-            if (missingOrHidden) {
+            if (missingOrHidden || drive.isProtectedMedia(spaceId,nodeId)) {
                 staleIds.add(qaId);
                 continue;
             }
@@ -131,7 +131,9 @@ public class VersionPinUndoService {
                     String.valueOf(r.get("name")),
                     String.valueOf(r.get("node_type")),
                     ((Number) r.get("size_bytes")).longValue(),
-                    updatedAt));
+                    updatedAt,String.valueOf(r.get("parent_id")),
+                    r.get("current_version_id")==null?null:String.valueOf(r.get("current_version_id")),
+                    ((Number)r.get("revision")).longValue(),String.valueOf(r.get("mime_type"))));
         }
         for (Long staleId : staleIds) {
             db.update("DELETE FROM user_quick_access WHERE id=?", staleId);

@@ -6,6 +6,90 @@
     "description" : "Cloudlane 个人云端网盘 REST API 契约（自动由 Spring MVC 控制器导出）"
   },
   "paths" : {
+    "/api/v1/favorites" : {
+      "get": {
+        "tags": [
+          "Drive"
+        ],
+        "operationId": "DriveController_favorites_get",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "msg"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "format": "int32"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/DriveModels_Page"
+                    },
+                    "traceId": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/media/source" : {
       "post" : {
         "tags" : [
@@ -8474,6 +8558,13 @@
           "schema" : {
             "type" : "string"
           }
+        }, {
+          "name" : "order",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "responses" : {
           "200" : {
@@ -15437,8 +15528,13 @@
           "updatedAt" : {
             "type" : "string"
           }
+          ,
+          "parentId" : { "type" : "string" },
+          "currentVersionId" : { "type" : "string", "nullable" : true },
+          "revision" : { "type" : "integer", "format" : "int64" },
+          "mimeType" : { "type" : "string" }
         },
-        "required" : [ "size" ]
+        "required" : [ "size", "revision" ]
       },
       "VersionPinUndoService_UndoTokenReceipt" : {
         "type" : "object",

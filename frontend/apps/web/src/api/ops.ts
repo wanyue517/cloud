@@ -14,6 +14,10 @@ export interface QuickAccessItem {
   nodeType: 'FILE' | 'FOLDER'
   size: number
   updatedAt: string
+  parentId?: string
+  currentVersionId?: string | null
+  revision?: number
+  mimeType?: string
 }
 
 export interface UndoTokenReceipt {

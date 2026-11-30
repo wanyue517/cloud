@@ -23,8 +23,8 @@ import {
 } from '@/api/drive'
 import { EmptyState, PullRefresh, SkeletonList } from '@/components/common'
 import { mobileUi } from '@/stores/mobile-ui'
-import { fetchSpaces, spacesState, visibleSpaces } from '@/stores/spaces'
-import { loadFavoriteSummary } from '@/lib/favorites'
+import { fetchSpaces } from '@/stores/spaces'
+import { HOME_FAVORITE_LIMIT } from '@/lib/favorites'
 
 const router = useRouter()
 defineOptions({ name: 'TabHome' })
@@ -40,6 +40,20 @@ const favoriteError = ref('')
 const favoriteLoading = ref(false)
 const favoritePending = ref(new Set<string>())
 let favoriteSeq = 0
+let pinSeq = 0
+const pinPending = ref(new Set<string>())
+const quickError = ref('')
+const recentError = ref('')
+async function loadPins() {
+  if (pinPending.value.size) return
+  const seq = ++pinSeq
+  try {
+    const items = await mobileDriveApi.listQuickAccess()
+    if (alive && seq === pinSeq) { quickItems.value = items; quickError.value = '' }
+  } catch (err) {
+    if (alive && seq === pinSeq) { quickItems.value = []; quickError.value = normalizeErrorMessage(err,'加载快捷访问失败') }
+  }
+}
 let loadSeq = 0
 let alive = true
 onBeforeUnmount(() => { alive = false; loadSeq++; favoriteSeq++ })
@@ -50,8 +64,7 @@ async function loadFavorites() {
   favoriteLoading.value = true
   favoriteError.value = ''
   try {
-    if (spacesState.error) throw new Error(spacesState.error)
-    const result = await loadFavoriteSummary(visibleSpaces.value, mobileDriveApi.favoriteNodes)
+    const result = await mobileDriveApi.allFavorites({ page: 1, pageSize: HOME_FAVORITE_LIMIT, sort: 'updated' })
     if (seq !== favoriteSeq || !alive) return
     favoriteItems.value = result.items
     favoriteTotal.value = result.total
@@ -69,16 +82,14 @@ async function loadFavorites() {
 async function loadHomeData(forceSpaces = false) {
   const seq = ++loadSeq
   try {
-    const [, quick, recent] = await Promise.all([
-      fetchSpaces(forceSpaces),
-      mobileDriveApi.listQuickAccess().catch(() => [] as QuickAccessItem[]),
-      mobileDriveApi.listRecent().catch(() => [] as RecentAccessItem[]),
+    await Promise.all([
+      fetchSpaces(forceSpaces), loadPins(), loadFavorites(),
+      mobileDriveApi.listRecent().then(items => {
+        if (alive && seq === loadSeq) { recentItems.value = items; recentError.value = '' }
+      }).catch(err => {
+        if (alive && seq === loadSeq) { recentItems.value = []; recentError.value = normalizeErrorMessage(err,'加载最近使用失败') }
+      }),
     ])
-    if (seq !== loadSeq) return
-    quickItems.value = quick
-    recentItems.value = recent
-
-    await loadFavorites()
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -106,12 +117,18 @@ function openNode(spaceId: string, nodeId: string, nodeType: string, parentId = 
 }
 
 async function unpinItem(item: QuickAccessItem) {
+  if (pinPending.value.has(item.id)) return
+  pinPending.value.add(item.id)
+  pinSeq++
   try {
     await mobileDriveApi.setPin(item.spaceId, item.nodeId, false)
     quickItems.value = quickItems.value.filter(i => i.id !== item.id)
     toast.success('已取消快捷访问')
   } catch (err) {
     toast.error(normalizeErrorMessage(err, '操作失败'))
+  } finally {
+    pinPending.value.delete(item.id)
+    if (!pinPending.value.size && alive) await loadPins()
   }
 }
 
@@ -195,7 +212,8 @@ async function unfavoriteItem(node: DriveNode) {
             <span class="text-xs text-muted-foreground">{{ quickItems.length }} 项</span>
           </div>
 
-          <div v-if="quickItems.length > 0" class="flex gap-2.5 overflow-x-auto pb-1 -mx-4 px-4">
+          <p v-if="quickError" class="text-xs text-muted-foreground">{{ quickError }} <button class="text-primary" @click="loadPins">重试</button></p>
+          <div v-else-if="quickItems.length > 0" class="flex gap-2.5 overflow-x-auto pb-1 -mx-4 px-4">
             <div
               v-for="item in quickItems"
               :key="item.id"
@@ -205,6 +223,7 @@ async function unfavoriteItem(node: DriveNode) {
                 type="button"
                 class="absolute top-2 right-2 p-1 rounded-full text-muted-foreground active:bg-accent"
                 aria-label="取消固定"
+                :disabled="pinPending.has(item.id)"
                 @click.stop="unpinItem(item)"
               >
                 <X :size="13" />
@@ -212,10 +231,10 @@ async function unfavoriteItem(node: DriveNode) {
               <button
                 type="button"
                 class="text-left space-y-1.5"
-                @click="openNode(item.spaceId, item.nodeId, item.nodeType)"
+                @click="openNode(item.spaceId, item.nodeId, item.nodeType, item.parentId)"
               >
                 <NodeThumb
-                  :node="{ id: item.nodeId, spaceId: item.spaceId, name: item.name, nodeType: item.nodeType }"
+                  :node="{ id: item.nodeId, spaceId: item.spaceId, name: item.name, nodeType: item.nodeType, currentVersionId: item.currentVersionId, revision: item.revision, mimeType: item.mimeType }"
                   variant="list"
                 />
                 <p class="text-[15px] leading-[22px] font-medium text-foreground truncate">{{ item.name }}</p>
@@ -296,7 +315,8 @@ async function unfavoriteItem(node: DriveNode) {
             <span class="text-xs text-muted-foreground">{{ recentItems.length }} 项</span>
           </div>
 
-          <div v-if="recentItems.length > 0" class="m-record-group divide-y divide-border">
+          <p v-if="recentError" class="text-xs text-muted-foreground">{{ recentError }} <button class="text-primary" @click="loadHomeData(true)">重试</button></p>
+          <div v-else-if="recentItems.length > 0" class="m-record-group divide-y divide-border">
             <button
               v-for="item in recentItems"
               :key="item.id"

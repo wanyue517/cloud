@@ -57,7 +57,7 @@ test('home favorites use the actual favorites filter, all visible spaces and the
   const api = fs.readFileSync(path.join(mobileRoot,'src/api/drive.ts'),'utf8')
   assert.match(api, /favoriteNodes:[\s\S]*?\{ favorites: true, page, pageSize, sort \}/)
   const home = fs.readFileSync(path.join(mobileRoot,'src/views/home/index.vue'),'utf8')
-  assert.match(home, /loadFavoriteSummary\(visibleSpaces.value, mobileDriveApi.favoriteNodes\)/)
+  assert.match(home, /mobileDriveApi\.allFavorites\(/)
   assert.doesNotMatch(home, /\{ favorite: true/)
   assert.match(home, /favoriteSeq\+\+[\s\S]*?await mobileDriveApi.setFavorite\(node.spaceId, node.id, false\)/)
 })

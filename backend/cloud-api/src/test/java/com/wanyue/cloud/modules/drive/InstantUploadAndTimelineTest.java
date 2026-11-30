@@ -285,4 +285,27 @@ class InstantUploadAndTimelineTest {
         mvc.perform(get(root).param("favorites","true").header("Authorization",auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
     }
+
+    @Test
+    void directorySortDirectionAndGlobalFavoritesAreConsistent() throws Exception {
+        var older=drive.folder(aliceId,aliceSpaceId,new DriveModels.NodeInput("a",0));
+        var newer=drive.folder(aliceId,aliceSpaceId,new DriveModels.NodeInput("z",0));
+        db.update("UPDATE file_node SET updated_at='2024-01-01 00:00:00' WHERE id=?",Long.parseLong(older.id()));
+        db.update("UPDATE file_node SET updated_at='2025-01-01 00:00:00' WHERE id=?",Long.parseLong(newer.id()));
+        String auth="Bearer "+aliceToken, root="/api/v1/spaces/"+aliceSpaceId+"/nodes";
+        mvc.perform(get(root).param("sort","updatedAt").param("order","desc").header("Authorization",auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].id").value(newer.id()));
+        mvc.perform(get(root).param("sort","name").param("order","desc").header("Authorization",auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].id").value(newer.id()));
+        mvc.perform(get(root).param("sort","updatedAt").param("order","asc").header("Authorization",auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].id").value(older.id()));
+        long second=Long.parseLong(drive.createSpace(aliceId,new DriveModels.SpaceInput("second","","#123456",0L)));
+        var other=drive.folder(aliceId,second,new DriveModels.NodeInput("other",0));
+        drive.favorite(aliceId,aliceSpaceId,Long.parseLong(older.id()),true);
+        drive.favorite(aliceId,second,Long.parseLong(other.id()),true);
+        mvc.perform(get("/api/v1/favorites").param("pageSize","1").header("Authorization",auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.items.length()").value(1));
+        mvc.perform(get("/api/v1/favorites").header("Authorization","Bearer "+bobToken))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+    }
 }
