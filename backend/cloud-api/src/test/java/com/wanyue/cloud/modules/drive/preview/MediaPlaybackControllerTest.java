@@ -35,6 +35,8 @@ class MediaPlaybackControllerTest {
         Authentication auth = mock(Authentication.class);
         when(auth.getPrincipal()).thenReturn((UserIdPrincipal) () -> 1L);
         when(drive.mediaSource(1, 2, 3, null)).thenReturn(source);
+        // Mockito supplies 0 for boxed Long by default; ordinary media has no private session.
+        when(drive.mediaTicketSession(1, 2, 3)).thenReturn(null);
         when(storage.isRemote(9)).thenReturn(true);
         when(storage.playbackPolicy(9)).thenReturn(new StorageRouterService.PlaybackPolicy("AUTO", "https://media.example.test"));
         return auth;
@@ -53,6 +55,15 @@ class MediaPlaybackControllerTest {
         verify(drive, never()).content(anyLong(), anyLong(), anyLong(), any());
         verify(drive, never()).materializeMediaSource(any());
         verify(storage, never()).resolveReadablePath(anyLong(), anyString());
+    }
+
+    @Test void protectedMediaNeverUsesDirectStorageUrl() {
+        var auth = auth();
+        when(drive.mediaTicketSession(1, 2, 3)).thenReturn(55L);
+        var result = controller().createStreamTicket(auth, 2, 3, null, "ORIGINAL", false).getData();
+        assertEquals("PROXY", result.mode());
+        assertEquals(Long.valueOf(55L), jwt.verifyMediaStreamTicket(result.ticket()).privateSessionId());
+        verify(storage, never()).signedReadUrl(anyLong(), anyString(), anyInt(), anyBoolean());
     }
 
     @Test void explicitProxyAndForcedFallbackUseAppTicketWithoutDownloading() {

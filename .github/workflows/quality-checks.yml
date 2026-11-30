@@ -1,48 +1,70 @@
-name: Web, mobile and backend quality checks
+name: Quality checks
 
 on:
-  workflow_dispatch:
   push:
-    branches: [fix/mobile-app-polish]
-    paths:
-      - 'frontend/**'
-      - 'backend/**'
-      - '.github/workflows/quality-checks.yml'
   pull_request:
-    paths:
-      - 'frontend/**'
-      - 'backend/**'
-      - '.github/workflows/quality-checks.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
+    name: Frontend / ${{ matrix.app }} build and types
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [web, admin, mobile]
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Install dependencies
-        working-directory: frontend
-        run: |
-          npm install --global pnpm@11.25.0
-          pnpm install --frozen-lockfile
-      - name: Build Web with type checking
-        working-directory: frontend
-        run: pnpm build:web
-      - name: Build Mobile with type checking
-        working-directory: frontend
-        run: pnpm build:mobile
-      - name: Frontend regression tests
-        working-directory: frontend
-        run: pnpm test
-  backend:
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@11.25.0
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      # Each app build runs vue-tsc -b before Vite. Do not bypass type errors.
+      - name: Type check and production build
+        run: pnpm build:${{ matrix.app }}
+
+  frontend-tests:
+    name: Frontend / regression and API contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@11.25.0
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check generated API types
+        run: pnpm api:check
+      - name: Run regression tests
+        run: pnpm test
+
+  backend-build:
+    name: Backend / compile and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -50,6 +72,69 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Backend compile and tests
+      # Compile all modules and test sources; test execution is a separate job.
+      - name: Maven package
+        run: bash ./mvnw -B -ntp -DskipTests package
+
+  backend-tests:
+    name: Backend / unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
         working-directory: backend
-        run: bash ./mvnw -B -pl cloud-api -am test
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: cloud
+          MYSQL_USER: cloud
+          MYSQL_PASSWORD: ci-db-password
+          MYSQL_ROOT_PASSWORD: ci-root-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=20
+    env:
+      DB_URL: jdbc:mysql://127.0.0.1:3306/cloud?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      DB_USERNAME: cloud
+      DB_PASSWORD: ci-db-password
+      SPRING_DATA_REDIS_HOST: 127.0.0.1
+      SPRING_DATA_REDIS_PORT: '6379'
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Generate temporary test credentials
+        run: |
+          jwt="$(openssl rand -base64 48)"
+          hmac="$(openssl rand -hex 32)"
+          echo "::add-mask::$jwt"
+          echo "::add-mask::$hmac"
+          printf 'JWT_SECRET=%s\nVERIFICATION_HMAC_SECRET=%s\n' "$jwt" "$hmac" >> "$GITHUB_ENV"
+      - name: Run Maven tests
+        run: bash ./mvnw -B -ntp test
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: backend/**/target/surefire-reports/*.xml
+          if-no-files-found: ignore
+          retention-days: 7
