@@ -20,6 +20,9 @@ class AuthEmailTest {
         AuthServiceImpl auth = new AuthServiceImpl();
         IdentityService identities = mock(IdentityService.class);
         VerificationCodeService codes = mock(VerificationCodeService.class);
+        var policy = mock(com.wanyue.cloud.modules.ops.SystemPolicyService.class);
+        when(policy.allowRegister()).thenReturn(true);
+        ReflectionTestUtils.setField(auth, "systemPolicy", policy);
         ReflectionTestUtils.setField(auth, "identityService", identities);
         ReflectionTestUtils.setField(auth, "verificationCodeService", codes);
         when(identities.checkEmail("user@example.com")).thenReturn(false, true);

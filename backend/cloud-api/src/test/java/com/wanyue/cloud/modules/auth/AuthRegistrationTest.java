@@ -36,6 +36,10 @@ class AuthRegistrationTest {
 
     @BeforeEach
     void setup() {
+        var systemPolicy = mock(com.wanyue.cloud.modules.ops.SystemPolicyService.class);
+        when(systemPolicy.allowRegister()).thenReturn(true);
+        when(systemPolicy.requireEmailVerify()).thenReturn(true);
+        ReflectionTestUtils.setField(service, "systemPolicy", systemPolicy);
         ReflectionTestUtils.setField(service, "identityService", identities);
         ReflectionTestUtils.setField(service, "verificationCodeService", codes);
         ReflectionTestUtils.setField(service, "userService", users);

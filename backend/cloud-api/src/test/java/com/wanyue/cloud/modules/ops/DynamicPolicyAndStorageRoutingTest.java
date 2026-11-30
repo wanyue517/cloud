@@ -286,10 +286,31 @@ class DynamicPolicyAndStorageRoutingTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentType("image/jpeg"));
 
-        // 2. 创建 S3 存储并设为默认 -> 创建上传会话 -> 获取 AWS SigV4 预签名直传 URL
+        // 2. Exercise the current multipart protocol against a local S3 control-plane stub.
+        // No external storage credentials or network access are needed.
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/cloud/objects/", exchange -> {
+            try {
+                String query = exchange.getRequestURI().getRawQuery();
+                String body;
+                if ("POST".equals(exchange.getRequestMethod()) && "uploads=".equals(query)) {
+                    body = "<InitiateMultipartUploadResult><UploadId>ci-upload-id</UploadId></InitiateMultipartUploadResult>";
+                } else if ("GET".equals(exchange.getRequestMethod()) && query != null && query.contains("uploadId=ci-upload-id")) {
+                    body = "<ListPartsResult><IsTruncated>false</IsTruncated></ListPartsResult>";
+                } else {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally { exchange.close(); }
+        });
+        server.start();
+        try {
         String s3Created = mvc.perform(post("/api/v1/admin/storage-profiles").header("Authorization", "Bearer " + adminToken)
                         .contentType("application/json")
-                        .content("{\"name\":\"PresignS3\",\"provider\":\"S3\",\"endpoint\":\"https://s3.example.com\",\"bucket\":\"cloud\",\"region\":\"us-east-1\",\"accessKey\":\"ak1\",\"secretKey\":\"sk1\"}"))
+                        .content("{\"name\":\"PresignS3\",\"provider\":\"S3\",\"endpoint\":\"http://127.0.0.1:" + server.getAddress().getPort() + "\",\"bucket\":\"cloud\",\"region\":\"us-east-1\",\"accessKey\":\"ak1\",\"secretKey\":\"sk1\",\"uploadMode\":\"DIRECT\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String s3Id = new tools.jackson.databind.json.JsonMapper().readTree(s3Created).get("data").asString();
         mvc.perform(put("/api/v1/admin/storage-profiles/" + s3Id + "/default").header("Authorization", "Bearer " + adminToken))
@@ -301,10 +322,16 @@ class DynamicPolicyAndStorageRoutingTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String uploadId = new tools.jackson.databind.json.JsonMapper().readTree(sessionResp).get("data").get("id").asString();
 
-        mvc.perform(get("/api/v1/uploads/" + uploadId + "/presign?expiresSeconds=600").header("Authorization", "Bearer " + userToken))
+        assertEquals("DIRECT", new tools.jackson.databind.json.JsonMapper().readTree(sessionResp).get("data").get("uploadMode").asString());
+        mvc.perform(post("/api/v1/uploads/" + uploadId + "/direct").header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.mode").value("S3_PRESIGNED_PUT"))
-                .andExpect(jsonPath("$.data.uploadUrl").value(org.hamcrest.Matchers.containsString("X-Amz-Signature=")));
+                .andExpect(jsonPath("$.data.received.length()").value(0));
+        mvc.perform(get("/api/v1/uploads/" + uploadId + "/direct/parts/0").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.uploadUrl").value(org.hamcrest.Matchers.containsString("X-Amz-Signature=")))
+                .andExpect(jsonPath("$.data.uploadUrl").value(org.hamcrest.Matchers.containsString("uploadId=ci-upload-id")))
+                .andExpect(jsonPath("$.data.uploadUrl").value(org.hamcrest.Matchers.containsString("partNumber=1")));
+        } finally { server.stop(0); }
 
         // 3. 启用 GitHub OAuth 提供商 -> 公开站点配置可见且 authorize 返回 302
         mvc.perform(put("/api/v1/admin/oauth-providers/github").header("Authorization", "Bearer " + adminToken)

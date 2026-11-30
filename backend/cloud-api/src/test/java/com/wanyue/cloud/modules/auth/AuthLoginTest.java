@@ -45,6 +45,11 @@ class AuthLoginTest {
 
     @BeforeEach
     void setup() {
+        var policy = mock(com.wanyue.cloud.modules.ops.SystemPolicyService.class);
+        when(policy.allowPasswordLogin()).thenReturn(true);
+        when(policy.maxLoginFailures()).thenReturn(5);
+        when(policy.loginLockMinutes()).thenReturn(15);
+        ReflectionTestUtils.setField(service, "systemPolicy", policy);
         ReflectionTestUtils.setField(service, "identityService", identities);
         ReflectionTestUtils.setField(service, "passwordCredentialService", credentials);
         ReflectionTestUtils.setField(service, "passwordEncoder", encoder);

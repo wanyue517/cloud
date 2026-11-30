@@ -236,6 +236,15 @@ class PrivateBatchPersonalTest {
                 .andExpect(status().isOk());
         mvc.perform(put("/api/v1/spaces/" + personalSpace + "/nodes/" + id1 + "/pin").param("enabled", "true")
                         .header("Authorization", "Bearer " + token))
+                .andExpect(status().isLocked());
+        String unlocked = mvc.perform(post("/api/v1/me/private/unlock")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content("{\"password\":\"Vault#2026\",\"idleMinutes\":10}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String vault = new tools.jackson.databind.json.JsonMapper().readTree(unlocked).get("data").get("privateToken").asString();
+        mvc.perform(put("/api/v1/spaces/" + personalSpace + "/nodes/" + id1 + "/pin").param("enabled", "true")
+                        .header("Authorization", "Bearer " + token).header("X-Private-Token", vault))
                 .andExpect(status().isConflict());
         mvc.perform(get("/api/v1/recent").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
