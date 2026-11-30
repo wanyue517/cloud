@@ -28,7 +28,12 @@ public final class DriveModels {
     public record ChangeInput(@NotBlank @Size(max=255) String name, @PositiveOrZero long parentId,
                               @PositiveOrZero long revision) {}
     public record TransferInput(@Positive long targetSpaceId, @PositiveOrZero long targetParentId,
-                                @Pattern(regexp="MOVE|COPY") String mode, @PositiveOrZero long revision) {}
+                                @Pattern(regexp="MOVE|COPY") String mode, @PositiveOrZero long revision,
+                                 @Pattern(regexp="PRESERVE|HIDDEN|NORMAL") String privacyMode) {
+        public TransferInput(long targetSpaceId, long targetParentId, String mode, long revision) {
+            this(targetSpaceId, targetParentId, mode, revision, null);
+        }
+    }
     public record DirectoryStats(long folders, long files, Map<String, Long> categories) {}
     public record Page(List<Node> items, long total, int page, int pageSize) {}
     public record Version(String id, int number, long size, String mimeType, String createdAt, String createdByName) {

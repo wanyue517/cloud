@@ -383,6 +383,10 @@ public class DriveService {
         }
         if(!trash && (query==null || query.isBlank()) && !favorites) { parent(space,parent); where+=" AND n.parent_id=?"; args.add(parent); }
         if(folders) where+=" AND n.node_type='FOLDER'";
+        if (hidden && !"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) {
+            if (!"OWNER".equals(nodeAccess.role()) || nodeAccess.sharedRootId() != null) throw BizException.notFound("无权查看隐藏项");
+            requireVaultSession(user);
+        }
         if(!hidden) where+=" AND n.hidden=FALSE";
         if(query!=null && !query.isBlank()) { where+=" AND LOCATE(LOWER(?),LOWER(n.name))>0"; args.add(query); }
         if(favorites) { where+=" AND EXISTS(SELECT 1 FROM file_favorite f WHERE f.file_id=n.id AND f.user_id=?)"; args.add(user); }
@@ -471,6 +475,23 @@ public class DriveService {
         Node source = getNode(sourceSpace, id, false);
         parent(targetSpace, targetParent);
         List<Node> targetAncestors = ancestors(targetSpace, targetParent);
+        String sourceKind = db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, sourceSpace);
+        String targetKind = sourceSpace == targetSpace ? sourceKind : db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, targetSpace);
+        boolean exportPrivate = sourceSpace != targetSpace && "PRIVATE".equals(sourceKind) && !"PRIVATE".equals(targetKind);
+        String privacy = input.privacyMode() == null ? "PRESERVE" : input.privacyMode();
+        if (exportPrivate && "PRESERVE".equals(privacy)) throw BizException.conflict("移出私密空间必须明确选择隐藏或普通");
+        if (!exportPrivate && !"PRESERVE".equals(privacy)) throw BizException.conflict("仅移出私密空间时可设置目标可见性");
+        boolean hideExport = exportPrivate && "HIDDEN".equals(privacy);
+        if (hideExport && (!"PERSONAL".equals(targetKind) || !"OWNER".equals(resolveSpaceRole(user, targetSpace, false))))
+            throw BizException.conflict("隐藏文件只能移入本人普通个人空间");
+        if (exportPrivate) requireVaultSession(user);
+        if (source.hidden() && !"PRIVATE".equals(sourceKind)) requireVaultSession(user);
+        if (targetAncestors.stream().anyMatch(Node::hidden) && !"PRIVATE".equals(targetKind))
+            throw BizException.conflict("请先选择非隐藏目标目录");
+        if (sourceSpace != targetSpace && "SHARED".equals(targetKind)) {
+            Long hiddenCount = db.queryForObject("SELECT COUNT(*) FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL AND n.hidden=TRUE", Long.class, sourceSpace, id);
+            if (hiddenCount != null && hiddenCount > 0) throw BizException.conflict("含隐藏项的目录不能直接转入共享空间");
+        }
         if (sourceSpace == targetSpace && targetAncestors.stream().anyMatch(a -> a.id().equals(source.id()))) {
             throw BizException.conflict("不能将目录移动到自身或子目录");
         }
@@ -502,6 +523,11 @@ public class DriveService {
                 db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)",
                         sourceSpace, nodeId, nodeId);
                 db.update("UPDATE file_node SET space_id=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", targetSpace, nodeId);
+                db.update("DELETE FROM user_quick_access WHERE node_id=?", nodeId);
+                db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", sourceSpace, nodeId);
+                db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", sourceSpace, nodeId);
+                if (hideExport || "PRIVATE".equals(targetKind)) db.update("DELETE FROM file_favorite WHERE file_id=?", nodeId);
+                if (hideExport) db.update("UPDATE file_node SET hidden=TRUE WHERE id=?", nodeId);
             }
             db.update("UPDATE file_node SET parent_id=?, revision=revision+1, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
                     targetParent, id);
@@ -512,11 +538,14 @@ public class DriveService {
                         + "WHERE a.descendant_id=? AND d.ancestor_id=?",
                         targetSpace, targetSpace, targetSpace, targetParent, id);
             }
+            for (long nodeId : subtreeIds) {
+                enqueueSearchEvent(hideExport || "PRIVATE".equals(targetKind) ? "DELETE" : "UPSERT", targetSpace, nodeId, null);
+            }
             return getNode(targetSpace, id, false);
         }
         // COPY 模式：深拷贝子树节点并复用不可变物理对象（blob_object）
         unique(targetSpace, targetParent, source.name(), 0);
-        long copiedRootId = copySubtree(user, sourceSpace, targetSpace, id, targetParent);
+        long copiedRootId = copySubtree(user, sourceSpace, targetSpace, id, targetParent, hideExport, "PRIVATE".equals(targetKind));
         return getNode(targetSpace, copiedRootId, false);
     }
 
@@ -595,7 +624,7 @@ public class DriveService {
         copyLivePhotoPairs(targetUser, idMap, versionMap);
         return getNode(targetSpace, idMap.get(sourceRootId), false);
     }
-    private long copySubtree(long user, long sourceSpace, long targetSpace, long sourceId, long targetParentId) {
+    private long copySubtree(long user, long sourceSpace, long targetSpace, long sourceId, long targetParentId, boolean hideExport, boolean privateTarget) {
         var subtreeRows = db.queryForList(
                 "SELECT n.id, n.parent_id, n.node_type, n.name, n.hidden, n.current_version_id, n.live_photo_owner_id, c.depth "
                         + "FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
@@ -612,7 +641,7 @@ public class DriveService {
 
             String nodeType = String.valueOf(row.get("node_type"));
             String name = String.valueOf(row.get("name"));
-            boolean hidden = Boolean.TRUE.equals(row.get("hidden")) || Integer.valueOf(1).equals(row.get("hidden"));
+            boolean hidden = hideExport || Boolean.TRUE.equals(row.get("hidden")) || (row.get("hidden") instanceof Number number && number.intValue() != 0);
             Long newVersionId = null;
 
             if ("FILE".equals(nodeType) && row.get("current_version_id") != null) {
@@ -627,6 +656,7 @@ public class DriveService {
                     newId, targetSpace, newParent, nodeType, name, newVersionId, hidden, user);
             insertClosure(targetSpace, newId, newParent);
             copyComponentOwner(row, idMap, newId);
+            if (!hidden && !privateTarget) enqueueSearchEvent("UPSERT", targetSpace, newId, null);
         }
         copyLivePhotoPairs(user, idMap, versionMap);
         return idMap.get(sourceId);
@@ -926,9 +956,17 @@ public class DriveService {
         return new Content(path, source.size(), source.name(), source.mimeType(), source.etag());
     }
 
+    private void requireHiddenRead(long user, long space, Node node) {
+        if (!node.hidden()) return;
+        if ("PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) return;
+        requireSpaceOwner(user, space, false);
+        requireVaultSession(user);
+    }
+
     public MediaSource mediaSource(long user, long space, long id, Long versionId) {
         resolveNodeAccess(user, space, id, false, false);
         Node n = getNode(space, id, false);
+        requireHiddenRead(user, space, n);
         ancestors(space, id);
         if (!"FILE".equals(n.nodeType())) throw BizException.notFound("文件不存在");
         return loadMediaSourceByVersion(n.name(), id, versionId == null ? Long.parseLong(n.currentVersionId()) : versionId);
@@ -942,7 +980,7 @@ public class DriveService {
     }
 
     public Content content(long user,long space,long id,Long versionId) {
-        resolveNodeAccess(user, space, id, false, false); Node n=getNode(space,id,false); ancestors(space,id);
+        resolveNodeAccess(user, space, id, false, false); Node n=getNode(space,id,false); requireHiddenRead(user, space, n); ancestors(space,id);
         if(!n.nodeType().equals("FILE")) throw BizException.notFound("文件不存在");
         long version=versionId==null?Long.parseLong(n.currentVersionId()):versionId;
         return loadContentByVersion(n.name(), id, version);
