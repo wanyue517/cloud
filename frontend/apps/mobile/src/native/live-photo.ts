@@ -95,8 +95,9 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       try { session = await mobileDriveApi.getUploadSession(track.uploadId, signal) }
       catch (error) {
         if (signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
+        // Replaying the original request ID may recover an already committed file
+        // even after the short-lived session status endpoint has expired.
         track.uploadId = undefined
-        track.requestId = crypto.randomUUID()
         resume.save()
       }
     }

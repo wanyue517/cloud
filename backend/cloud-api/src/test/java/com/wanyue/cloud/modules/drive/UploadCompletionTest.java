@@ -99,6 +99,17 @@ class UploadCompletionTest {
         assertEquals(first.id(), uploads.create(user, input, key).id());
         assertEquals(1L, db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE user_id=?", Long.class, user));
         assertThrows(BizException.class, () -> uploads.create(user, new DriveModels.UploadInput(space, 0, "different.jpg", 6, "image/jpeg"), key));
+        long id = Long.parseLong(first.id());
+        uploads.chunk(user, id, 0, new ByteArrayInputStream(new byte[6]), 6);
+        uploads.requestCompletion(user, id, null);
+        assertTrue(worker.processNext());
+        var completed = uploads.status(user, id, false);
+        assertEquals("COMPLETED", completed.status());
+        db.update("UPDATE upload_session SET status='EXPIRED', expires_at=DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 HOUR) WHERE id=?", id);
+        var replay = uploads.create(user, input, key);
+        assertEquals("COMPLETED", replay.status());
+        assertEquals(completed.fileId(), replay.fileId());
+        assertEquals(1L, db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE user_id=?", Long.class, user));
     }
 
     @Test

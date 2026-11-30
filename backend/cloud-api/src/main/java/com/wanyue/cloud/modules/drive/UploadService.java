@@ -68,6 +68,14 @@ public class UploadService {
                 if (number(row, "space_id") != input.spaceId() || number(row, "parent_id") != input.parentId()
                         || number(row, "size_bytes") != input.size() || !input.name().equals(row.get("name")))
                     throw BizException.conflict("上传请求标识与文件不匹配");
+                // A successful upload may have expired while the phone was offline or
+                // before it durably recorded the response. Keep the replay idempotent.
+                if (("COMPLETED".equals(row.get("status")) || "EXPIRED".equals(row.get("status"))) && row.get("file_id") != null) {
+                    drive.resolveNodeAccess(user, input.spaceId(), ((Number) row.get("file_id")).longValue(), false, false);
+                    int parts = (int) number(row, "chunk_count");
+                    return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), parts,
+                            java.util.stream.IntStream.range(0, parts).boxed().toList(), List.of(), "COMPLETED", row.get("file_id").toString(), false);
+                }
                 if (Set.of("CANCELLED", "EXPIRED").contains(row.get("status"))) throw BizException.notFound("上传任务已取消或过期");
                 return status(user, number(row, "id"), true);
             }
@@ -103,7 +111,7 @@ public class UploadService {
                                 + "VALUES (?,?,?,?,?,?,?,?,?,?,'COMPLETED',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR))",
                         id, user, input.spaceId(), profileId, input.parentId(), input.name(), input.size(), chunkSize, count,
                         DriveService.safeMime(input.name()), Long.parseLong(instantNode.id()), ttlHours);
-                if (requestId != null) db.update("UPDATE upload_session SET request_id=? WHERE id=?", requestId, id);
+                if (requestId != null) db.update("UPDATE upload_session SET request_id=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, id);
                 List<Integer> allParts = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) allParts.add(i);
                 return new Upload(String.valueOf(id), chunkSize, count, allParts, List.of(), "COMPLETED", instantNode.id(), true);
@@ -117,7 +125,7 @@ public class UploadService {
                 DriveService.safeMime(input.name()), ttlHours);
         db.update("UPDATE upload_session SET upload_mode=?,direct_concurrency=?,direct_url_ttl=?,direct_fallback=? WHERE id=?",
                 isDirect ? "DIRECT" : "PROXY", number(uploadConfig, "direct_concurrency"), number(uploadConfig, "direct_url_ttl"), uploadConfig.get("direct_fallback"), id);
-        if (requestId != null) db.update("UPDATE upload_session SET request_id=? WHERE id=?", requestId, id);
+        if (requestId != null) db.update("UPDATE upload_session SET request_id=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, id);
         return status(user, id, false);
     }
 
