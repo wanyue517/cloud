@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { kPage } from 'konsta/vue'
-import { onActivated, ref } from 'vue'
+import { onActivated, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Bell,
@@ -23,7 +23,8 @@ import {
 } from '@/api/drive'
 import { EmptyState, PullRefresh, SkeletonList } from '@/components/common'
 import { mobileUi } from '@/stores/mobile-ui'
-import { fetchSpaces, visibleSpaces } from '@/stores/spaces'
+import { fetchSpaces, spacesState, visibleSpaces } from '@/stores/spaces'
+import { loadFavoriteSummary } from '@/lib/favorites'
 
 const router = useRouter()
 defineOptions({ name: 'TabHome' })
@@ -34,7 +35,36 @@ const quickItems = ref<QuickAccessItem[]>([])
 const favoriteItems = ref<DriveNode[]>([])
 const recentItems = ref<RecentAccessItem[]>([])
 
+const favoriteTotal = ref<number | null>(null)
+const favoriteError = ref('')
+const favoriteLoading = ref(false)
+const favoritePending = ref(new Set<string>())
+let favoriteSeq = 0
 let loadSeq = 0
+let alive = true
+onBeforeUnmount(() => { alive = false; loadSeq++; favoriteSeq++ })
+
+async function loadFavorites() {
+  if (!alive || favoritePending.value.size) return
+  const seq = ++favoriteSeq
+  favoriteLoading.value = true
+  favoriteError.value = ''
+  try {
+    if (spacesState.error) throw new Error(spacesState.error)
+    const result = await loadFavoriteSummary(visibleSpaces.value, mobileDriveApi.favoriteNodes)
+    if (seq !== favoriteSeq || !alive) return
+    favoriteItems.value = result.items
+    favoriteTotal.value = result.total
+  } catch (err) {
+    if (seq !== favoriteSeq || !alive) return
+    // An incomplete result must not be presented as the user's actual collection.
+    favoriteItems.value = []
+    favoriteTotal.value = null
+    favoriteError.value = normalizeErrorMessage(err, '加载收藏失败')
+  } finally {
+    if (seq === favoriteSeq) favoriteLoading.value = false
+  }
+}
 
 async function loadHomeData(forceSpaces = false) {
   const seq = ++loadSeq
@@ -48,20 +78,7 @@ async function loadHomeData(forceSpaces = false) {
     quickItems.value = quick
     recentItems.value = recent
 
-    // Aggregate favorites across visible (non-private) spaces
-    const favPages = await Promise.all(
-      visibleSpaces.value.slice(0, 6).map(sp =>
-        mobileDriveApi
-          .nodes(sp.id, { favorite: true, page: 1, pageSize: 10 })
-          .then(res => res.items)
-          .catch(() => [] as DriveNode[]),
-      ),
-    )
-    if (seq !== loadSeq) return
-    favoriteItems.value = favPages
-      .flat()
-      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
-      .slice(0, 12)
+    await loadFavorites()
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -99,12 +116,21 @@ async function unpinItem(item: QuickAccessItem) {
 }
 
 async function unfavoriteItem(node: DriveNode) {
+  if (favoritePending.value.has(node.id)) return
+  favoritePending.value.add(node.id)
+  // A read started before this write must never restore the old list.
+  favoriteSeq++
   try {
     await mobileDriveApi.setFavorite(node.spaceId, node.id, false)
+    if (!alive) return
     favoriteItems.value = favoriteItems.value.filter(i => i.id !== node.id)
+    if (favoriteTotal.value !== null) favoriteTotal.value = Math.max(0, favoriteTotal.value - 1)
     toast.success('已取消收藏')
   } catch (err) {
-    toast.error(normalizeErrorMessage(err, '操作失败'))
+    if (alive) toast.error(normalizeErrorMessage(err, '操作失败'))
+  } finally {
+    favoritePending.value.delete(node.id)
+    if (alive && !favoritePending.value.size) await loadFavorites()
   }
 }
 </script>
@@ -213,10 +239,15 @@ async function unfavoriteItem(node: DriveNode) {
               <Star :size="15" class="text-amber-500" />
               <span>我的收藏</span>
             </h2>
-            <span class="text-xs text-muted-foreground">{{ favoriteItems.length }} 项</span>
+            <span class="text-xs text-muted-foreground">{{ favoriteTotal === null ? (favoriteLoading ? '加载中' : '未获取') : favoriteTotal > favoriteItems.length ? `显示 ${favoriteItems.length} / ${favoriteTotal} 项` : `${favoriteTotal} 项` }}</span>
           </div>
 
-          <div v-if="favoriteItems.length > 0" class="m-record-group divide-y divide-border">
+          <div v-if="favoriteError" class="rounded-xl border border-dashed border-border px-4 py-4 text-xs text-muted-foreground text-center">
+            <p>{{ favoriteError }}</p>
+            <button type="button" class="mt-2 text-primary" @click="loadHomeData(true)">重新加载</button>
+          </div>
+          <div v-else-if="favoriteLoading && !favoriteItems.length" class="py-4 text-xs text-muted-foreground text-center">正在加载收藏…</div>
+          <div v-else-if="favoriteItems.length > 0" class="m-record-group divide-y divide-border">
             <div
               v-for="node in favoriteItems"
               :key="node.id"
@@ -239,6 +270,7 @@ async function unfavoriteItem(node: DriveNode) {
                 type="button"
                 class="m-icon-action text-amber-500"
                 aria-label="取消收藏"
+                :disabled="favoritePending.has(node.id)"
                 @click="unfavoriteItem(node)"
               >
                 <Star :size="16" class="fill-current" />

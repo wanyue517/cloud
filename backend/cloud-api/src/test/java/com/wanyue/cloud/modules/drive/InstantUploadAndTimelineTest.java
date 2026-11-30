@@ -253,4 +253,36 @@ class InstantUploadAndTimelineTest {
                 .andExpect(jsonPath("$.data.items[5].captureTimeSource").value("NATIVE"))
                 .andExpect(jsonPath("$.data.items[5].uploadedAt").isNotEmpty());
     }
+
+    @Test
+    void favoritesFilterIncludesNestedFilesAndUnfavoriteStaysRemovedAfterReload() throws Exception {
+        var folder = drive.folder(aliceId, aliceSpaceId, new DriveModels.NodeInput("folder",0));
+        byte[] bytes = "favorite test".getBytes(StandardCharsets.UTF_8);
+        var file = drive.upload(aliceId,aliceSpaceId,Long.parseLong(folder.id()),"nested.txt","text/plain",
+                new java.io.ByteArrayInputStream(bytes),bytes.length,null,null);
+        var other = drive.folder(aliceId,aliceSpaceId,new DriveModels.NodeInput("unstarred",0));
+        String root = "/api/v1/spaces/"+aliceSpaceId+"/nodes";
+        String auth = "Bearer "+aliceToken;
+        for (String id:java.util.List.of(folder.id(),file.id())) {
+            mvc.perform(put(root+"/"+id+"/favorite").param("enabled","true").header("Authorization",auth)).andExpect(status().isOk());
+        }
+        db.update("UPDATE file_node SET updated_at='2024-01-01 00:00:00' WHERE id=?",Long.parseLong(folder.id()));
+        db.update("UPDATE file_node SET updated_at='2025-01-01 00:00:00' WHERE id=?",Long.parseLong(file.id()));
+        mvc.perform(get(root).param("favorites","true").param("sort","updated").header("Authorization",auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items[0].id").value(file.id()))
+                .andExpect(jsonPath("$.data.items[*].id",not(hasItem(other.id()))));
+        for(int i=0;i<2;i++) {
+            mvc.perform(put(root+"/"+file.id()+"/favorite").param("enabled","false").header("Authorization",auth)).andExpect(status().isOk());
+            mvc.perform(get(root).param("favorites","true").header("Authorization",auth))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+                    .andExpect(jsonPath("$.data.items[0].id").value(folder.id()));
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(0L,db.queryForObject("SELECT COUNT(*) FROM file_favorite WHERE user_id=? AND file_id=?",Long.class,aliceId,Long.parseLong(file.id())));
+        // Simulate old inconsistent data under a hidden ancestor.
+        db.update("UPDATE file_node SET hidden=TRUE WHERE id=?",Long.parseLong(folder.id()));
+        db.update("INSERT IGNORE INTO file_favorite(user_id,file_id) VALUES (?,?)",aliceId,Long.parseLong(file.id()));
+        mvc.perform(get(root).param("favorites","true").header("Authorization",auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+    }
 }

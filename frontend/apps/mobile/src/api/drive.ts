@@ -294,6 +294,8 @@ export const mobileDriveApi = {
   emptyTrash: (spaceId: string) => request.delete<number>(`/v1/spaces/${spaceId}/trash`),
 
   // Flags & quick access
+  favoriteNodes: (spaceId: string, page = 1, pageSize = 200, sort: 'name' | 'updated' = 'name') =>
+    request.get<NodePage>(`/v1/spaces/${spaceId}/nodes`, { favorites: true, page, pageSize, sort }, { silent: true }),
   setFavorite: (spaceId: string, nodeId: string, enabled: boolean) =>
     request.put<void>(`/v1/spaces/${spaceId}/nodes/${nodeId}/favorite`, undefined, { params: { enabled } }),
   setPin: (spaceId: string, nodeId: string, enabled: boolean) =>

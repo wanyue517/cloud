@@ -391,7 +391,7 @@ async function loadSpaceFavorites(spaceId: string) {
   try {
     const ids = new Set<string>()
     for (let page = 1; ; page++) {
-      const res = await mobileDriveApi.nodes(spaceId, { favorites: true, page, pageSize: 200 })
+      const res = await mobileDriveApi.favoriteNodes(spaceId, page, 200)
       if (seq !== favoriteLoadSeq || currentSpace.value?.id !== spaceId) return
       for (const item of res.items) ids.add(item.id)
       if (res.items.length < 200 || page * 200 >= res.total) break

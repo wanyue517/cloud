@@ -447,7 +447,12 @@ public class DriveService {
         }
         if(!hidden) where+=" AND n.hidden=FALSE";
         if(query!=null && !query.isBlank()) { where+=" AND LOCATE(LOWER(?),LOWER(n.name))>0"; args.add(query); }
-        if(favorites) { where+=" AND EXISTS(SELECT 1 FROM file_favorite f WHERE f.file_id=n.id AND f.user_id=?)"; args.add(user); }
+        if(favorites) {
+            where+=" AND EXISTS(SELECT 1 FROM file_favorite f WHERE f.file_id=n.id AND f.user_id=?)";
+            args.add(user);
+            // Favorites are a cross-directory collection; do not leak a hidden ancestor or a trashed branch.
+            where+=" AND NOT EXISTS(SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND (a.hidden=TRUE OR a.deleted_at IS NOT NULL))";
+        }
         String normalizedCategory = category == null || category.isBlank() ? null : category.trim().toUpperCase(Locale.ROOT);
         if (normalizedCategory != null) {
             where += " AND n.node_type='FILE'";
@@ -463,7 +468,8 @@ public class DriveService {
         }
         long total=db.queryForObject("SELECT COUNT(*) FROM file_node n "+where,Long.class,args.toArray());
         args.add(size); args.add((long)(page-1)*size);
-        return new Page(db.query(NODE_SELECT+where+" ORDER BY n.node_type DESC,"+order+",n.id LIMIT ? OFFSET ?",NODE_MAPPER,args.toArray()),total,page,size);
+        String groupOrder = favorites && "updated".equals(sort) ? "" : "n.node_type DESC,";
+        return new Page(db.query(NODE_SELECT+where+" ORDER BY "+groupOrder+order+",n.id LIMIT ? OFFSET ?",NODE_MAPPER,args.toArray()),total,page,size);
     }
     @Transactional
     public Node folder(long user,long space,NodeInput input) {

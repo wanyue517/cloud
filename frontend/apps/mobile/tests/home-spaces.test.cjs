@@ -38,3 +38,26 @@ test('M011/M012: router wires /home and /files routes to real views', () => {
   assert.match(routerSource, /@\/views\/home\/index\.vue/)
   assert.match(routerSource, /@\/views\/files\/index\.vue/)
 })
+
+test('home favorites use the actual favorites filter, all visible spaces and the real total', async () => {
+  const { loadFavoriteSummary } = await import(pathToFileURL(path.join(mobileRoot, 'src/lib/favorites.ts')).href)
+  const calls = []
+  const spaces = Array.from({ length: 9 }, (_, i) => ({ id: String(i + 1), kind: i === 7 ? 'PRIVATE' : 'PERSONAL' }))
+  const result = await loadFavoriteSummary(spaces, async (id, page, size, sort) => {
+    calls.push([id, page, size, sort])
+    return { items: [{ id, updatedAt: `2026-11-0${id}T10:00:00Z` }], total: 3 }
+  }, 4)
+  assert.equal(calls.length, 8)
+  assert.equal(calls.some(call => call[0] === '8'), false)
+  assert.equal(calls.some(call => call[0] === '9'), true)
+  assert.ok(calls.every(call => call[1] === 1 && call[2] === 4 && call[3] === 'updated'))
+  assert.deepEqual(result.items.map(item => item.id), ['9','7','6','5'])
+  assert.equal(result.total, 24)
+  await assert.rejects(loadFavoriteSummary(spaces, async () => { throw new Error('request failed') }), /request failed/)
+  const api = fs.readFileSync(path.join(mobileRoot,'src/api/drive.ts'),'utf8')
+  assert.match(api, /favoriteNodes:[\s\S]*?\{ favorites: true, page, pageSize, sort \}/)
+  const home = fs.readFileSync(path.join(mobileRoot,'src/views/home/index.vue'),'utf8')
+  assert.match(home, /loadFavoriteSummary\(visibleSpaces.value, mobileDriveApi.favoriteNodes\)/)
+  assert.doesNotMatch(home, /\{ favorite: true/)
+  assert.match(home, /favoriteSeq\+\+[\s\S]*?await mobileDriveApi.setFavorite\(node.spaceId, node.id, false\)/)
+})
