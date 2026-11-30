@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import folderIllustration from "@/assets/illustrations/folder.svg"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronRight, Folder, Loader2 } from '@lucide/vue'
+import { ChevronRight, Loader2 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { drive } from '@/api/drive'
 import {

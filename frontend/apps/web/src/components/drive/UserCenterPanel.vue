@@ -2,7 +2,7 @@
 import folderIllustration from "@/assets/illustrations/folder.svg"
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  Eye, File, Folder, FolderOpen, FolderPlus, Laptop, Lock, LockKeyhole, LogOut,
+  Eye, File, FolderOpen, FolderPlus, Laptop, Lock, LockKeyhole, LogOut,
   Palette, Plus, RefreshCw, RotateCcw, Shield, SlidersHorizontal, Trash2, Unlock, Upload, User,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'

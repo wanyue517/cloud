@@ -17,7 +17,6 @@ import {
   FileMusic,
   FileText,
   FileVideo,
-  Folder,
   Lock,
   ShieldAlert,
   User,
