@@ -2,7 +2,7 @@
 withDefaults(
   defineProps<{
     count?: number
-    variant?: 'list' | 'grid' | 'photos'
+    variant?: 'list' | 'grid' | 'photos' | 'records'
   }>(),
   {
     count: 6,
@@ -27,8 +27,13 @@ withDefaults(
     </div>
   </div>
 
-  <div v-else role="status" aria-label="正在加载" aria-busy="true" class="divide-y divide-border mx-4 mt-3 overflow-hidden rounded-[22px] border border-border/60 bg-card">
-    <div v-for="i in count" :key="i" class="flex items-center gap-3 min-h-[68px] px-3.5 py-3">
+  <div v-else-if="variant === 'records'" role="status" aria-label="正在加载" aria-busy="true" class="m-record-list m-inset">
+    <div v-for="i in count" :key="i" class="m-record flex items-center gap-3">
+      <div class="m-record-icon ios-skeleton" /><div class="flex-1 space-y-2 min-w-0"><div class="h-3.5 rounded ios-skeleton w-3/5" /><div class="h-2.5 rounded ios-skeleton w-2/5" /></div>
+    </div>
+  </div>
+  <div v-else role="status" aria-label="正在加载" aria-busy="true" class="m-record-group divide-y divide-border mx-4 mt-3">
+    <div v-for="i in count" :key="i" class="m-record-row flex items-center gap-3">
       <div class="w-10 h-10 rounded-xl ios-skeleton shrink-0" />
       <div class="flex-1 min-w-0 space-y-2">
         <div class="h-3.5 rounded ios-skeleton w-3/5" />

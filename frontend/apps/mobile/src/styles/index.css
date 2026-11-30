@@ -281,10 +281,7 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   top: auto;
   bottom: calc(var(--safe-bottom) + 16px);
 }
-.ios-card {
-  border-color: transparent;
-  box-shadow: 0 1px 2px #00000003;
-}
+.ios-card { box-shadow: none; }
 .ios-live-controls .ios-button {
   background: #252525a8;
   color: white;
@@ -383,10 +380,6 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
 .ios-sheet input:not([type='checkbox']):not([type='radio']),
 .ios-sheet textarea {
   font-size: 16px;
-}
-.mobile-app :where(section, div, button).bg-card.rounded-2xl {
-  border-color: transparent;
-  border-radius: 22px;
 }
 .mobile-app h2 {
   letter-spacing: -0.02em;
@@ -639,9 +632,8 @@ body,
 .mobile-app button.file-filter-button > svg { min-width: 16px; min-height: 16px; }
 
 :is(.mobile-app, .ios-sheet, .mobile-feedback, .media-preview) :where(button, [role='button']) {
-  min-width: 44px;
-  min-height: 44px;
-  font-size: 14px;
+  min-width: var(--m-touch, 44px);
+  min-height: var(--m-touch, 44px);
   touch-action: manipulation;
 }
 :is(.mobile-app, .ios-sheet) .k-stepper { min-height: 44px; }

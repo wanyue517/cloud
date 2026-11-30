@@ -1,5 +1,6 @@
 import { createApp, watch } from 'vue'
 import '@/styles/index.css'
+import '@/styles/design-system.css'
 import App from './App.vue'
 import router from './router'
 import { initMobileTheme, isDarkTheme } from '@/lib/theme-sync'

@@ -119,7 +119,7 @@ const sessionLabels: Record<string, string> = {
       <button
         v-else-if="activeTab === 'server'"
         type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full text-foreground active:bg-accent"
+        class="m-icon-action text-foreground active:bg-accent"
         aria-label="刷新"
         @click="loadServerSessions"
       >
@@ -161,29 +161,29 @@ const sessionLabels: Record<string, string> = {
       </div>
 
       <!-- 进行中 Tab -->
-      <div v-if="activeTab === 'active'" class="flex-1 overflow-y-auto px-3.5 py-2 pb-16">
+      <div v-if="activeTab === 'active'" class="flex-1 m-page py-2 pb-16">
         <EmptyState
           v-if="activeUploadItems.length === 0"
           title="没有进行中的任务"
           description="在文件页面点击右下角「+」即可上传文件、拍照或录音"
         />
-        <div v-else class="space-y-2.5">
+        <div v-else class="m-record-list">
           <div
             v-for="item in activeUploadItems"
             :key="item.id"
-            class="ios-card rounded-2xl border border-border bg-card p-3.5 space-y-2"
+            class="m-record space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium truncate text-foreground">{{ item.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
                 <p class="text-xs text-muted-foreground mt-0.5">
                   {{ formatBytes(item.file.size) }} · {{ statusLabel(item.status, item.message) }}
                 </p>
               </div>
-              <div class="flex items-center gap-1 shrink-0">
+              <div class="m-record-actions">
                 <button
                   type="button"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-full text-foreground active:bg-accent"
+                  class="m-icon-action text-foreground active:bg-accent"
                   aria-label="暂停"
                   @click="pauseUploadTask(item.id)"
                 >
@@ -191,7 +191,7 @@ const sessionLabels: Record<string, string> = {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-full text-destructive active:bg-destructive/10"
+                  class="m-icon-action text-destructive active:bg-destructive/10"
                   aria-label="取消"
                   @click="cancelUploadTask(item.id)"
                 >
@@ -200,7 +200,7 @@ const sessionLabels: Record<string, string> = {
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <div class="h-1.5 flex-1 rounded-full bg-muted overflow-hidden">
+              <div class="m-progress flex-1">
                 <div
                   class="h-full rounded-full bg-primary transition-all duration-150"
                   :style="{ width: `${item.percent}%` }"
@@ -213,20 +213,20 @@ const sessionLabels: Record<string, string> = {
       </div>
 
       <!-- 已完成 Tab -->
-      <div v-else-if="activeTab === 'completed'" class="flex-1 overflow-y-auto px-3.5 py-2 pb-16">
+      <div v-else-if="activeTab === 'completed'" class="flex-1 m-page py-2 pb-16">
         <EmptyState
           v-if="completedUploadItems.length === 0"
           title="暂无已完成记录"
           description="本次会话完成或取消的上传任务会显示在这里"
         />
-        <div v-else class="divide-y divide-border">
+        <div v-else class="m-record-list">
           <div
             v-for="item in completedUploadItems"
             :key="item.id"
-            class="flex items-center justify-between gap-3 py-3"
+            class="m-record flex items-center justify-between gap-3"
           >
             <div class="min-w-0 flex-1">
-              <p class="text-sm font-medium truncate text-foreground">{{ item.name }}</p>
+              <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
               <p class="text-xs text-muted-foreground mt-0.5">
                 {{ formatBytes(item.file.size) }} · {{ statusLabel(item.status, item.message) }}
               </p>
@@ -246,21 +246,21 @@ const sessionLabels: Record<string, string> = {
       </div>
 
       <!-- 失败与暂停 Tab -->
-      <div v-else-if="activeTab === 'paused'" class="flex-1 overflow-y-auto px-3.5 py-2 pb-16">
+      <div v-else-if="activeTab === 'paused'" class="flex-1 m-page py-2 pb-16">
         <EmptyState
           v-if="pausedOrFailedUploadItems.length === 0"
           title="没有暂停或失败的任务"
           description="断网或手动暂停的任务支持从断点无缝续传"
         />
-        <div v-else class="space-y-2.5">
+        <div v-else class="m-record-list">
           <div
             v-for="item in pausedOrFailedUploadItems"
             :key="item.id"
-            class="ios-card rounded-2xl border border-border bg-card p-3.5 space-y-2"
+            class="m-record space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium truncate text-foreground">{{ item.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
                 <p
                   class="text-xs mt-0.5"
                   :class="item.status === 'error' ? 'text-destructive' : 'text-muted-foreground'"
@@ -268,10 +268,10 @@ const sessionLabels: Record<string, string> = {
                   {{ formatBytes(item.file.size) }} · {{ statusLabel(item.status, item.message) }}
                 </p>
               </div>
-              <div class="flex items-center gap-1 shrink-0">
+              <div class="m-record-actions">
                 <button
                   type="button"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-full text-primary active:bg-primary/10"
+                  class="m-icon-action text-primary active:bg-primary/10"
                   :aria-label="item.status === 'error' ? '重试' : '继续'"
                   @click="resumeUploadTask(item.id)"
                 >
@@ -280,7 +280,7 @@ const sessionLabels: Record<string, string> = {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-full text-destructive active:bg-destructive/10"
+                  class="m-icon-action text-destructive active:bg-destructive/10"
                   aria-label="取消"
                   @click="cancelUploadTask(item.id)"
                 >
@@ -289,7 +289,7 @@ const sessionLabels: Record<string, string> = {
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <div class="h-1.5 flex-1 rounded-full bg-muted overflow-hidden">
+              <div class="m-progress flex-1">
                 <div
                   class="h-full rounded-full"
                   :class="item.status === 'error' ? 'bg-destructive' : 'bg-amber-500'"
@@ -304,22 +304,22 @@ const sessionLabels: Record<string, string> = {
 
       <!-- 服务端记录 Tab -->
       <PullRefresh v-else v-model="serverRefreshing" @refresh="onRefreshServer">
-        <SkeletonList v-if="serverLoading" :count="5" />
+        <SkeletonList v-if="serverLoading" :count="5" variant="records" />
         <ErrorState v-else-if="serverError" :message="serverError" @retry="loadServerSessions" />
         <EmptyState
           v-else-if="serverSessions.length === 0"
           title="服务端无上传会话记录"
           description="大文件分片上传的断点会话会显示在这里"
         />
-        <div v-else class="divide-y divide-border px-3.5 pb-16">
+        <div v-else class="m-record-list m-page pb-16">
           <div
             v-for="session in serverSessions"
             :key="session.id"
-            class="py-3 space-y-1.5"
+            class="m-record space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium truncate text-foreground">{{ session.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ session.name }}</p>
                 <p class="text-xs text-muted-foreground mt-0.5">
                   {{ formatBytes(session.size) }} · 分片 {{ session.received?.length ?? 0 }}/{{ session.chunkCount }} · {{ sessionLabels[session.status] || session.status }}
                 </p>
@@ -330,7 +330,7 @@ const sessionLabels: Record<string, string> = {
               <button
                 v-if="session.status !== 'COMPLETED' && session.status !== 'CANCELLED'"
                 type="button"
-                class="inline-flex h-8 w-8 items-center justify-center rounded-full text-destructive active:bg-destructive/10 shrink-0"
+                class="m-icon-action text-destructive active:bg-destructive/10 shrink-0"
                 aria-label="清理会话"
                 :disabled="cancellingId === session.id"
                 @click="cancelServerSession(session)"
@@ -338,7 +338,7 @@ const sessionLabels: Record<string, string> = {
                 <Trash2 :size="15" />
               </button>
             </div>
-            <div class="h-1 w-full rounded-full bg-muted overflow-hidden">
+            <div class="m-progress w-full">
               <div
                 class="h-full rounded-full bg-primary"
                 :style="{ width: `${sessionPercent(session)}%` }"

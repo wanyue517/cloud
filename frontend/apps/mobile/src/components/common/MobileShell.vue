@@ -37,7 +37,7 @@ function handleBack() {
 <template>
   <k-page class="ios-page flex-1 min-h-dvh flex flex-col !bg-background text-foreground">
     <header class="ios-navbar sticky top-0 z-20 safe-top">
-      <div class="flex items-center justify-between gap-2 h-14 px-4">
+      <div class="m-navbar-row flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0 flex-1">
           <slot name="left">
             <button
@@ -51,7 +51,7 @@ function handleBack() {
             </button>
           </slot>
           <slot name="title">
-            <h1 class="text-[17px] font-semibold tracking-tight truncate">{{ title }}</h1>
+            <h1 class="m-nav-title tracking-tight truncate">{{ title }}</h1>
           </slot>
         </div>
         <div class="flex items-center gap-1 shrink-0">
@@ -61,7 +61,7 @@ function handleBack() {
       <slot name="subheader" />
     </header>
 
-    <main class="flex-1 min-h-0 flex flex-col" :class="padded ? 'px-4 py-4' : ''">
+    <main class="flex-1 min-h-0 flex flex-col" :class="padded ? 'm-page py-4' : ''">
       <slot />
     </main>
 
