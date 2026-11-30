@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { cachedNodeThumbnail } from '@/lib/thumb-cache'
-import { imagePreviewCache } from '@/lib/image-preview-cache'
+import { imagePreviewCache, originalImageCache, previewImageKey } from '@/lib/image-preview-cache'
 import { getServerOrigin } from '@/native/server-config'
 import { userState } from '@/stores/user'
 import { networkPrefs, networkStatus, getMobileThumbWidth } from '@/lib/network'
@@ -29,11 +29,20 @@ const emit = defineEmits<{
 
 const stageRef = ref<HTMLElement | null>(null)
 const loading = ref(true)
+const showLoading = ref(false)
+let loadingTimer: ReturnType<typeof setTimeout> | undefined
+
 const errorText = ref('')
 const imageUrl = ref<string | null>(null)
 const pendingUrl = ref<string | null>(null)
+watch(() => props.active && loading.value && !imageUrl.value, waiting => {
+  clearTimeout(loadingTimer)
+  showLoading.value = false
+  if (waiting) loadingTimer = setTimeout(() => { showLoading.value = true }, 380)
+}, { immediate: true })
 const renderUrls = computed(() => [imageUrl.value, pendingUrl.value].filter((url): url is string => Boolean(url)))
-let fullReady = false
+let displayedQuality: 'thumbnail' | 'screen' | 'original' | undefined
+let loadingActiveImage = false
 let imageAbort: AbortController | undefined
 let prefetchAbort: AbortController | undefined
 const originalRequested = ref(false)
@@ -41,10 +50,17 @@ const originalReady = ref(false)
 const liveInspectReady = ref(false)
 const isJpeg = (node: DriveNode) => node.mimeType?.toLowerCase() === 'image/jpeg' && /\.jpe?g$/i.test(node.name)
 const canViewOriginal = computed(() => isJpeg(props.node) && props.node.size > 512 * 1024 && !originalReady.value)
-function cacheKey(node: DriveNode, version?: string) {
-  const user = userState.profile?.id
-  if (props.privateMode || node.hidden || !user || !isJpeg(node)) return undefined
-  return JSON.stringify([getServerOrigin(), user, node.spaceId, node.id, version ?? node.currentVersionId ?? node.revision, 'screen'])
+function cacheKey(node: DriveNode, version?: string, quality: 'screen' | 'original' = 'screen') {
+  return previewImageKey(getServerOrigin(), userState.profile?.id ?? '', node, version, quality, Boolean(props.privateMode))
+}
+function seedThumbnail() {
+  if (imageUrl.value || props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
+  const thumbnail = cachedNodeThumbnail(props.node)
+  if (!thumbnail) return
+  // Bind the already-loaded list resource before the first paint; the next
+  // quality layer is decoded without removing this image.
+  imageUrl.value = URL.createObjectURL(thumbnail)
+  displayedQuality = 'thumbnail'
 }
 // Mount the next image as an invisible second layer, decode the actual DOM
 // element, then promote it without replacing its DOM node or removing the old
@@ -76,7 +92,7 @@ async function fetchScreen(node: DriveNode, version: string | undefined, signal:
 }
 async function prefetchNeighbors() {
   prefetchAbort?.abort()
-  if (!networkStatus.online || networkStatus.saveData || networkStatus.kind === 'cellular') return
+  if (!props.active || !networkStatus.online || networkStatus.saveData || networkStatus.kind === 'cellular') return
   const abort = new AbortController()
   prefetchAbort = abort
   const generation = imagePreviewCache.generation()
@@ -85,7 +101,7 @@ async function prefetchNeighbors() {
     if (node.spaceId !== props.node.spaceId || !isJpeg(node)) continue
     const version = node.currentVersionId ?? undefined
     const key = cacheKey(node, version)
-    if (!key || imagePreviewCache.get(key)) continue
+    if (!key || imagePreviewCache.get(key) || originalImageCache.get(cacheKey(node, version, 'original') ?? '')) continue
     try {
       if (!await mobileDriveApi.imageCacheAllowed(node, version, abort.signal)) continue
       const blob = await fetchScreen(node, version, abort.signal)
@@ -130,7 +146,7 @@ function revokeCurrentUrl() {
   if (pendingUrl.value) URL.revokeObjectURL(pendingUrl.value)
   imageUrl.value = null
   pendingUrl.value = null
-  fullReady = false
+  displayedQuality = undefined
 }
 
 function resetTransform() {
@@ -161,6 +177,7 @@ function clampOffsets(nextScale: number, rawX: number, rawY: number): [number, n
 
 async function loadImage(original = false) {
   const seq = ++loadSeq
+  loadingActiveImage = props.active
   imageAbort?.abort()
   prefetchAbort?.abort()
   const abort = new AbortController()
@@ -170,66 +187,73 @@ async function loadImage(original = false) {
   originalRequested.value = original
   const node = props.node
   const version = props.versionId ?? node.currentVersionId ?? undefined
-  const key = cacheKey(node, version)
-  const generation = imagePreviewCache.generation()
+  const screenKey = cacheKey(node, version, 'screen')
+  const originalKey = cacheKey(node, version, 'original')
+  const screenGeneration = imagePreviewCache.generation()
+  const originalGeneration = originalImageCache.generation()
   const stale = () => seq !== loadSeq || abort.signal.aborted
   try {
-    if (!imageUrl.value && !props.privateMode && !node.hidden && (!props.versionId || props.versionId === node.currentVersionId)) {
-      const thumbnail = cachedNodeThumbnail(node)
-      if (thumbnail) await replaceImage(thumbnail, seq, abort.signal).catch(() => false)
-    }
-    if (stale()) return
+    seedThumbnail()
     if (!props.active) {
       if (!imageUrl.value && networkStatus.online && !props.privateMode && !node.hidden && !props.versionId) {
         const blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, getMobileThumbWidth(networkPrefs, networkStatus), version, abort.signal)
-        if (!stale() && blob.size) await replaceImage(blob, seq, abort.signal)
+        if (!stale() && blob.size && await replaceImage(blob, seq, abort.signal)) displayedQuality = 'thumbnail'
       }
       return
     }
-    // Re-entering a retained page keeps its decoded image on screen; verify
-    // access again before treating cached screen bytes as the final image.
-    if (!original && fullReady && key) {
-      if (await mobileDriveApi.imageCacheAllowed(node, version, abort.signal)) {
+    // Cache authorization is separate from bytes. Never treat a cached blob
+    // as proof that a previously shared/hidden resource is still accessible.
+    let allowed = false
+    if (screenKey && originalKey) {
+      try { allowed = await mobileDriveApi.imageCacheAllowed(node, version, abort.signal) }
+      catch (err) {
         if (stale()) return
-        liveInspectReady.value = true
-        if (!props.versionId) void prefetchNeighbors()
-        return
+        if (err instanceof RequestError && [401, 403, 404].some(status => status === err.httpStatus || status === err.code)) throw err
+        // If authorization cannot be revalidated, fetch a fresh resource instead.
       }
       if (stale()) return
-      revokeCurrentUrl()
-      imagePreviewCache.remove(key)
-    }
-    let blob: Blob | undefined
-    if (!original && key) {
-      const cached = imagePreviewCache.get(key)
-      if (cached) {
-        if (await mobileDriveApi.imageCacheAllowed(node, version, abort.signal)) blob = cached
-        else imagePreviewCache.remove(key)
+      if (!allowed) {
+        imagePreviewCache.remove(screenKey)
+        originalImageCache.remove(originalKey)
+        if (displayedQuality === 'screen' || displayedQuality === 'original') revokeCurrentUrl()
       }
     }
-    if (!blob) blob = original
+    if (allowed && (displayedQuality === 'original' || !original && displayedQuality === 'screen')) {
+      liveInspectReady.value = true
+      if (!props.versionId) void prefetchNeighbors()
+      return
+    }
+    // Once explicitly viewed, keep full resolution on subsequent visits. For
+    // non-JPEG formats the normal preview is already the original-compatible image.
+    const cachedOriginal = allowed && originalKey ? originalImageCache.get(originalKey) : undefined
+    const cachedScreen = !original && allowed && screenKey ? imagePreviewCache.get(screenKey) : undefined
+    const quality = original || cachedOriginal || !isJpeg(node) || node.size <= 512 * 1024 ? 'original' : 'screen'
+    let blob = cachedOriginal ?? (quality === 'screen' ? cachedScreen : undefined)
+    if (!blob) blob = quality === 'original'
       ? await mobileDriveApi.imagePreview(node, version, abort.signal)
       : await fetchScreen(node, version, abort.signal)
-    if (stale() || !await replaceImage(blob, seq, abort.signal) || stale()) return
-    fullReady = true
-    originalReady.value = original || !canViewOriginal.value
-    liveInspectReady.value = true
-    if (!original && key && !imagePreviewCache.get(key)) {
-      const loaded = blob
-      void mobileDriveApi.imageCacheAllowed(node, version, abort.signal).then(allowed => {
-        if (allowed && !abort.signal.aborted) imagePreviewCache.set(key, loaded, generation)
-      }).catch(() => undefined)
+    if (stale()) return
+    // Cache immediately after the authorized transfer; leaving the page while
+    // its DOM image decodes must not discard the downloaded bytes.
+    if (allowed) {
+      if (quality === 'original' && originalKey && !cachedOriginal) originalImageCache.set(originalKey, blob, originalGeneration)
+      if (quality === 'screen' && screenKey && !cachedScreen) imagePreviewCache.set(screenKey, blob, screenGeneration)
     }
-    if (!original && !props.privateMode && !props.versionId) void prefetchNeighbors()
+    if (!await replaceImage(blob, seq, abort.signal) || stale()) return
+    displayedQuality = quality
+    originalReady.value = quality === 'original'
+    liveInspectReady.value = true
+    if (!props.privateMode && !props.versionId) void prefetchNeighbors()
   } catch (err) {
     if (stale()) return
     if (err instanceof RequestError && [401, 403, 404].some(status => status === err.httpStatus || status === err.code)) {
       revokeCurrentUrl()
-      if (key) imagePreviewCache.remove(key)
+      if (screenKey) imagePreviewCache.remove(screenKey)
+      if (originalKey) originalImageCache.remove(originalKey)
     }
     if (props.active) errorText.value = normalizeErrorMessage(err, '加载图片失败')
   } finally {
-    if (seq === loadSeq) loading.value = false
+    if (seq === loadSeq) { loading.value = false; loadingActiveImage = false }
   }
 }
 
@@ -247,14 +271,19 @@ watch(() => props.active, active => {
   if (!active) {
     liveInspectReady.value = false
     resetTransform()
+    // Do not start another load simply because the page is now adjacent.
+    // Keep any existing image and let its authorized request finish.
+    prefetchAbort?.abort()
+    return
   }
-  void loadImage()
+  if (!loadingActiveImage) void loadImage()
 })
 
 onBeforeUnmount(() => {
   loadSeq += 1
   imageAbort?.abort()
   prefetchAbort?.abort()
+  clearTimeout(loadingTimer)
   clearSingleTapTimer()
   revokeCurrentUrl()
 })
@@ -462,7 +491,7 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
   >
     <div class="viewer-image-canvas relative flex min-h-0 w-full items-center justify-center">
       <div
-        v-if="active && loading && !imageUrl"
+        v-if="active && showLoading && loading && !imageUrl"
         role="status"
         class="absolute z-10 flex flex-col items-center gap-3 rounded-2xl bg-black/50 p-4 text-white/80 text-sm"
       >
@@ -499,7 +528,7 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
       type="button" :disabled="loading"
       class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full bg-black/65 px-4 py-2 text-xs text-white disabled:opacity-70"
       @click.stop="loadImage(true)" @touchstart.stop @touchend.stop>
-      {{ loading ? '正在加载高清图…' : '查看原图' }}
+      {{ loading && originalRequested ? '正在加载原图…' : '查看原图' }}
     </button>
     <LivePhotoOverlay
       v-if="active"

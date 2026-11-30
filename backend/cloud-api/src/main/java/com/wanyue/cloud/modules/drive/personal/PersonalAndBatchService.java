@@ -53,6 +53,48 @@ public class PersonalAndBatchService {
 
     public record UnlockPrivateInput(@NotBlank @Size(max = 128) String password, @Min(1) @Max(120) Integer idleMinutes) {}
     public record UnlockPrivateResult(String privateToken, String expiresAt, int idleMinutes) {}
+    public record EnrollVaultInput(@NotBlank @Size(max = 128) String password, @Pattern(regexp = "[0-9a-fA-F-]{36}") @NotBlank String deviceId, @Min(1) @Max(120) Integer idleMinutes) {}
+    public record VaultBiometricInput(@NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{43}") String credential, @NotBlank @Pattern(regexp = "[0-9a-fA-F-]{36}") String deviceId, @Min(1) @Max(120) Integer idleMinutes) {}
+    public record VaultEnrollment(UnlockPrivateResult session, String credential) {}
+    public record RevokeVaultInput(@NotBlank @Pattern(regexp = "[0-9a-fA-F-]{36}") String deviceId) {}
+
+    // A dedicated high-entropy credential, never a password or a general login token.
+    // Bind to the account's current password hash and session generation.
+    @Transactional
+    public VaultEnrollment enrollVault(long user, EnrollVaultInput input) {
+        String passwordHash = currentPasswordHash(user);
+        if (!passwordEncoder.matches(input.password(), passwordHash))
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "密码错误，无法解锁私密内容");
+        Integer version = db.queryForObject("SELECT session_version FROM auth_user_security WHERE user_id=? AND deleted=0", Integer.class, user);
+        byte[] raw = new byte[32];
+        RANDOM.nextBytes(raw);
+        String credential = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        db.update("INSERT INTO vault_biometric_credential(user_id,device_id,credential_hash,password_fingerprint,session_version,expires_at) VALUES (?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 30 DAY)) "
+                + "ON DUPLICATE KEY UPDATE credential_hash=VALUES(credential_hash),password_fingerprint=VALUES(password_fingerprint),session_version=VALUES(session_version),expires_at=VALUES(expires_at)",
+                user, input.deviceId(), ShareLinkService.sha256Hex(credential), ShareLinkService.sha256Hex(passwordHash), version);
+        return new VaultEnrollment(issueVerifiedPrivateSession(user, 0L, input.idleMinutes()), credential);
+    }
+
+    @Transactional
+    public UnlockPrivateResult unlockVaultBiometric(long user, VaultBiometricInput input) {
+        var rows = db.queryForList("SELECT c.password_fingerprint FROM vault_biometric_credential c JOIN auth_user_security s ON s.user_id=c.user_id AND s.deleted=0 AND s.session_version=c.session_version "
+                + "WHERE c.user_id=? AND c.device_id=? AND c.credential_hash=? AND c.expires_at>UTC_TIMESTAMP(3) FOR UPDATE",
+                user, input.deviceId(), ShareLinkService.sha256Hex(input.credential()));
+        if (rows.isEmpty() || !ShareLinkService.sha256Hex(currentPasswordHash(user)).equals(rows.get(0).get("password_fingerprint")))
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "快速解锁凭证已失效，请重新输入密码");
+        return issueVerifiedPrivateSession(user, 0L, input.idleMinutes());
+    }
+
+    @Transactional
+    public void revokeVaultBiometric(long user, String deviceId) {
+        db.update("DELETE FROM vault_biometric_credential WHERE user_id=? AND device_id=?", user, deviceId);
+    }
+
+    private String currentPasswordHash(long user) {
+        var rows = db.queryForList("SELECT password_hash FROM auth_password_credential WHERE user_id=? AND deleted=0 LIMIT 1", user);
+        if (rows.isEmpty()) throw new BizException(HttpStatus.BAD_REQUEST, 400, "当前账号未设置密码");
+        return String.valueOf(rows.get(0).get("password_hash"));
+    }
 
     public record BatchExecuteInput(
             @Pattern(regexp = "MOVE|COPY|DELETE") String action,
@@ -199,7 +241,11 @@ public class PersonalAndBatchService {
         if (!passwordEncoder.matches(input.password(), String.valueOf(credRows.get(0).get("password_hash")))) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "密码错误，无法解锁私密内容");
         }
-        int idle = input.idleMinutes() == null ? 15 : Math.max(1, Math.min(120, input.idleMinutes()));
+        return issueVerifiedPrivateSession(user, spaceId, input.idleMinutes());
+    }
+
+    private UnlockPrivateResult issueVerifiedPrivateSession(long user, long spaceId, Integer idleMinutes) {
+        int idle = idleMinutes == null ? 15 : Math.max(1, Math.min(120, idleMinutes));
         byte[] raw = new byte[32];
         RANDOM.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);

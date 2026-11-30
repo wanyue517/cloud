@@ -197,3 +197,23 @@ test('thumbnail keys share server size buckets and ignore metadata-only revision
   assert.notEqual(thumbnailCacheKey(node, 480), thumbnailCacheKey({ ...node, spaceId: 'other' }, 480))
   assert.equal(thumbnailCandidateKeys(node, 360).length, 3)
 })
+
+test('preview cache separates original and screen, excludes private/hidden and scopes versions', async () => {
+  const { createImagePreviewCache, previewImageKey } = await import(pathToFileURL(path.resolve(__dirname, '../src/lib/image-preview-cache.ts')).href)
+  const node = { spaceId: 's', id: 'n', currentVersionId: 'v1' }
+  const screen = previewImageKey('https://a', 'u', node, undefined, 'screen')
+  const original = previewImageKey('https://a', 'u', node, undefined, 'original')
+  assert.notEqual(screen, original)
+  assert.notEqual(original, previewImageKey('https://b', 'u', node, undefined, 'original'))
+  assert.notEqual(original, previewImageKey('https://a', 'other', node, undefined, 'original'))
+  assert.notEqual(original, previewImageKey('https://a', 'u', node, 'v2', 'original'))
+  assert.equal(previewImageKey('https://a', 'u', node, undefined, 'original', true), undefined)
+  assert.equal(previewImageKey('https://a', 'u', { ...node, hidden: true }, undefined, 'original'), undefined)
+  const cache = createImagePreviewCache(20, 3, 10000, 15)
+  const bytes = new Blob(['0123456789'])
+  cache.set(original, bytes, cache.generation())
+  assert.equal(cache.get(original), bytes)
+  assert.equal(cache.get(screen), undefined)
+  cache.clear()
+  assert.equal(cache.get(original), undefined)
+})

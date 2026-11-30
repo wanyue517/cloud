@@ -270,4 +270,41 @@ class PrivateBatchPersonalTest {
                 .andExpect(jsonPath("$.data.fileView").value("grid"))
                 .andExpect(jsonPath("$.data.defaultSpaceId").value(String.valueOf(personalSpace)));
     }
+
+    @Test
+    void biometricVaultRequiresPasswordEnrollmentAndValidCredential() throws Exception {
+        var json = new tools.jackson.databind.json.JsonMapper();
+        String device = java.util.UUID.randomUUID().toString();
+        String endpoint = "/api/v1/me/private/biometric/";
+        String auth = "Bearer " + token;
+        String enroll = "{\"password\":\"Vault#2026\",\"deviceId\":\"" + device + "\",\"idleMinutes\":5}";
+        mvc.perform(post(endpoint + "enroll").header("Authorization", auth).contentType("application/json")
+                        .content(enroll.replace("Vault#2026", "wrong")))
+                .andExpect(status().isForbidden());
+        String data = mvc.perform(post(endpoint + "enroll").header("Authorization", auth).contentType("application/json").content(enroll))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String credential = json.readTree(data).get("data").get("credential").asString();
+        String firstToken = json.readTree(data).get("data").get("session").get("privateToken").asString();
+        org.junit.jupiter.api.Assertions.assertNotEquals(credential, db.queryForObject("SELECT credential_hash FROM vault_biometric_credential WHERE user_id=? AND device_id=?", String.class, alice, device));
+        mvc.perform(post("/api/v1/me/private/lock").header("Authorization", auth)).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/me/private/overview").header("Authorization", auth).header("X-Private-Token", firstToken)).andExpect(status().isLocked());
+        String body = "{\"credential\":\"" + credential + "\",\"deviceId\":\"" + device + "\",\"idleMinutes\":5}";
+        mvc.perform(post(endpoint + "unlock").header("Authorization", auth).contentType("application/json")
+                        .content(body.replace(device, java.util.UUID.randomUUID().toString()))).andExpect(status().isForbidden());
+        String unlocked = mvc.perform(post(endpoint + "unlock").header("Authorization", auth).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String freshToken = json.readTree(unlocked).get("data").get("privateToken").asString();
+        org.junit.jupiter.api.Assertions.assertNotEquals(firstToken, freshToken);
+        mvc.perform(get("/api/v1/me/private/overview").header("Authorization", auth).header("X-Private-Token", freshToken)).andExpect(status().isOk());
+        mvc.perform(post(endpoint + "revoke").header("Authorization", auth).contentType("application/json")
+                        .content("{\"deviceId\":\"" + device + "\"}")).andExpect(status().isOk());
+        mvc.perform(post(endpoint + "unlock").header("Authorization", auth).contentType("application/json").content(body)).andExpect(status().isForbidden());
+
+        String second = mvc.perform(post(endpoint + "enroll").header("Authorization", auth).contentType("application/json").content(enroll))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String nextCredential = json.readTree(second).get("data").get("credential").asString();
+        db.update("UPDATE auth_password_credential SET password_hash=? WHERE user_id=?", passwordEncoder.encode("Changed#2026"), alice);
+        mvc.perform(post(endpoint + "unlock").header("Authorization", auth).contentType("application/json")
+                        .content(body.replace(credential, nextCredential))).andExpect(status().isForbidden());
+    }
 }

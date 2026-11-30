@@ -462,6 +462,12 @@ export const mobileDriveApi = {
     request.post<void>(`/v1/spaces/${spaceId}/private/lock`),
   unlockVault: (password: string, idleMinutes = 15) =>
     request.post<UnlockPrivateResult>('/v1/me/private/unlock', { password, idleMinutes }),
+  enrollVaultBiometric: (password: string, deviceId: string, idleMinutes: number) =>
+    request.post<{ session: UnlockPrivateResult; credential: string }>('/v1/me/private/biometric/enroll', { password, deviceId, idleMinutes }, { silent: true }),
+  unlockVaultBiometric: (credential: string, deviceId: string, idleMinutes: number) =>
+    request.post<UnlockPrivateResult>('/v1/me/private/biometric/unlock', { credential, deviceId, idleMinutes }, { silent: true }),
+  revokeVaultBiometric: (deviceId: string) =>
+    request.post<void>('/v1/me/private/biometric/revoke', { deviceId }, { silent: true }),
   lockVault: () => request.post<void>('/v1/me/private/lock'),
   lockCurrentPrivateSession: (token: string) => request.post<void>('/v1/me/private/lock-current', undefined, { headers: { 'X-Private-Token': token }, silent: true }),
   privateOverview: () => request.get<PrivateOverview>('/v1/me/private/overview', undefined, { silent: true }),

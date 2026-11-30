@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import LocalAuthentication
 import UserNotifications
 import CryptoKit
+import Security
 
 @objc(LivePhotoPlugin)
 public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
@@ -32,7 +33,12 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "verifyIdentity", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "verifyIdentity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "vaultDevice", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "vaultStore", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "vaultRead", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "vaultRemove", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "vaultClear", returnType: CAPPluginReturnPromise)
     ]
     @objc func isAvailable(_ call: CAPPluginCall) {
         let context = LAContext()
@@ -54,6 +60,68 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                 else { call.reject(error?.localizedDescription ?? "生物识别验证失败") }
             }
         }
+    }
+
+    private let vaultService = "com.wanyue.cloudlane.vault-biometric.v1"
+    private func vaultQuery(_ account: String? = nil) -> [String: Any] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: vaultService]
+        if let account = account { query[kSecAttrAccount as String] = account }
+        return query
+    }
+    @objc func vaultDevice(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let key = "cloudlane.native.vaultDevice"
+            let id = UserDefaults.standard.string(forKey: key) ?? UUID().uuidString.lowercased()
+            UserDefaults.standard.set(id, forKey: key)
+            call.resolve(["deviceId": id])
+        }
+    }
+    @objc func vaultStore(_ call: CAPPluginCall) {
+        guard let scope = call.getString("scope"), !scope.isEmpty, scope.count <= 1024,
+              let secret = call.getString("credential"), secret.count == 43 else { call.reject("凭证参数无效"); return }
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
+              let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                    .biometryCurrentSet, nil) else { call.reject("无法启用生物识别保护"); return }
+        let query = vaultQuery(scope)
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecAttrAccessControl as String] = access
+        item[kSecValueData as String] = Data(secret.utf8)
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecSuccess { call.resolve() }
+        else { call.reject("无法保存安全凭证") }
+    }
+    @objc func vaultRead(_ call: CAPPluginCall) {
+        guard let scope = call.getString("scope"), !scope.isEmpty, scope.count <= 1024 else { call.reject("凭证参数无效"); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let context = LAContext()
+            context.localizedFallbackTitle = ""
+            context.localizedReason = "验证身份以解锁私密空间"
+            context.touchIDAuthenticationAllowableReuseDuration = 0
+            var query = self.vaultQuery(scope)
+            query[kSecUseAuthenticationContext as String] = context
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, let data = result as? Data, let secret = String(data: data, encoding: .utf8) else {
+                call.reject(status == errSecUserCanceled ? "已取消面容验证" : "快速解锁凭证不可用，请输入密码")
+                return
+            }
+            call.resolve(["credential": secret])
+        }
+    }
+    @objc func vaultRemove(_ call: CAPPluginCall) {
+        guard let scope = call.getString("scope"), !scope.isEmpty else { call.reject("凭证参数无效"); return }
+        let status = SecItemDelete(vaultQuery(scope) as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound { call.resolve() }
+        else { call.reject("无法移除快速解锁凭证") }
+    }
+    @objc func vaultClear(_ call: CAPPluginCall) {
+        let status = SecItemDelete(vaultQuery() as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound { call.resolve() }
+        else { call.reject("无法清除快速解锁凭证") }
     }
 
     @objc func setPrivacyProtection(_ call: CAPPluginCall) {

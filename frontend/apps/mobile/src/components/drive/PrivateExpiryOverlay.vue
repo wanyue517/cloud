@@ -6,6 +6,8 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi } from '@/api/drive'
 import IosButton from '@/components/ios/IosButton.vue'
 import { useOverlayLock } from '@/lib/overlay'
+import { loadSecurityLockPrefs, checkBiometricAvailability } from '@/native/biometric'
+import { supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ unlocked: []; leave: [] }>()
@@ -14,6 +16,7 @@ const minutes = ref(15)
 const busy = ref(false)
 const error = ref('')
 const panel = ref<HTMLElement>()
+const biometricAvailable = ref(false)
 let generation = 0
 let app: HTMLElement | null = null
 let previousInert = false
@@ -23,19 +26,23 @@ watch(() => props.open, async opened => {
   const current = ++generation
   password.value = ''; error.value = ''; busy.value = false
   if (!opened) { release(); return }
+  biometricAvailable.value = false
+  if (supportsVaultBiometric() && loadSecurityLockPrefs().biometricVaultEnabled) {
+    void checkBiometricAvailability().then(info => { if (generation === current) biometricAvailable.value = info.available })
+  }
   app = document.getElementById('app')
   if (app) { previousInert = app.inert; app.inert = true }
   await nextTick()
   if (current === generation && props.open) panel.value?.focus({ preventScroll: true })
 }, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => { generation++; release() })
-async function unlock() {
-  if (!props.open || busy.value || !password.value) return
+async function unlock(biometric = false) {
+  if (!props.open || busy.value || (!biometric && !password.value)) return
   const current = generation
   busy.value = true; error.value = ''
   try {
-    const result = await mobileDriveApi.unlockVault(password.value, minutes.value)
-    if (current !== generation || !props.open) return
+    const result = biometric ? await unlockVaultWithBiometric(minutes.value) : await unlockVaultWithPassword(password.value, minutes.value)
+    if (current !== generation || !props.open) { void mobileDriveApi.lockCurrentPrivateSession(result.privateToken).catch(() => {}); return }
     setVaultToken(result.privateToken, { expiresAt: result.expiresAt, idleMinutes: result.idleMinutes })
     password.value = ''
     emit('unlocked')
@@ -54,7 +61,7 @@ function trap(event: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <div v-if="open" class="private-expiry-cover" role="dialog" aria-modal="true" aria-label="私密会话已锁定" @keydown="trap">
-      <form ref="panel" tabindex="-1" class="private-expiry-panel ios-sheet ios-sheet-open flex flex-col gap-4" @submit.prevent="unlock">
+      <form ref="panel" tabindex="-1" class="private-expiry-panel ios-sheet ios-sheet-open flex flex-col gap-4" @submit.prevent="unlock()">
         <div class="flex flex-col items-center text-center gap-2">
           <CloudIllustration kind="vault" class="size-20" />
           <h2 class="text-lg font-semibold">私密内容已锁定</h2>
@@ -67,6 +74,7 @@ function trap(event: KeyboardEvent) {
           <select v-model.number="minutes" class="h-11 rounded-xl border border-input bg-background px-3 text-sm" :disabled="busy"><option :value="5">5 分钟</option><option :value="15">15 分钟</option><option :value="30">30 分钟</option></select>
         </label>
         <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
+        <IosButton v-if="biometricAvailable" block :disabled="busy" @click="unlock(true)">使用面容 ID 解锁</IosButton>
         <IosButton block native-type="submit" :loading="busy" :disabled="!password">验证并解锁</IosButton>
         <IosButton block variant="ghost" :disabled="busy" @click="emit('leave')">返回普通内容</IosButton>
       </form>

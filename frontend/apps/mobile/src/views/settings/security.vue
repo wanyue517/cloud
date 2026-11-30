@@ -16,6 +16,7 @@ import {
   saveSecurityLockPrefs,
   type BiometricAvailability,
 } from '@/native'
+import { supportsVaultBiometric, revokeVaultEnrollment } from '@/native/vault-biometric'
 import { EmptyState, MobileShell, SkeletonList } from '@/components/common'
 
 const pwdForm = reactive({
@@ -39,7 +40,10 @@ const lockPrefs = reactive(loadSecurityLockPrefs())
 function updateLockPref(key: 'biometricVaultEnabled' | 'appStartupLockEnabled' | 'backgroundBlurEnabled', val: boolean) {
   lockPrefs[key] = val
   saveSecurityLockPrefs({ [key]: val })
-  toast.success('安全锁设置已保存')
+  if (key === 'biometricVaultEnabled') {
+    if (val) toast.success('已开启，下一次密码解锁时授权面容凭证')
+    else void revokeVaultEnrollment().then(() => toast.success('已关闭面容解锁')).catch(() => toast.error('撤销凭证未完全成功，请检查网络'))
+  } else toast.success('安全锁设置已保存')
 }
 
 async function loadSessions() {
@@ -81,6 +85,7 @@ async function handleChangePassword() {
       currentPassword: pwdForm.currentPassword,
       newPassword: pwdForm.newPassword,
     })
+    void revokeVaultEnrollment().catch(() => {})
     pwdForm.currentPassword = ''
     pwdForm.newPassword = ''
     pwdForm.confirmPassword = ''
@@ -167,14 +172,14 @@ function clientBadge(clientType: string): string {
 
         <!-- 仅在支持生物识别的设备上展示此开关 -->
         <div
-          v-if="biometricInfo.available"
+          v-if="biometricInfo.available && supportsVaultBiometric()"
           class="flex items-center justify-between gap-3 py-1 border-t border-border pt-3"
         >
           <div class="min-w-0 flex items-start gap-2">
             <Fingerprint :size="16" class="text-primary shrink-0 mt-0.5" />
             <div>
               <p class="text-sm font-medium text-foreground">{{ biometricInfo.label }}解锁</p>
-              <p class="text-xs text-muted-foreground">用于快速解锁私密空间、隐藏项与应用启动锁</p>
+              <p class="text-xs text-muted-foreground">首次使用密码授权本机，之后面容验证可解锁私密空间及隐藏项</p>
             </div>
           </div>
           <IosSwitch

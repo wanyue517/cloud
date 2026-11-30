@@ -36,9 +36,9 @@ import {
   type PrivateSpaceItem,
 } from '@/api/drive'
 import { handleVaultLockedError } from '@/lib/private-vault'
+import { supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
 import {
-  authenticateBiometric,
-  checkBiometricAvailability,
+   checkBiometricAvailability,
   loadSecurityLockPrefs,
   mobileCapabilities,
   onAppStateChange,
@@ -71,18 +71,18 @@ const biometricInfo = ref<BiometricAvailability>({
 })
 const biometricVaultEnabled = ref(loadSecurityLockPrefs().biometricVaultEnabled)
 
+let vaultViewAlive = true
 async function handleBiometricVaultCheck() {
+  if (unlocking.value) return
+  unlocking.value = true
   unlockError.value = ''
-  const res = await authenticateBiometric('验证身份以解锁私密保险箱')
-  if (!res.ok) {
-    unlockError.value = res.message || '生物识别未通过，请直接输入账号密码解锁'
-    return
-  }
-  if (hasVaultToken()) {
+  try {
+    const res = await unlockVaultWithBiometric(idleMinutes.value)
+    if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
+    setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     await loadOverview()
-  } else {
-    showToast('生物识别已通过，请输入一次登录密码以签发服务端私密令牌')
-  }
+  } catch (err) { if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '请先使用密码完成一次面容授权') }
+  finally { unlocking.value = false }
 }
 
 const activeTab = ref<VaultTab>('spaces')
@@ -360,6 +360,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  vaultViewAlive = false
   unsubUpload?.()
   unsubUpload = null
   unsubVault?.()
@@ -368,6 +369,7 @@ onBeforeUnmount(() => {
 })
 
 async function handleUnlock() {
+  if (unlocking.value) return
   if (!password.value) {
     unlockError.value = '请输入登录密码'
     return
@@ -375,12 +377,13 @@ async function handleUnlock() {
   unlocking.value = true
   unlockError.value = ''
   try {
-    const res = await mobileDriveApi.unlockVault(password.value, idleMinutes.value)
+    const res = await unlockVaultWithPassword(password.value, idleMinutes.value)
+    if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     password.value = ''
     await loadOverview()
   } catch (err) {
-    unlockError.value = normalizeErrorMessage(err, '密码验证失败')
+    if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '密码验证失败')
   } finally {
     unlocking.value = false
   }
@@ -563,13 +566,13 @@ function previewHiddenItem(item: PrivateNodeItem) {
         </div>
 
         <IosButton
-          v-if="biometricInfo.available && biometricVaultEnabled"
+          v-if="biometricInfo.available && biometricVaultEnabled && supportsVaultBiometric()"
           block
           round
           plain
           type="primary"
           size="small"
-          @click="handleBiometricVaultCheck"
+          :disabled="unlocking" @click="handleBiometricVaultCheck"
         >
           <span class="inline-flex items-center gap-1.5">
             <Fingerprint :size="15" />

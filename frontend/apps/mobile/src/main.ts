@@ -19,19 +19,22 @@ import {
 } from '@/native'
 
 import { clearPersistentCache, mobileThumbCache } from '@/lib/thumb-cache'
-import { imagePreviewCache } from '@/lib/image-preview-cache'
+import { clearImagePreviewCaches } from '@/lib/image-preview-cache'
 import { clearAllOfflineFiles } from '@/native/offline-cache'
 import { stopAndCloseAudioPlayer } from '@/stores/audio-player'
 import { onPrivateSessionChange } from '@repo/session/private-session'
 import { clearPageScroll } from '@/lib/page-scroll'
 import { clearUserProfile } from '@/stores/user'
 import { clearAccountSettings, prepareMobileAccount } from '@/stores/account-settings'
+import { clearVaultEnrollment, invalidateVaultAttempt } from '@/native/vault-biometric'
+window.addEventListener('cloudlane-native-background', invalidateVaultAttempt)
 
 window.addEventListener('cloudlane-session-reset', () => {
+  void clearVaultEnrollment().catch(() => {})
   clearPageScroll(); clearUserProfile(); clearAccountSettings()
-  mobileThumbCache.clear(); imagePreviewCache.clear(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
+  mobileThumbCache.clear(); clearImagePreviewCaches(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
 })
-onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); imagePreviewCache.clear(); clearPageScroll() } })
+onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); clearImagePreviewCaches(); clearPageScroll() } })
 async function bootstrap() {
   await clearPersistentCache()
   await hydrateNativeTokenStorage()

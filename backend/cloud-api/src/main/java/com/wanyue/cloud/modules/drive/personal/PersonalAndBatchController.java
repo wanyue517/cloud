@@ -43,6 +43,22 @@ public class PersonalAndBatchController {
         return R.ok(service.unlockVault(user(auth), input));
     }
 
+    @PostMapping("/me/private/biometric/enroll")
+    public R<VaultEnrollment> enrollVault(Authentication auth, @Valid @RequestBody EnrollVaultInput input) {
+        return R.ok(service.enrollVault(user(auth), input));
+    }
+
+    @PostMapping("/me/private/biometric/unlock")
+    public R<UnlockPrivateResult> unlockVaultBiometric(Authentication auth, @Valid @RequestBody VaultBiometricInput input) {
+        return R.ok(service.unlockVaultBiometric(user(auth), input));
+    }
+
+    @PostMapping("/me/private/biometric/revoke")
+    public R<Void> revokeVaultBiometric(Authentication auth, @Valid @RequestBody RevokeVaultInput input) {
+        service.revokeVaultBiometric(user(auth), input.deviceId());
+        return R.ok();
+    }
+
     @PostMapping("/me/private/lock-current")
     public R<Void> lockCurrentPrivateSession(Authentication auth) {
         service.lockCurrentPrivateSession(user(auth));
