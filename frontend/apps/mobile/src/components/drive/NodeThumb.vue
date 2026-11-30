@@ -24,12 +24,15 @@ const props = withDefaults(
     fit?: 'cover' | 'contain'
     /** 仅内存临时缓存模式（私密空间/隐藏项专用，绝不写入持久化 Cache Storage，卸载即销毁） */
     ephemeral?: boolean
+    /** Public shares must not use authenticated thumbnail caches or endpoints. */
+    publicShare?: boolean
   }>(),
   {
     variant: 'list',
     aspectRatio: '1:1',
     fit: 'cover',
     ephemeral: false,
+    publicShare: false,
   },
 )
 
@@ -38,14 +41,14 @@ const thumbUrl = ref<string | null>(null)
 const imageReady = ref(false)
 const fromCache = ref(false)
 let lease: ReturnType<typeof mobileThumbCache.acquire> = null
-const identity = computed(() => JSON.stringify([thumbnailIdentity(props.node), props.ephemeral, props.node.nodeType]))
+const identity = computed(() => JSON.stringify([thumbnailIdentity(props.node), props.ephemeral, props.publicShare, props.node.nodeType]))
 function releaseDisplayed() {
   lease?.release()
   lease = null
   revokeEphemeralUrl()
 }
 function showCached() {
-  if (props.ephemeral || !supportsFileThumbnail(props.node)) return false
+  if (props.publicShare || props.ephemeral || !supportsFileThumbnail(props.node)) return false
   const cached = acquireCachedNodeThumbnail(props.node, getMobileThumbWidth(networkPrefs, networkStatus))
   if (!cached) return false
   releaseDisplayed()
@@ -98,7 +101,7 @@ function revokeEphemeralUrl() {
   }
 }
 
-const canThumb = computed(() => supportsFileThumbnail(props.node))
+const canThumb = computed(() => !props.publicShare && supportsFileThumbnail(props.node))
 
 const isVideo = computed(() => {
   if (props.node.nodeType !== 'FILE') return false
