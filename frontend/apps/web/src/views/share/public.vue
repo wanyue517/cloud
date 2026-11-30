@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import folderIllustration from "@/assets/illustrations/folder.svg"
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
@@ -278,10 +279,10 @@ onMounted(() => {
             <div
               class="flex size-11 shrink-0 items-center justify-center rounded-xl"
               :class="meta.nodeType === 'FOLDER'
-                ? 'bg-amber-500/12 text-amber-500 ring-1 ring-inset ring-amber-500/20'
+                ? 'bg-transparent'
                 : 'bg-primary/10 text-primary ring-1 ring-inset ring-primary/20'"
             >
-              <Folder v-if="meta.nodeType === 'FOLDER'" :size="22" />
+              <img v-if="meta.nodeType === 'FOLDER'" :src="folderIllustration" class="size-11 object-contain" alt="" />
               <component :is="fileIconComponent(meta.nodeName, meta.mimeType)" v-else :size="22" />
             </div>
             <div class="min-w-0">
@@ -348,9 +349,7 @@ onMounted(() => {
                 class="flex min-w-0 cursor-pointer items-center gap-2.5 text-left font-medium hover:text-primary"
                 @click="openSubfolder(n)"
               >
-                <span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-amber-500/12 text-amber-500 ring-1 ring-inset ring-amber-500/20">
-                  <Folder :size="16" />
-                </span>
+                <img :src="folderIllustration" class="size-8 shrink-0 object-contain" alt="" />
                 <span class="truncate">{{ n.name }}</span>
               </button>
               <div v-else class="flex min-w-0 items-center gap-2.5">

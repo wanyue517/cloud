@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import folderIllustration from "@/assets/illustrations/folder.svg"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight, Folder, Loader2 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
@@ -235,7 +236,7 @@ onBeforeUnmount(() => {
             </Button>
             <span v-else class="tree-toggle-placeholder" aria-hidden="true" />
             <Button variant="ghost" size="sm" class="tree-label" :title="item.node.name" @click="emit('navigate', item.node.id)">
-              <Folder :size="15" />
+              <img :src="folderIllustration" class="size-[18px] shrink-0 object-contain" alt="" draggable="false" />
               <span>{{ item.node.name }}</span>
             </Button>
           </div>

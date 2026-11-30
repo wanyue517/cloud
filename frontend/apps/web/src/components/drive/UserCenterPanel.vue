@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import folderIllustration from "@/assets/illustrations/folder.svg"
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   Eye, File, Folder, FolderOpen, FolderPlus, Laptop, Lock, LockKeyhole, LogOut,
@@ -1066,7 +1067,7 @@ onMounted(() => {
             <div v-else class="divide-y divide-border rounded-lg border border-border">
               <div v-for="item in privateItems" :key="item.id" class="flex items-center justify-between gap-3 px-4 py-2.5">
                 <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                  <Folder v-if="item.nodeType === 'FOLDER'" :size="16" class="shrink-0 text-amber-500" />
+                  <img v-if="item.nodeType === 'FOLDER'" :src="folderIllustration" class="size-5 shrink-0 object-contain" alt="" />
                   <File v-else :size="16" class="shrink-0 text-primary" />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2">
@@ -1163,7 +1164,7 @@ onMounted(() => {
             @update:model-value="toggleTrashSelect(node.id)"
           />
           <div class="flex min-w-0 flex-1 items-center gap-2">
-            <Folder v-if="node.nodeType === 'FOLDER'" :size="16" class="shrink-0 text-amber-500" />
+            <img v-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="size-5 shrink-0 object-contain" alt="" />
             <File v-else :size="16" class="shrink-0 text-primary" />
             <span class="truncate">{{ node.name }}</span>
           </div>
@@ -1211,7 +1212,7 @@ onMounted(() => {
             <div v-else-if="!pickerNodes.length" class="p-6 text-center text-xs text-muted-foreground">当前目录为空</div>
             <div v-for="node in pickerNodes" :key="node.id" class="flex items-center justify-between gap-2 px-3 py-2 text-sm">
               <div class="flex min-w-0 flex-1 items-center gap-2">
-                <Folder v-if="node.nodeType === 'FOLDER'" :size="15" class="shrink-0 text-amber-500" />
+                <img v-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="size-5 shrink-0 object-contain" alt="" />
                 <File v-else :size="15" class="shrink-0 text-primary" />
                 <button
                   v-if="node.nodeType === 'FOLDER'"

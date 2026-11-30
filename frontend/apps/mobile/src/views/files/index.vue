@@ -1524,7 +1524,7 @@ async function confirmTrashNode(node: DriveNode) {
             <button
               v-if="!selecting"
               type="button"
-              class="inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground active:bg-accent shrink-0"
+              class="m-icon-action text-muted-foreground"
               aria-label="更多操作"
               @click.stop="openNodeMenu(node)"
             >

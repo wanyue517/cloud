@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import folderIllustration from "@/assets/illustrations/folder.svg"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Eye, File, Folder, FolderOpen, Globe, Search } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
@@ -211,7 +212,7 @@ onBeforeUnmount(() => {
         <div v-for="hit in items" :key="hit.id" class="flex items-start justify-between gap-3 px-3.5 py-2.5 hover:bg-muted/30">
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex min-w-0 items-center gap-2">
-              <Folder v-if="hit.nodeType === 'FOLDER'" :size="15" class="shrink-0 text-amber-500" />
+              <img v-if="hit.nodeType === 'FOLDER'" :src="folderIllustration" class="size-5 shrink-0 object-contain" alt="" />
               <File v-else :size="15" class="shrink-0 text-primary" />
               <span class="truncate text-sm font-medium">
                 <template v-for="(seg, idx) in highlightParts(hit.name, query)" :key="idx">

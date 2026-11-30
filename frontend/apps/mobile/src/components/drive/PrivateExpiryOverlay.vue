@@ -54,7 +54,7 @@ function trap(event: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <div v-if="open" class="private-expiry-cover" role="dialog" aria-modal="true" aria-label="私密会话已锁定" @keydown="trap">
-      <form ref="panel" tabindex="-1" class="private-expiry-panel ios-sheet flex flex-col gap-4" @submit.prevent="unlock">
+      <form ref="panel" tabindex="-1" class="private-expiry-panel ios-sheet ios-sheet-open flex flex-col gap-4" @submit.prevent="unlock">
         <div class="flex flex-col items-center text-center gap-2">
           <span class="grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary"><LockKeyhole :size="26" /></span>
           <h2 class="text-lg font-semibold">私密内容已锁定</h2>
@@ -80,6 +80,7 @@ function trap(event: KeyboardEvent) {
 }
 .private-expiry-panel.ios-sheet {
   position:relative; inset:auto; translate:none; transform:none; width:min(100%,360px); margin:auto; padding:24px;
-  border:1px solid var(--border); border-radius:var(--m-radius-sheet); background:var(--card)!important; outline:none;
+  border:1px solid var(--border); border-radius:var(--m-radius-sheet)!important; background:var(--card)!important; outline:none;
+  visibility:visible; pointer-events:auto; box-shadow:none; backdrop-filter:none;
 }
 </style>

@@ -65,4 +65,9 @@
 .mobile-app .ios-auth-form .ios-button { min-height:var(--m-control-large); }
 .mobile-app .m-record-row .text-\[15px\] { font-size:var(--m-font-body); }
 .m-record-list > .m-record { flex-shrink:0; }
-.ios-sheet > div { border-radius: var(--m-radius-sheet); }
+.ios-sheet { border-radius: var(--m-radius-sheet) var(--m-radius-sheet) 0 0 !important; }
+.ios-sheet > div { border-radius: inherit; }
+.ios-sheet :where(h2).text-xl { font-size: var(--m-font-section); line-height: 1.4; }
+:is(.mobile-app,.ios-sheet) :where(p,span,div,label,small).text-xs { font-size:var(--m-font-meta); line-height:1.4; }
+:is(.mobile-app,.ios-sheet) :where(input,textarea,select):not([type=checkbox]):not([type=radio]):not([type=range]) { font-size:var(--m-font-input); }
+

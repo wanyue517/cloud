@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NodeThumb from "@/components/drive/NodeThumb.vue"
 import { computed, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
@@ -287,12 +288,12 @@ function handleConfirm() {
           title="当前目录下没有子文件夹"
           description="可直接点击下方按钮确认放入此目录"
         />
-        <div v-else class="divide-y divide-border">
+        <div v-else class="m-record-group divide-y divide-border">
           <button
             v-for="folder in folders"
             :key="folder.id"
             type="button"
-            class="w-full flex items-center gap-3 py-2.5 text-left transition-colors"
+            class="m-record-row w-full flex items-center gap-3 text-left transition-colors"
             :class="
               isFolderPickBlocked(folder.id, targetSpaceId, props.sourceSpaceId, excludedSet)
                 ? 'opacity-45 cursor-not-allowed'
@@ -300,9 +301,7 @@ function handleConfirm() {
             "
             @click="enterFolder(folder)"
           >
-            <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
-              <Folder :size="18" />
-            </span>
+            <NodeThumb :node="folder" variant="list" :ephemeral="currentTargetSpace?.kind === 'PRIVATE'" />
             <div class="flex-1 min-w-0">
               <p class="text-sm font-medium truncate text-foreground">{{ folder.name }}</p>
               <p
