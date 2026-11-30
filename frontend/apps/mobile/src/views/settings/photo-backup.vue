@@ -3,8 +3,8 @@ import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { backupSettings, prepareMobileAccount, updateBackupSettings } from '@/stores/account-settings'
 import { Network } from '@capacitor/network'
-import { backupRun, resetBackupScan, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
-import { readBackupStatus, requestBackupPermission, requestBackupNotifications, setBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
+import { backupRun, resetBackupScan, restartPhotoBackup, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
+import { readBackupStatus, listBackupAlbums, type BackupAlbum, requestBackupPermission, requestBackupNotifications, setBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
@@ -27,10 +27,19 @@ import {
 } from '@/native/photo-backup'
 import { enqueueFilesWithGuard } from '@/stores/uploads'
 
-const ALBUM_OPTIONS = ['Camera', 'Screenshots', 'WeChat', 'Download'] as const
+const albums = ref<BackupAlbum[]>([])
+const albumLoading = ref(false)
+const albumError = ref('')
+const limitedAlbums = ref(false)
+const orderOptions = [{ value: 'NEWEST', title: '最新照片优先', description: '按拍摄时间从新到旧（推荐）' }, { value: 'OLDEST', title: '最早照片优先', description: '按拍摄时间从旧到新' }] as const
 
 const scope = computed(() => backupSettings.scope)
 const config = computed(() => backupSettings.config ?? loadPhotoBackupConfig('uninitialized'))
+const albumOptions = computed<BackupAlbum[]>(() => {
+  const known: BackupAlbum[] = albums.value.length ? albums.value : [{ id: 'Camera', title: '所有照片与视频', count: -1 }]
+  const missing = config.value.selectedAlbums.filter(id => !known.some(a => a.id === id || a.legacy === id))
+  return [...known, ...missing.map(id => ({ id, title: id.startsWith('album:') ? '不可用的相册' : id === 'Screenshots' ? '截屏' : id, count: -1 }))]
+})
 const ledgerCount = ref(0)
 const skippedCount = ref(0)
 const notificationBusy = ref(false)
@@ -52,6 +61,17 @@ const autoSupported = supportsNativeLivePhoto()
 const charging = ref(false)
 const wifi = ref(false)
 const online = ref(networkStatus.online)
+async function refreshAlbums() {
+  if (!autoSupported || albumLoading.value) return
+  albumLoading.value = true
+  albumError.value = ''
+  try {
+    const result = await listBackupAlbums()
+    albums.value = result.albums
+    limitedAlbums.value = result.limited
+  } catch { albumError.value = '无法读取系统相册，请检查相册权限或更新 App' }
+  finally { albumLoading.value = false }
+}
 async function refreshStatus() {
   if (!autoSupported) return
   try {
@@ -64,6 +84,7 @@ async function refreshStatus() {
 onMounted(() => {
   if (!scope.value) void prepareMobileAccount()
   void refreshStatus()
+  void refreshAlbums()
 })
 watch(() => [scope.value, ledgerScope.value, backupRun.revision] as const, () => {
   if (scope.value) refreshLedger()
@@ -83,8 +104,8 @@ function updateConfig(patch: Partial<typeof config.value>) {
   if (!scope.value) return
   updateBackupSettings(patch, scope.value)
   refreshLedger()
-  if (patch.enabled === false || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined || patch.selectedAlbums !== undefined) stopPhotoBackup()
-  if (patch.conflictPolicy !== undefined) { resetBackupScan(); if (config.value.enabled) void runPhotoBackup() }
+  if (patch.enabled === false) stopPhotoBackup()
+  if (patch.conflictPolicy !== undefined || patch.order !== undefined || patch.selectedAlbums !== undefined || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined) restartPhotoBackup()
 }
 
 async function toggleAutomatic(value: boolean) {
@@ -96,7 +117,7 @@ async function toggleAutomatic(value: boolean) {
     } catch { showToast('无法获取相册权限'); return }
   }
   updateConfig({ enabled: value })
-  if (value) void runPhotoBackup()
+  if (value) { void refreshAlbums(); void runPhotoBackup() }
 }
 
 async function toggleNotifications(value: boolean) {
@@ -123,10 +144,18 @@ async function selectConflict(value: typeof config.value.conflictPolicy) {
   updateConfig({ conflictPolicy: value })
 }
 
-function toggleAlbum(album: string) {
+function albumSelected(album: BackupAlbum) {
+  return config.value.selectedAlbums.includes(album.id) || Boolean(album.legacy && config.value.selectedAlbums.includes(album.legacy))
+}
+function toggleAlbum(album: BackupAlbum) {
   const cur = new Set(config.value.selectedAlbums)
-  if (cur.has(album)) cur.delete(album)
-  else cur.add(album)
+  if (album.id === 'Camera') {
+    updateConfig({ selectedAlbums: cur.has('Camera') ? [] : ['Camera'] })
+    return
+  }
+  const wasAll = cur.delete('Camera')
+  if (!wasAll && albumSelected(album)) { cur.delete(album.id); if (album.legacy) cur.delete(album.legacy) }
+  else cur.add(album.id)
   updateConfig({ selectedAlbums: Array.from(cur) })
 }
 
@@ -136,6 +165,7 @@ function handleFolderPicked(payload: { targetSpaceId: string; targetParentId: st
     targetParentId: payload.targetParentId,
     targetLabel: payload.targetLabel,
   })
+  folderPickerOpen.value = false
   showToast('已更新相册备份目标目录')
 }
 
@@ -305,26 +335,44 @@ async function handleResetLedger() {
         </button>
       </section>
 
+      <section v-if="autoSupported" class="m-panel space-y-3">
+        <h3 class="text-sm font-semibold text-foreground">备份顺序</h3>
+        <button v-for="option in orderOptions" :key="option.value" type="button"
+          class="w-full flex items-center justify-between gap-3 text-left border-t border-border pt-3"
+          @click="config.order !== option.value && updateConfig({ order: option.value })">
+          <div><p class="text-sm font-medium">{{ option.title }}</p><p class="text-xs text-muted-foreground">{{ option.description }}</p></div>
+          <span class="size-5 shrink-0 rounded-full border flex items-center justify-center"
+            :class="config.order === option.value ? 'border-primary' : 'border-muted-foreground/40'">
+            <span v-if="config.order === option.value" class="size-2.5 rounded-full bg-primary" />
+          </span>
+        </button>
+        <p class="text-xs text-muted-foreground">已开始的任务优先续传，无拍摄时间的媒体最后处理。</p>
+      </section>
+
       <!-- 本地相册范围 -->
       <section class="m-panel space-y-3">
         <div class="flex items-center gap-2">
           <ImageIcon :size="16" class="text-primary" />
           <h3 class="text-sm font-semibold text-foreground">需要备份的相册</h3>
         </div>
+        <p v-if="limitedAlbums" class="text-xs text-muted-foreground">当前仅能备份系统授权的照片。</p>
+        <p v-if="albumError" class="text-xs text-destructive">{{ albumError }}</p>
+        <button v-if="autoSupported" type="button" class="text-xs text-primary" :disabled="albumLoading"
+          @click="refreshAlbums">{{ albumLoading ? '正在读取相册…' : '刷新系统相册' }}</button>
         <div class="flex flex-wrap gap-2">
           <button
-            v-for="album in ALBUM_OPTIONS"
-            :key="album"
+            v-for="album in albumOptions"
+            :key="album.id"
             type="button"
             class="mobile-option-control rounded-full border px-3 text-xs font-medium transition-colors"
             :class="
-              config.selectedAlbums.includes(album)
+              albumSelected(album)
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'border-border bg-background text-muted-foreground'
             "
             @click="toggleAlbum(album)"
           >
-            {{ ({ Camera: '所有照片与视频', Screenshots: '截屏', WeChat: 'WeChat', Download: 'Download' })[album] }}
+            {{ album.title }}<span v-if="album.count >= 0" class="ml-1 opacity-70">{{ album.count }}</span>
           </button>
         </div>
 

@@ -169,3 +169,28 @@ test('backup options migrate safely, skip counts are separate and live identitie
     assert.notEqual(identity.requestId, (await journal.stableBackupIdentity('other', 'asset', 'photo')).requestId)
   } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
 })
+
+test('backup ordering defaults to newest and retry scheduling distinguishes systemic failures', async () => {
+  const api = await import(pathToFileURL(path.join(mobileRoot, 'src/native/photo-backup.ts')).href)
+  const scheduler = await import(pathToFileURL(path.join(mobileRoot, 'src/native/backup-schedule.ts')).href)
+  const old = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) }
+  try {
+    assert.equal(api.loadPhotoBackupConfig('order').order, 'NEWEST')
+    api.savePhotoBackupConfig({ order: 'OLDEST' }, 'order')
+    assert.equal(api.loadPhotoBackupConfig('order').order, 'OLDEST')
+    assert.equal(api.loadPhotoBackupConfig('other').order, 'NEWEST')
+    const failure = scheduler.failureRecord(undefined, 'bad asset', 1000)
+    assert.equal(failure.due, 31000)
+    assert.equal(scheduler.failureRecord(failure, 'bad asset', 31000).due, 91000)
+    assert.deepEqual(scheduler.priorityBackupKeys(['pending', 'failed'], { failed: failure }, 2000), ['pending'])
+    assert.deepEqual(scheduler.priorityBackupKeys(['pending'], { failed: failure }, 32000), ['pending','failed'])
+    assert.equal(scheduler.globalBackupDelay({ httpStatus: 429 }), 120000)
+    assert.equal(scheduler.globalBackupDelay({ httpStatus: 503 }), 30000)
+    assert.equal(scheduler.globalBackupDelay(new Error('找不到照片或视频原件')), 0)
+    scheduler.saveBackupFailures('order', { failed: failure })
+    assert.deepEqual(scheduler.loadBackupFailures('order'), { failed: failure })
+    assert.deepEqual(scheduler.loadBackupFailures('other'), {})
+  } finally { if (old === undefined) delete globalThis.localStorage; else globalThis.localStorage = old }
+})

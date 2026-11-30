@@ -22,6 +22,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupAlbums", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupNotificationPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupSetNotifications", returnType: CAPPluginReturnPromise),
@@ -279,35 +280,90 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         asset.localIdentifier + "::" + String(asset.modificationDate?.timeIntervalSince1970 ?? 0)
     }
 
+    private func backupCollections(_ visit: (PHAssetCollection) -> Void) {
+        for type: PHAssetCollectionType in [.smartAlbum, .album] {
+            let result = PHAssetCollection.fetchAssetCollections(with: type, subtype: .any, options: nil)
+            for index in 0..<result.count {
+                let collection = result.object(at: index)
+                if collection.assetCollectionSubtype == .smartAlbumAllHidden { continue }
+                visit(collection)
+            }
+        }
+    }
+
+    private func backupOptions() -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = false
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        return options
+    }
+
+    @objc func backupAlbums(_ call: CAPPluginCall) {
+        guard backupAuthorized() else { call.reject("请在设置中授权相册访问"); return }
+        DispatchQueue.global(qos: .utility).async {
+            let options = self.backupOptions()
+            var albums: [[String: Any]] = [["id": "Camera", "title": "所有照片与视频", "count": PHAsset.fetchAssets(with: options).count]]
+            self.backupCollections { collection in
+                let count = PHAsset.fetchAssets(in: collection, options: options).count
+                guard let title = collection.localizedTitle else { return }
+                var album: [String: Any] = ["id": "album:" + collection.localIdentifier, "title": title, "count": count]
+                if collection.assetCollectionSubtype == .smartAlbumScreenshots { album["legacy"] = "Screenshots" }
+                else if collection.assetCollectionType == .album { album["legacy"] = title }
+                albums.append(album)
+            }
+            call.resolve(["albums": albums, "limited": PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited])
+        }
+    }
+
     @objc func backupList(_ call: CAPPluginCall) {
         guard backupAuthorized() else { call.reject("请在设置中授权相册访问"); return }
         let albums = call.getArray("albums", String.self) ?? []
-        let offset = max(0, call.getInt("offset") ?? 0)
+        let newest = call.getString("order") != "OLDEST"
+        let cursor = call.getObject("cursor")
+        let cursorId = cursor?["id"] as? String
+        let cursorTime = (cursor?["time"] as? NSNumber)?.doubleValue
+        let pending = call.getArray("pendingKeys", String.self).map { Set($0) }
         let limit = max(1, min(500, call.getInt("limit") ?? 100))
         DispatchQueue.global(qos: .utility).async {
             var found: [String: PHAsset] = [:]
+            let options = self.backupOptions()
             func collect(_ result: PHFetchResult<PHAsset>) {
                 result.enumerateObjects { asset, _, _ in
-                    if asset.mediaType == .image || asset.mediaType == .video { found[asset.localIdentifier] = asset }
+                    if let pending = pending, !pending.contains(self.backupKey(asset)) { return }
+                    found[asset.localIdentifier] = asset
                 }
             }
             if albums.contains("Camera") {
-                collect(PHAsset.fetchAssets(with: nil))
+                collect(PHAsset.fetchAssets(with: options))
             } else {
-                if albums.contains("Screenshots") {
-                    PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumScreenshots, options: nil)
-                        .enumerateObjects { collection, _, _ in collect(PHAsset.fetchAssets(in: collection, options: nil)) }
-                }
-                PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
-                    .enumerateObjects { collection, _, _ in
-                        if let title = collection.localizedTitle, albums.contains(title) {
-                            collect(PHAsset.fetchAssets(in: collection, options: nil))
-                        }
+                self.backupCollections { collection in
+                    let id = "album:" + collection.localIdentifier
+                    let legacy = collection.assetCollectionSubtype == .smartAlbumScreenshots ? "Screenshots"
+                        : collection.assetCollectionType == .album ? collection.localizedTitle : nil
+                    if albums.contains(id) || (legacy.map { albums.contains($0) } ?? false) {
+                        collect(PHAsset.fetchAssets(in: collection, options: options))
                     }
+                }
             }
-            let sorted = found.values.sorted { $0.localIdentifier < $1.localIdentifier }
-            let page = sorted.dropFirst(offset).prefix(limit).map { ["id": $0.localIdentifier, "key": self.backupKey($0)] }
-            call.resolve(["items": page, "more": offset + page.count < sorted.count])
+            // Missing dates always go last; equal dates use stable resource IDs.
+            func precedes(_ lhs: Double?, _ lhsId: String, _ rhs: Double?, _ rhsId: String) -> Bool {
+                switch (lhs, rhs) {
+                case let (l?, r?) where l != r: return newest ? l > r : l < r
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: return lhsId < rhsId
+                }
+            }
+            func date(_ asset: PHAsset) -> Double? { asset.creationDate?.timeIntervalSince1970 }
+            let sorted = found.values.filter { asset in
+                guard let id = cursorId else { return true }
+                return precedes(cursorTime, id, date(asset), asset.localIdentifier)
+            }.sorted { precedes(date($0), $0.localIdentifier, date($1), $1.localIdentifier) }
+            let page: [[String: Any]] = sorted.prefix(limit).map { asset in
+                let time: Any = date(asset).map { $0 as Any } ?? NSNull()
+                return ["id": asset.localIdentifier, "key": self.backupKey(asset), "time": time]
+            }
+            call.resolve(["items": page, "more": page.count < sorted.count, "cursorVersion": 1])
         }
     }
 

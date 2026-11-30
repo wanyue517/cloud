@@ -1,6 +1,8 @@
+export type BackupOrder = 'NEWEST' | 'OLDEST'
 export type BackupConflict = 'KEEP_BOTH' | 'SKIP' | 'REPLACE'
 
 export interface PhotoBackupConfig {
+  order: BackupOrder
   notificationsEnabled: boolean
   conflictPolicy: BackupConflict
   enabled: boolean
@@ -25,6 +27,7 @@ const LEDGER_KEY = 'cloudlane.mobile.photoBackupLedger'
 
 const DEFAULT_CONFIG: PhotoBackupConfig = {
   enabled: false,
+  order: 'NEWEST',
   notificationsEnabled: false,
   conflictPolicy: 'KEEP_BOTH',
   targetSpaceId: '',
@@ -32,7 +35,7 @@ const DEFAULT_CONFIG: PhotoBackupConfig = {
   targetLabel: '未选择目录',
   wifiOnly: true,
   chargingOnly: false,
-  selectedAlbums: ['Camera', 'Screenshots'],
+  selectedAlbums: ['Camera'],
   lastRunAt: null,
 }
 
@@ -44,9 +47,10 @@ export function loadPhotoBackupConfig(scope = ''): PhotoBackupConfig {
     return {
       ...DEFAULT_CONFIG,
       ...parsed,
+      order: parsed.order === 'OLDEST' ? 'OLDEST' : 'NEWEST',
       notificationsEnabled: parsed.notificationsEnabled === true,
       conflictPolicy: parsed.conflictPolicy === 'SKIP' || parsed.conflictPolicy === 'REPLACE' ? parsed.conflictPolicy : 'KEEP_BOTH',
-      selectedAlbums: Array.isArray(parsed.selectedAlbums) ? parsed.selectedAlbums : [...DEFAULT_CONFIG.selectedAlbums],
+      selectedAlbums: Array.isArray(parsed.selectedAlbums) ? (parsed.selectedAlbums.includes('Camera') ? ['Camera'] : [...new Set(parsed.selectedAlbums.filter(id => typeof id === 'string'))]) : [...DEFAULT_CONFIG.selectedAlbums],
     }
   } catch {
     return { ...DEFAULT_CONFIG }

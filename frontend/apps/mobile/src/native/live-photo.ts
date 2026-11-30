@@ -2,13 +2,16 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { mobileDriveApi, uploadFileDirect, type DriveNode, type UploadSession } from '@/api/drive'
 import { backupTrack, openBackupJournal, stableBackupIdentity, writeBackupJournal, type BackupTrack } from './backup-journal'
-import type { BackupConflict } from './photo-backup'
+import type { BackupConflict, BackupOrder } from './photo-backup'
 import type { UploadBackupConflict } from '@/api/drive'
 
 interface Resource { path: string; name: string; mimeType: string }
 interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
 type MediaSelection = (Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }
-interface BackupAsset { id: string; key: string }
+export interface BackupAsset { id: string; key: string; time?: number | null }
+export interface BackupCursor { id: string; time: number | null }
+export interface BackupAlbum { id: string; title: string; count: number; legacy?: string }
+export interface BackupPage { items: BackupAsset[]; more: boolean; cursorVersion: number }
 interface LivePhotoBridge {
   backupPermission(): Promise<{ authorized: boolean }>
   backupNotificationPermission(): Promise<{ authorized: boolean }>
@@ -19,7 +22,8 @@ interface LivePhotoBridge {
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
   backupStatus(): Promise<{ authorized: boolean; charging: boolean }>
-  backupList(options: { albums: string[]; offset: number; limit: number }): Promise<{ items: BackupAsset[]; more: boolean }>
+  backupAlbums(): Promise<{ albums: BackupAlbum[]; limited: boolean }>
+  backupList(options: { albums: string[]; order: BackupOrder; cursor?: BackupCursor; pendingKeys?: string[]; limit: number }): Promise<BackupPage>
   backupExport(options: { id: string; key: string }): Promise<MediaSelection>
   pick(): Promise<Selection>
   pickMedia(): Promise<{ items: MediaSelection[]; errors: string[] }>
@@ -281,7 +285,12 @@ export async function saveNativeLivePhotoFromParts(load: () => Promise<{ photo: 
 
 export function requestBackupPermission() { return bridge.backupPermission() }
 export function readBackupStatus() { return bridge.backupStatus() }
-export function listBackupAssets(albums: string[], offset: number) { return bridge.backupList({ albums, offset, limit: 500 }) }
+export function listBackupAlbums() { return bridge.backupAlbums() }
+export async function listBackupAssets(albums: string[], order: BackupOrder, cursor?: BackupCursor, pendingKeys?: string[]) {
+  const page = await bridge.backupList({ albums, order, cursor, pendingKeys, limit: 500 })
+  if (page.cursorVersion !== 1) throw new Error('请更新 App 以支持新版相册备份排序')
+  return page
+}
 export function requestBackupNotifications() { return bridge.backupNotificationPermission() }
 export function setBackupNotifications(enabled: boolean) { return bridge.backupSetNotifications({ enabled }) }
 export function beginNativeBackup(notificationsEnabled: boolean) { return bridge.backupBegin({ notificationsEnabled }) }

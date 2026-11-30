@@ -26,6 +26,19 @@ export function writeBackupJournal(scope: string, asset: string, journal: Backup
 export function removeBackupJournal(scope: string, asset: string) {
   localStorage.removeItem(keyFor(scope, asset))
 }
+export function listPendingBackupKeys(scope: string): string[] {
+  const prefix = 'cloudlane.backup.pending.v1:'
+  const keys: string[] = []
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (!key?.startsWith(prefix)) continue
+    try {
+      const [storedScope, asset] = JSON.parse(key.slice(prefix.length))
+      if (storedScope === scope && typeof asset === 'string') keys.push(asset)
+    } catch { /* ignore unrelated legacy entries */ }
+  }
+  return keys
+}
 export function backupTrack(journal: BackupJournal, role: string, requestId?: string): BackupTrack {
   return journal.tracks[role] ??= { requestId: requestId || crypto.randomUUID() }
 }
