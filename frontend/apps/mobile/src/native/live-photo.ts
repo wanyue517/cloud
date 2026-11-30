@@ -26,7 +26,7 @@ interface LivePhotoBridge {
   backupStatus(): Promise<{ authorized: boolean; charging: boolean }>
   backupAlbums(): Promise<{ albums: BackupAlbum[]; limited: boolean }>
   backupList(options: { albums: string[]; order: BackupOrder; cursor?: BackupCursor; pendingKeys?: string[]; limit: number }): Promise<BackupPage>
-  backupExport(options: { id: string; key: string }): Promise<MediaSelection>
+  backupExport(options: { id: string; key: string; includeLocation: boolean }): Promise<MediaSelection>
   pick(): Promise<Selection>
   pickMedia(): Promise<{ items: MediaSelection[]; errors: string[] }>
   save(options: { sessionId: string; photoName: string; videoName: string }): Promise<void>
@@ -304,7 +304,7 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
   let item: MediaSelection | undefined
   try {
     signal.throwIfAborted()
-    item = await bridge.backupExport({ ...asset, includeLocation })
+    item = await bridge.backupExport({ id: asset.id, key: asset.key, includeLocation })
     signal.throwIfAborted()
     const stable = item.kind === 'live' ? await stableBackupIdentity(scope, asset.key, 'stem') : undefined
     const journal = openBackupJournal(scope, asset.key, stable?.stem)
