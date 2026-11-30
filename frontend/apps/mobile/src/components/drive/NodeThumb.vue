@@ -32,10 +32,13 @@ const props = withDefaults(
     variant?: 'list' | 'grid'
     /** 仅内存临时缓存模式（私密空间/隐藏项专用，绝不写入持久化 Cache Storage，卸载即销毁） */
     ephemeral?: boolean
+    /** Public shares must not request authenticated thumbnails. */
+    publicShare?: boolean
   }>(),
   {
     variant: 'list',
     ephemeral: false,
+    publicShare: false,
   },
 )
 
@@ -52,7 +55,7 @@ function revokeEphemeralUrl() {
   }
 }
 
-const canThumb = computed(() => supportsFileThumbnail(props.node))
+const canThumb = computed(() => !props.publicShare && supportsFileThumbnail(props.node))
 
 const isVideo = computed(() => {
   if (props.node.nodeType !== 'FILE') return false
