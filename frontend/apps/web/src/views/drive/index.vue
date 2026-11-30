@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from '@repo/ui/dropdown-menu'
 import MoveDialog from '@/components/drive/MoveDialog.vue'
+import folderIllustration from '@/assets/illustrations/folder.svg'
 import FolderTree from '@/components/drive/FolderTree.vue'
 import PreviewDialog from '@/components/drive/PreviewDialog.vue'
 import TaskCenterPanel from '@/components/drive/TaskCenterPanel.vue'
@@ -210,6 +211,8 @@ const uploadPanelVisible = ref(false)
 const hasFailedUploads = computed(() => uploadTasks.value.some(task => task.status === 'error'))
 const activeUploadCount = computed(() => uploadTasks.value.filter(t => t.status === 'uploading' || t.status === 'queued').length)
 const movingNodes = ref<DriveNode[]>([])
+const transferMode = ref<'MOVE' | 'COPY'>('MOVE')
+function openTransfer(nodes: DriveNode[], mode: 'MOVE' | 'COPY' = 'MOVE') { transferMode.value = mode; movingNodes.value = nodes }
 const spaceSettingsTab = ref<'general' | 'members'>('general')
 const sharingNode = ref<DriveNode>()
 const shareLinkNode = ref<DriveNode>()
@@ -542,6 +545,7 @@ function onPrivateGuardLocked() {
   cancelInlineEdit(); searchOpen.value = false
   loading.value = false; error.value = ''
   privateViewRevision.value++
+  clearThumbnailMemory()
   for (const task of uploadTasks.value) {
     if (spaces.value.some(space => space.id === task.spaceId && space.kind === 'PRIVATE') && ['queued', 'uploading'].includes(task.status)) uploadQueue.pause(task.id)
   }
@@ -728,7 +732,14 @@ const thumbAttempts = new Map<string, number>()
 const thumbWaiting = new Set<string>()
 let thumbRetryTimer: number | undefined
 let thumbnailsDisposed = false
-onBeforeUnmount(() => { thumbnailsDisposed = true; window.clearTimeout(thumbRetryTimer) })
+let thumbGeneration = 0
+function clearThumbnailMemory() {
+  thumbGeneration++; window.clearTimeout(thumbRetryTimer)
+  for (const key of Object.keys(thumbUrls)) { URL.revokeObjectURL(thumbUrls[key]!); delete thumbUrls[key] }
+  thumbLoading.clear(); thumbAttempts.clear(); thumbWaiting.clear()
+}
+onBeforeUnmount(() => { thumbnailsDisposed = true; clearThumbnailMemory() })
+watch(spaceId, clearThumbnailMemory)
 const THUMB_EXTS = new Set([
   // 图片
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp',
@@ -753,7 +764,8 @@ function canShowThumb(node: DriveNode): boolean {
 }
 
 async function ensureThumbnails() {
-  if (thumbnailsDisposed) return
+  if (thumbnailsDisposed || privateContentLocked.value) return
+  const revision = thumbGeneration
   const pending = nodes.value.filter(node => {
     if (!canShowThumb(node)) return false
     const key = `${node.id}:${node.currentVersionId || ''}`
@@ -765,26 +777,29 @@ async function ensureThumbnails() {
   const concurrency = 4
   let cursor = 0
   async function worker() {
-    while (cursor < pending.length) {
+    while (cursor < pending.length && revision === thumbGeneration && !privateContentLocked.value) {
       const node = pending[cursor++]!
       const key = `${node.id}:${node.currentVersionId || ''}`
       if (thumbUrls[key] || thumbLoading.has(key)) continue
       thumbLoading.add(key)
       thumbAttempts.set(key, (thumbAttempts.get(key) ?? 0) + 1)
       try {
-        const blob = await getOrFetchThumbnail(`${key}:320`, () => drive.thumbnail(node, 320, node.currentVersionId || undefined))
+        const sensitive = node.hidden || spaces.value.some(s => s.id === node.spaceId && s.kind === 'PRIVATE')
+        const fetch = () => drive.thumbnail(node, 320, node.currentVersionId || undefined)
+        const blob = await (sensitive ? fetch() : getOrFetchThumbnail(`${key}:320`, fetch))
+        if (revision !== thumbGeneration || privateContentLocked.value || thumbnailsDisposed) return
         if (blob && blob.size > 0) { thumbUrls[key] = URL.createObjectURL(blob); thumbWaiting.delete(key) }
         else thumbWaiting.add(key)
       } catch {
         thumbWaiting.delete(key)
         // 404（如无专辑封面的音频）静默回退默认文件图标
       } finally {
-        thumbLoading.delete(key)
+        if (revision === thumbGeneration) thumbLoading.delete(key)
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()))
-  if (!thumbnailsDisposed && pending.some(node => {
+  if (!thumbnailsDisposed && revision === thumbGeneration && !privateContentLocked.value && pending.some(node => {
     const key = `${node.id}:${node.currentVersionId || ''}`
     return thumbWaiting.has(key) && !thumbUrls[key] && (thumbAttempts.get(key) ?? 0) < 10
   })) {
@@ -814,7 +829,7 @@ async function move(source: string, target: string) {
     } catch { /* non-blocking */ }
   } catch (e) { fail(e) }
 }
-function moveSelection() { movingNodes.value = [...currentSelection.value] }
+function moveSelection() { openTransfer([...currentSelection.value]) }
 async function batch(action: (node: DriveNode) => Promise<unknown>) {
   let success = 0; const failures: string[] = []
   for (const node of currentSelection.value) { try { await action(node); success++ } catch (e) { failures.push(`${node.name}：${e instanceof Error ? e.message : '失败'}`) } }
@@ -1454,6 +1469,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
               <FileArchive :size="14" /> 打包下载
             </Button>
             <Button variant="outline" size="sm" @click="moveSelection">移动</Button>
+            <Button variant="outline" size="sm" @click="openTransfer([...currentSelection], 'COPY')">复制</Button>
             <Button variant="outline" size="sm" @click="batch(node => drive.favorite(node, mode !== 'favorites'))">
               {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
             </Button>
@@ -1485,10 +1501,10 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
             </span>
             <span class="col-size">大小</span><span class="col-time">修改时间</span><span class="col-type">类型</span><span class="col-actions text-right">操作</span>
           </div>
-          <div v-if="inlineCreateActive" class="file-item selected" role="listitem">
+          <div v-if="inlineCreateActive" class="file-item folder-item selected" role="listitem">
             <template v-if="view === 'grid'">
               <div class="file-thumb-stage">
-                <span class="file-icon folder"><Folder :size="52" /></span>
+                <span class="file-icon folder"><img :src="folderIllustration" class="folder-illustration" alt="" draggable="false" /></span>
               </div>
               <div class="file-card-body">
                 <input ref="inlineCreateInput" v-model="inlineCreateName" class="inline-edit-input" aria-label="新建文件夹名称" :disabled="inlineCreateBusy" @keydown.enter.prevent="commitInlineCreate" @keydown.esc.prevent="cancelInlineEdit" @blur="commitInlineCreate" />
@@ -1497,7 +1513,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
             </template>
             <template v-else>
               <span class="file-name">
-                <span class="file-icon folder"><Folder :size="20" /></span>
+                <span class="file-icon folder"><img :src="folderIllustration" class="folder-illustration" alt="" draggable="false" /></span>
                 <input ref="inlineCreateInput" v-model="inlineCreateName" class="inline-edit-input" aria-label="新建文件夹名称" :disabled="inlineCreateBusy" @keydown.enter.prevent="commitInlineCreate" @keydown.esc.prevent="cancelInlineEdit" @blur="commitInlineCreate" />
               </span>
               <span>—</span><span>新建中…</span><small>文件夹</small><span />
@@ -1507,7 +1523,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
             <ContextMenuTrigger as-child>
               <div
                 class="file-item"
-                :class="{ selected: selected.has(node.id), 'is-dragging': draggingId === node.id, 'is-drop-target': dropTargetId === node.id && node.nodeType === 'FOLDER' }"
+                 :class="{ 'folder-item': node.nodeType === 'FOLDER', selected: selected.has(node.id), 'is-dragging': draggingId === node.id, 'is-drop-target': dropTargetId === node.id && node.nodeType === 'FOLDER' }"
                 role="listitem"
                 tabindex="0"
                 draggable="true"
@@ -1536,7 +1552,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         :alt="node.name"
                         class="file-thumb-img"
                       />
-                      <Folder v-else-if="node.nodeType === 'FOLDER'" :size="56" />
+                      <img v-else-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
                       <File v-else :size="48" />
                     </span>
                     <span class="item-more-wrap" @click.stop @dblclick.stop>
@@ -1561,7 +1577,8 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                           <DropdownMenuItem @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem @select="rename(node)">重命名</DropdownMenuItem>
-                          <DropdownMenuItem @select="movingNodes = [node]">移动到…</DropdownMenuItem>
+                          <DropdownMenuItem @select="openTransfer([node])">移动到…</DropdownMenuItem>
+                          <DropdownMenuItem @select="openTransfer([node], 'COPY')">复制到…</DropdownMenuItem>
                           <DropdownMenuItem @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</DropdownMenuItem>
                           <DropdownMenuItem @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
                             {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
@@ -1612,7 +1629,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         :alt="node.name"
                         class="file-thumb-img"
                       />
-                      <Folder v-else-if="node.nodeType === 'FOLDER'" :size="20" />
+                      <img v-else-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
                       <File v-else :size="19" />
                     </span>
                     <input
@@ -1655,7 +1672,8 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         <DropdownMenuItem @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem @select="rename(node)">重命名</DropdownMenuItem>
-                        <DropdownMenuItem @select="movingNodes = [node]">移动到…</DropdownMenuItem>
+                        <DropdownMenuItem @select="openTransfer([node])">移动到…</DropdownMenuItem>
+                          <DropdownMenuItem @select="openTransfer([node], 'COPY')">复制到…</DropdownMenuItem>
                         <DropdownMenuItem @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</DropdownMenuItem>
                         <DropdownMenuItem @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
                           {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
@@ -1684,7 +1702,8 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
               <ContextMenuItem class="gap-2" @select="shareLinkNode = node"><Link2 :size="14" /> 创建公开分享链接…</ContextMenuItem>
               <ContextMenuSeparator class="my-1 h-px bg-border" />
               <ContextMenuItem class="gap-2" @select="rename(node)">重命名</ContextMenuItem>
-              <ContextMenuItem class="gap-2" @select="movingNodes = [node]">移动到…</ContextMenuItem>
+              <ContextMenuItem class="gap-2" @select="openTransfer([node])">移动到…</ContextMenuItem>
+              <ContextMenuItem class="gap-2" @select="openTransfer([node], 'COPY')">复制到…</ContextMenuItem>
               <ContextMenuItem class="gap-2" @select="markNodePrivate(node)"><LockKeyhole :size="14" /> 设为私密</ContextMenuItem>
               <ContextMenuItem class="gap-2" @select="selected = new Set([node.id]); batch(n => drive.favorite(n, mode !== 'favorites'))">
                 {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
@@ -1745,7 +1764,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
       </DialogContent>
     </Dialog>
 
-    <MoveDialog v-if="movingNodes.length" :nodes="movingNodes" @close="movingNodes = []" @moved="selected = new Set(); refresh(); treeRevision++" />
+    <MoveDialog v-if="movingNodes.length" :nodes="movingNodes" :mode="transferMode" @close="movingNodes = []" @moved="selected = new Set(); refresh(); treeRevision++" />
     <FolderShareDialog v-if="sharingNode" :node="sharingNode" @close="sharingNode = undefined" @shared="notice = '文件夹共享授权已生效'" />
     <ShareLinkDialog v-if="shareLinkNode" :node="shareLinkNode" @close="shareLinkNode = undefined" />
     <BatchRenameDialog

@@ -60,8 +60,8 @@ export const drive = {
   deleteSpace: (id: string, confirmation: string) => request.delete(`/v1/spaces/${id}`, { confirmation }),
   stats: (space: string, parentId = '0', hidden = false, includeSubdirs = false) =>
     request.get<DirectoryStats>(`/v1/spaces/${space}/stats`, { parentId, hidden, includeSubdirs }),
-  transfer: (node: DriveNode, targetSpaceId: string, targetParentId: string, mode: 'MOVE' | 'COPY') =>
-    request.post<DriveNode>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/transfer`, { targetSpaceId, targetParentId, mode, revision: node.revision }),
+  transfer: (node: DriveNode, targetSpaceId: string, targetParentId: string, mode: 'MOVE' | 'COPY', privacyMode: 'PRESERVE' | 'HIDDEN' | 'NORMAL' = 'PRESERVE') =>
+    request.post<DriveNode>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/transfer`, { targetSpaceId, targetParentId, mode, privacyMode, revision: node.revision }),
   nodes: (space: string, params: Record<string, unknown> = {}) => request.get<NodePage>(`/v1/spaces/${space}/nodes`, params),
   ancestors: (space: string, id: string) => request.get<DriveNode[]>(`/v1/spaces/${space}/nodes/${id}/ancestors`),
   folder: (space: string, parentId: string, name: string) => request.post<DriveNode>(`/v1/spaces/${space}/folders`, { parentId, name }),
