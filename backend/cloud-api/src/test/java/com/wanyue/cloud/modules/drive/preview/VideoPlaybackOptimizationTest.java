@@ -54,9 +54,9 @@ class VideoPlaybackOptimizationTest {
         try {
             var probe = assets.probeVideo(new DriveModels.Content(input, Files.size(input), "fragmented.mp4", "video/mp4"));
             assertEquals("copy", PreviewAssetService.compatibilityArguments(probe).get(5));
-            var method = PreviewAssetService.class.getDeclaredMethod("transcodeVideoViaFfmpeg", String.class, long.class, DriveModels.Content.class);
+            var method = PreviewAssetService.class.getDeclaredMethod("transcodeVideoViaFfmpeg", String.class, long.class, DriveModels.Content.class, String.class);
             method.setAccessible(true);
-            method.invoke(assets, "1", 2L, new DriveModels.Content(input, Files.size(input), "fragmented.mp4", "video/mp4"));
+            method.invoke(assets, "1", 2L, new DriveModels.Content(input, Files.size(input), "fragmented.mp4", "video/mp4"), "VIDEO_MP4");
             Path output = temp.resolve("previews/video/2.mp4");
             byte[] bytes = Files.readAllBytes(output);
             assertFalse(VideoContainerInspector.fragmented(bytes));

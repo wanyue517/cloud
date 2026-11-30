@@ -15,6 +15,8 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     ['file:///poster', Buffer.from('poster-original')],
   ])
   const bridge = {
+    backupExport: async () => ({ kind: 'file', sessionId: 'backup-video', file: { path: 'file:///video', name: 'ordinary.mov', mimeType: 'video/quicktime' } }),
+    backupDigest: async () => ({ sha256: 'a'.repeat(64) }),
     pickMedia: async () => ({ items: [
       { kind: 'file', sessionId: 'ordinary', file: { path: 'file:///photo', name: 'ordinary.heic', mimeType: 'image/heic' } },
       { kind: 'live', sessionId: 'live-session',
@@ -42,6 +44,7 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     appendFile: async input => { staged.set(input.path, Buffer.concat([staged.get(input.path), Buffer.from(input.data, 'base64')])) },
   }
   let uploads = 0
+  let failBackupChunk = false
   const nativeUploads = new Map()
   const api = {
     uploadFileDirect: async (space, parent, file) => {
@@ -53,16 +56,26 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
       return String(10 + uploads)
     },
     mobileDriveApi: {
-      createUploadSession: async input => {
+      createUploadSession: async (input, _signal, requestId) => {
         uploads++
         calls.push(['upload', input.spaceId, input.parentId, input.mimeType, input.name])
         if (uploads === failureAt) throw new Error('network failure')
         const id = String(10 + uploads)
-        nativeUploads.set(id, { type: input.mimeType, chunks: [] })
-        return { id, status: 'UPLOADING', uploadMode: 'PROXY', chunkSize: 262144, chunkCount: Math.ceil(input.size / 262144), received: [] }
+        const session = { id, status: 'UPLOADING', uploadMode: 'PROXY', chunkSize: 262144, chunkCount: Math.ceil(input.size / 262144), received: [] }
+        nativeUploads.set(id, { type: input.mimeType, chunks: [], session, requestId })
+        return session
       },
       uploadDirect: async session => session,
-      uploadChunk: async (id, index, blob) => { nativeUploads.get(id).chunks[index] = Buffer.from(await blob.arrayBuffer()) },
+      getUploadSession: async id => {
+        const entry = nativeUploads.get(id)
+        calls.push(['resume', id])
+        return { ...entry.session, received: Object.keys(entry.chunks).map(Number) }
+      },
+      uploadChunk: async (id, index, blob) => {
+        calls.push(['chunk', id, index])
+        if (index === 1 && failBackupChunk) { failBackupChunk = false; throw new Error('backup connection lost') }
+        nativeUploads.get(id).chunks[index] = Buffer.from(await blob.arrayBuffer())
+      },
       completeUploadSession: async id => {
         const input = nativeUploads.get(id)
         assert.deepEqual(Buffer.concat(input.chunks), originals.get(input.type === 'image/heic' ? 'file:///photo' : 'file:///video'))
@@ -77,6 +90,17 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     },
   }
   const source = fs.readFileSync(path.resolve(__dirname, '../src/native/live-photo.ts'), 'utf8')
+  const journal = { exports: {} }
+  const store = new Map()
+  const localStorage = {
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, value),
+    removeItem: key => store.delete(key),
+  }
+  const journalSource = fs.readFileSync(path.resolve(__dirname, '../src/native/backup-journal.ts'), 'utf8')
+  vm.runInNewContext(ts.transpileModule(journalSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
+    module: journal, exports: journal.exports, localStorage, crypto,
+  })
   const module = { exports: {} }
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
     module, exports: module.exports,
@@ -84,12 +108,14 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
       if (name === '@capacitor/core') return { Capacitor: { isNativePlatform: () => native, getPlatform: () => 'ios', isPluginAvailable: () => native, convertFileSrc: value => value }, registerPlugin: () => bridge }
       if (name === '@capacitor/filesystem') return { Directory: { Cache: 'CACHE' }, Filesystem }
       if (name === '@/api/drive') return api
+      if (name === './backup-journal') return journal.exports
       throw new Error(`Unexpected dependency ${name}`)
     },
     fetch: async () => { throw new Error('WebView file serving unavailable') },
     File, Blob, Uint8Array, Error, Date, crypto, btoa, atob,
   })
-  return { api: module.exports, calls, staged, originalVideo,
+  return { api: module.exports, calls, staged, originalVideo, journal: journal.exports,
+    interruptBackup: () => { failBackupChunk = true },
     upload: () => module.exports.uploadNativeLivePhoto('10', '20', () => {}, async () => approve),
     uploadMixed: () => module.exports.uploadNativeMedia('10', '20', () => {}, async () => approve) }
 }
@@ -185,4 +211,24 @@ test('declining a mixed selection releases every session without any upload', as
   assert.equal(result.cancelled, true)
   assert.equal(f.calls.some(call => call[0] === 'upload'), false)
   assert.equal(f.calls.filter(call => call[0] === 'cleanup').length, 3)
+})
+
+test('automatic backup resumes a persisted session without resending accepted chunks', async () => {
+  const f = fixture()
+  const asset = { id: 'native-video', key: 'video-fingerprint' }
+  const scope = 'server/account/space/directory'
+  const upload = () => f.api.uploadBackupAsset(asset, '10', '20', new AbortController().signal, scope, true)
+  f.interruptBackup()
+  await assert.rejects(upload(), /backup connection lost/)
+  const first = f.journal.openBackupJournal(scope, asset.key).tracks.file
+  assert.equal(first.uploadId, '11')
+  assert.ok(first.requestId)
+  assert.equal(first.fileId, undefined)
+  await upload()
+  const done = f.journal.openBackupJournal(scope, asset.key).tracks.file
+  assert.equal(done.requestId, first.requestId)
+  assert.equal(done.fileId, '11')
+  assert.equal(f.calls.filter(call => call[0] === 'upload').length, 1)
+  assert.deepEqual(f.calls.filter(call => call[0] === 'resume'), [['resume', '11']])
+  assert.deepEqual(f.calls.filter(call => call[0] === 'chunk').map(call => call[2]), [0, 1, 1, 2, 3])
 })
