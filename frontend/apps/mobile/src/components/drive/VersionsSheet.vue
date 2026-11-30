@@ -108,9 +108,9 @@ async function handleRestore(ver: FileVersion) {
         <div
           v-for="ver in versions"
           :key="ver.id"
-          class="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2"
+          class="flex items-center justify-between gap-2 px-3 py-2"
         >
-          <div class="flex flex-1 items-start gap-2 min-w-[110px]">
+          <div class="flex flex-1 min-w-0 items-start gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
                 <History :size="16" />
@@ -134,23 +134,21 @@ async function handleRestore(ver: FileVersion) {
           </div>
 
           <div class="flex items-center justify-end gap-1 shrink-0">
-            <IosButton size="mini" round plain type="primary" @click="previewVersion(ver)">
-              <span class="inline-flex items-center gap-1">
-                <Eye :size="12" />
-                <span>预览</span>
-              </span>
-            </IosButton>
+            <button type="button" class="version-preview-button" :aria-label="`预览版本 v${ver.number}`" @click="previewVersion(ver)">
+              <span><Eye :size="18" /></span>
+            </button>
             <IosButton
               v-if="writable && props.node?.currentVersionId !== ver.id"
               size="mini"
-              round
+              variant="ghost"
+              class="version-restore-button"
               type="primary"
               :loading="restoringId === ver.id"
               @click="handleRestore(ver)"
             >
               <span class="inline-flex items-center gap-1">
                 <RotateCcw :size="12" />
-                <span>恢复此版本</span>
+                <span>恢复</span>
               </span>
             </IosButton>
           </div>

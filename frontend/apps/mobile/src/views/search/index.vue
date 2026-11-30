@@ -256,17 +256,17 @@ function matchBadge(source: SearchHit['matchSource']): string {
               <span>清空</span>
             </button>
           </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap gap-x-2 gap-y-1">
             <span
               v-for="item in history"
               :key="item"
-              class="inline-flex items-center gap-1 rounded-full bg-muted px-3 py-1.5 text-xs text-foreground"
+              class="search-history-chip inline-flex max-w-full items-center rounded-full text-xs text-foreground"
             >
-              <button type="button" @click="applyHistory(item)">{{ item }}</button>
+              <button type="button" class="search-history-label truncate" @click="applyHistory(item)">{{ item }}</button>
               <button
                 type="button"
-                class="text-muted-foreground hover:text-foreground"
-                aria-label="删除历史"
+                class="search-history-remove text-muted-foreground hover:text-foreground"
+                :aria-label="`删除搜索记录 ${item}`"
                 @click="deleteHistory(item)"
               >
                 <X :size="12" />

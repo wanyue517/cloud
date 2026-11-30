@@ -46,7 +46,7 @@ async function loadFavorite(node: DriveNode): Promise<boolean> {
   try {
     let page = 1
     while (true) {
-      const result = await mobileDriveApi.nodes(node.spaceId, { parentId: node.parentId, favorite: true, hidden: node.hidden || undefined, page, pageSize: 200 })
+      const result = await mobileDriveApi.nodes(node.spaceId, { parentId: node.parentId, favorites: true, hidden: node.hidden || undefined, page, pageSize: 200 })
       if (sequence !== favoriteSequence || !sameNode(node)) return false
       const found = result.items.some(item => item.id === node.id)
       if (found || result.items.length < 200 || page * 200 >= result.total) {

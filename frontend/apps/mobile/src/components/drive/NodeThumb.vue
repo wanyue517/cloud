@@ -29,11 +29,15 @@ const props = withDefaults(
   defineProps<{
     node: ThumbNodeLike
     variant?: 'list' | 'grid'
+    aspectRatio?: '1:1' | '4:3' | '16:9'
+    fit?: 'cover' | 'contain'
     /** 仅内存临时缓存模式（私密空间/隐藏项专用，绝不写入持久化 Cache Storage，卸载即销毁） */
     ephemeral?: boolean
   }>(),
   {
     variant: 'list',
+    aspectRatio: '1:1',
+    fit: 'cover',
     ephemeral: false,
   },
 )
@@ -196,8 +200,9 @@ onBeforeUnmount(() => {
   <div
     ref="rootEl"
     class="relative flex items-center justify-center shrink-0 select-none"
+    :style="props.variant === 'grid' ? { aspectRatio: props.aspectRatio.replace(':', '/') } : undefined"
     :class="[
-      props.variant === 'grid' ? 'w-full aspect-square' : 'h-10 w-10',
+      props.variant === 'grid' ? 'w-full min-w-0 overflow-hidden' : 'h-10 w-10',
       props.node.nodeType === 'FOLDER' ? 'overflow-visible rounded-none' : props.variant === 'grid' ? 'overflow-hidden rounded-xl' : 'overflow-hidden rounded-md',
       props.node.nodeType === 'FOLDER' ? 'bg-transparent' : thumbUrl ? 'bg-muted' : iconMeta.cls,
     ]"
@@ -206,16 +211,16 @@ onBeforeUnmount(() => {
       v-if="props.node.nodeType === 'FOLDER'"
       :src="folderIllustration"
       alt="" aria-hidden="true" draggable="false"
-      class="object-contain pointer-events-none select-none"
+      class="absolute inset-0 m-auto object-contain pointer-events-none select-none"
       :class="props.variant === 'grid' ? 'h-[94%] w-[94%]' : 'h-full w-full'"
     />
     <img
       v-else-if="thumbUrl"
       :src="thumbUrl"
       :alt="props.node.name"
-      class="h-full w-full object-cover pointer-events-none select-none transition-opacity duration-200"
+      class="absolute inset-0 h-full w-full pointer-events-none select-none transition-opacity duration-200"
       draggable="false"
-      :class="{ 'opacity-0': !imageReady }"
+      :class="[props.fit === 'contain' ? 'object-contain' : 'object-cover', { 'opacity-0': !imageReady }]"
       @load="imageReady = true"
       loading="lazy"
       @error="thumbUrl = null"

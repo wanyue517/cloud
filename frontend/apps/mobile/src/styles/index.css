@@ -697,3 +697,27 @@ body,
   background-clip: content-box;
 }
 .ios-compact-list .ios-button-compact { padding-inline: 8px; }
+
+/* Compact visual chips, with a 44px tall touch row and independent remove control. */
+.mobile-app .search-history-chip {
+  min-width: 0; height: 44px; position: relative; isolation: isolate;
+}
+.mobile-app .search-history-chip::before {
+  content: ''; position: absolute; inset: 7px 0; border-radius: 999px;
+  background: var(--muted); z-index: -1; pointer-events: none;
+}
+.mobile-app .search-history-chip > button {
+  min-height: 44px; min-width: 0; font-size: 12px; background: transparent;
+}
+.mobile-app .search-history-label { padding: 0 4px 0 12px; }
+.mobile-app .search-history-remove {
+  width: 32px; min-width: 32px; flex-shrink: 0; display: grid; place-items: center;
+}
+.mobile-app .search-history-remove > svg { width: 12px; height: 12px; min-width: 12px; min-height: 12px; }
+.ios-sheet .version-preview-button { width: 44px; height: 44px; display: grid; place-items: center; }
+.ios-sheet .version-preview-button > span {
+  width: 30px; height: 30px; display: grid; place-items: center;
+  border-radius: 9px; color: var(--primary); background: var(--muted);
+}
+.ios-sheet .version-preview-button:active > span { opacity: .65; }
+.ios-sheet .version-restore-button { padding-inline: 4px; min-width: 44px; }

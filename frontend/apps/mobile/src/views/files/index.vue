@@ -123,6 +123,9 @@ const breadcrumbRef = ref<HTMLElement | null>(null)
 // Quick access pinned & favorite nodeIds sets (for accurate star / pin state)
 const pinnedNodeIds = ref<Set<string>>(new Set())
 const favoriteNodeIds = ref<Set<string>>(new Set())
+let favoriteLoadSeq = 0
+let favoriteSpace = ""
+const favoritePending = new Set<string>()
 
 // Action sheets & dialogs
 const createSheetOpen = ref(false)
@@ -277,9 +280,13 @@ function selectPreviewNode(target: DriveNode) {
 }
 
 async function toggleFavoriteDirect(node: DriveNode) {
+  if (favoritePending.has(node.id) || currentSpace.value?.id !== node.spaceId) return
+  favoritePending.add(node.id)
+  favoriteLoadSeq++
   const next = !favoriteNodeIds.value.has(node.id)
   try {
     await mobileDriveApi.setFavorite(node.spaceId, node.id, next)
+    if (currentSpace.value?.id !== node.spaceId) return
     const nextSet = new Set(favoriteNodeIds.value)
     if (next) nextSet.add(node.id)
     else nextSet.delete(node.id)
@@ -287,6 +294,9 @@ async function toggleFavoriteDirect(node: DriveNode) {
     showToast(next ? '已收藏' : '已取消收藏')
   } catch (err) {
     showToast(normalizeErrorMessage(err, '更新收藏失败'))
+  } finally {
+    favoritePending.delete(node.id)
+    if (currentSpace.value?.id === node.spaceId) void loadSpaceFavorites(node.spaceId)
   }
 }
 
@@ -366,11 +376,20 @@ async function loadQuickAccessPins() {
 }
 
 async function loadSpaceFavorites(spaceId: string) {
+  const seq = ++favoriteLoadSeq
+  if (favoriteSpace !== spaceId) { favoriteSpace = spaceId; favoriteNodeIds.value = new Set() }
+  if (favoritePending.size) return
   try {
-    const res = await mobileDriveApi.nodes(spaceId, { favorite: true, page: 1, pageSize: 200 })
-    favoriteNodeIds.value = new Set(res.items.map(i => i.id))
+    const ids = new Set<string>()
+    for (let page = 1; ; page++) {
+      const res = await mobileDriveApi.nodes(spaceId, { favorites: true, page, pageSize: 200 })
+      if (seq !== favoriteLoadSeq || currentSpace.value?.id !== spaceId) return
+      for (const item of res.items) ids.add(item.id)
+      if (res.items.length < 200 || page * 200 >= res.total) break
+    }
+    favoriteNodeIds.value = ids
   } catch {
-    // non-critical
+    // Keep the last confirmed state for this space.
   }
 }
 
@@ -906,20 +925,9 @@ async function handleNodeAction(item: MobileActionItem) {
       openShareForNode(node)
       return
 
-    case 'favorite': {
-      const next = !favoriteNodeIds.value.has(node.id)
-      try {
-        await mobileDriveApi.setFavorite(node.spaceId, node.id, next)
-        const nextSet = new Set(favoriteNodeIds.value)
-        if (next) nextSet.add(node.id)
-        else nextSet.delete(node.id)
-        favoriteNodeIds.value = nextSet
-        showToast(next ? '已收藏' : '已取消收藏')
-      } catch (err) {
-        showToast(normalizeErrorMessage(err, '更新收藏失败'))
-      }
+    case 'favorite':
+      await toggleFavoriteDirect(node)
       return
-    }
 
     case 'pin': {
       if (node.hidden) {
@@ -1522,7 +1530,7 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
           >
             <div class="relative">
-              <NodeThumb :node="node" variant="grid" class="!rounded-none !aspect-[4/3]" />
+              <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" class="!rounded-none" />
               <span
                 v-if="node.nodeType !== 'FOLDER'"
                 class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white backdrop-blur-sm"

@@ -12,6 +12,7 @@ const props = withDefaults(
     showClose?: boolean
     maxHeight?: string
     closeOnOverlay?: boolean
+    initialFocus?: string
   }>(),
   { showClose: true, maxHeight: '82dvh', closeOnOverlay: true },
 )
@@ -49,7 +50,9 @@ watch(
     if (value) {
       returnFocus = document.activeElement as HTMLElement
       await nextTick()
-      panel.value?.focus({ preventScroll: true })
+      if (!props.open) return
+      const target = props.initialFocus ? panel.value?.querySelector<HTMLElement>(props.initialFocus) : null
+      ;(target ?? panel.value)?.focus({ preventScroll: true })
     } else returnFocus?.focus({ preventScroll: true })
   },
 )

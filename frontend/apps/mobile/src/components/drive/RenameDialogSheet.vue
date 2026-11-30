@@ -27,25 +27,24 @@ const emit = defineEmits<{
 const inputRef = ref<HTMLInputElement | null>(null)
 const name = ref('')
 const localError = ref('')
+let selectionPending = false
+function selectInitialName() {
+  if (!selectionPending || !inputRef.value) return
+  selectionPending = false
+  const [start, end] = mainFilenameRange(name.value, props.isFolder)
+  inputRef.value.setSelectionRange(start, end)
+}
 
 watch(
   () => props.open,
   async opened => {
+    selectionPending = opened && props.mode === 'rename'
     if (!opened) return
     name.value = props.mode === 'rename' ? props.initialName : ''
     localError.value = ''
     await nextTick()
-    const el = inputRef.value
-    if (!el) return
-    el.focus()
-    if (props.mode === 'rename' && name.value) {
-      const [start, end] = mainFilenameRange(name.value, props.isFolder)
-      try {
-        el.setSelectionRange(start, end)
-      } catch {
-        // ignore unsupported input selection environments
-      }
-    }
+    // BottomSheet owns initial focus. If WebKit delays focusing, select on its first focus event.
+    if (document.activeElement === inputRef.value) selectInitialName()
   },
 )
 
@@ -69,11 +68,14 @@ function handleSubmit() {
     :open="props.open"
     :title="props.mode === 'create-folder' ? '新建文件夹' : '重命名'"
     @update:open="emit('update:open', $event)"
+    initial-focus="[data-rename-input]"
   >
     <form class="space-y-4 pb-2" @submit.prevent="handleSubmit">
       <div>
         <input
           ref="inputRef"
+          data-rename-input
+          @focus="selectInitialName"
           v-model="name"
           type="text"
           maxlength="255"
