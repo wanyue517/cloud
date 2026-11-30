@@ -1,0 +1,188 @@
+name: Deploy Cloudlane
+
+on:
+  push:
+    branches: [fix/mobile-app-polish]
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'docs/api/**'
+      - 'scripts/deploy/**'
+      - '.github/workflows/deploy-cloudlane.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cloudlane-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/fix/mobile-app-polish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate deployment scripts
+        run: |
+          set -euo pipefail
+          for script in scripts/deploy/*.sh; do bash -n "$script"; done
+
+      - name: Configure pinned SSH host identity
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${SSH_HOST:?Missing SSH_HOST}"
+          : "${SSH_USER:?Missing SSH_USER}"
+          : "${SSH_KEY:?Missing SSH_KEY}"
+          : "${SSH_KNOWN_HOSTS:?Missing SSH_KNOWN_HOSTS}"
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          ssh-keygen -y -P '' -f ~/.ssh/id_deploy >/dev/null
+          cat > ~/.ssh/config <<EOF
+          Host cloudlane
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port ${SSH_PORT:-22}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 20
+            ServerAliveCountMax 5
+          EOF
+
+      - name: Read last deployed versions
+        id: changes
+        run: |
+          set -euo pipefail
+          ssh cloudlane 'sudo -n true && if sudo test -f /var/lib/cloudlane-deploy/versions; then sudo cat /var/lib/cloudlane-deploy/versions; fi' > "$RUNNER_TEMP/cloudlane-versions"
+          bash scripts/deploy/detect-changes.sh "$RUNNER_TEMP/cloudlane-versions" "$GITHUB_SHA" > "$RUNNER_TEMP/cloudlane-changes"
+          cat "$RUNNER_TEMP/cloudlane-changes" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/cloudlane-changes"
+
+      - name: Wait for existing quality checks for this exact commit
+        if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true' || steps.changes.outputs.backend == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 100); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quality-checks.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=10" --jq '.workflow_runs | sort_by(.run_number, .run_attempt) | last | if . == null then "waiting" elif .status == "completed" then .conclusion else .status end')
+            echo "Quality checks: $status"
+            case "$status" in
+              success) exit 0 ;;
+              failure|cancelled|timed_out|action_required|skipped|neutral|stale|startup_failure) exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo 'Quality checks did not finish in time' >&2
+          exit 1
+
+      - uses: actions/setup-node@v5
+        if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true'
+        with:
+          node-version: '24'
+
+      - name: Install workspace dependencies
+        if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true'
+        working-directory: frontend
+        run: |
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+
+      - name: Build Web
+        if: steps.changes.outputs.web == 'true'
+        working-directory: frontend
+        run: pnpm build:web
+
+      - name: Build Admin
+        if: steps.changes.outputs.admin == 'true'
+        working-directory: frontend
+        run: pnpm build:admin
+
+      - name: Build Mobile
+        if: steps.changes.outputs.mobile == 'true'
+        working-directory: frontend
+        run: pnpm build:mobile
+
+      - uses: actions/setup-java@v5
+        if: steps.changes.outputs.backend == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Build backend JAR
+        if: steps.changes.outputs.backend == 'true'
+        working-directory: backend
+        run: bash ./mvnw -B -ntp -DskipTests package
+
+      - name: Upload artifacts and deploy
+        if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true' || steps.changes.outputs.backend == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB: ${{ steps.changes.outputs.web }}
+          ADMIN: ${{ steps.changes.outputs.admin }}
+          MOBILE: ${{ steps.changes.outputs.mobile }}
+          BACKEND: ${{ steps.changes.outputs.backend }}
+          BACKEND_ROLLBACK: ${{ steps.changes.outputs.backend_rollback }}
+        run: |
+          set -euo pipefail
+          # A newer push will compare against the last successful deployment.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/fix/mobile-app-polish" --jq '.object.sha')
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo 'Superseded by a newer push; skipping deployment'
+            exit 0
+          fi
+          bundle=$(mktemp -d)
+          stage=''
+          cleanup() {
+            rc=$?
+            if [[ "$stage" =~ ^/tmp/cloudlane-deploy\.[A-Za-z0-9]+$ ]]; then
+              ssh cloudlane "rm -rf -- '$stage'" || true
+            fi
+            rm -rf -- "$bundle"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          mkdir "$bundle/scripts"
+          cp scripts/deploy/*.sh "$bundle/scripts/"
+          modules=()
+          if [[ "$BACKEND" == true ]]; then
+            cp backend/cloud-api/target/cloud-api-0.0.1-SNAPSHOT.jar "$bundle/api.jar"
+            modules+=(backend)
+          fi
+          for module in web admin mobile; do
+            flag=${module^^}
+            if [[ "${!flag}" == true ]]; then
+              mkdir "$bundle/$module"
+              cp -a "frontend/apps/$module/dist/." "$bundle/$module/"
+              modules+=("$module")
+            fi
+          done
+          size=$(du -sk "$bundle" | cut -f1)
+          ssh cloudlane "test \$(df -Pk /tmp | awk 'NR==2 {print \$4}') -ge $((size + 2097152))"
+          stage=$(ssh cloudlane 'umask 077; mktemp -d /tmp/cloudlane-deploy.XXXXXXXX')
+          [[ "$stage" =~ ^/tmp/cloudlane-deploy\.[A-Za-z0-9]+$ ]]
+          rsync -az "$bundle/" "cloudlane:$stage/"
+          ssh cloudlane "sudo -n bash '$stage/scripts/deploy.sh' '$stage' '$GITHUB_SHA' '$BACKEND_ROLLBACK' ${modules[*]}"
+
+      - name: Remove SSH credentials
+        if: always()
+        run: rm -f ~/.ssh/id_deploy ~/.ssh/known_hosts ~/.ssh/config
