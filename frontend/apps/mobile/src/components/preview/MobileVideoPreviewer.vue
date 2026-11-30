@@ -7,7 +7,7 @@ import { smoothScrollTo } from '@/lib/motion'
 import { Loader2, Lock, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
 import Player from 'xgplayer'
 import 'xgplayer/dist/index.min.css'
-import { normalizeErrorMessage } from '@repo/drive-core/errors'
+import { isConflictError, normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
 import {
@@ -22,6 +22,7 @@ import {
 } from '@repo/drive-core/video-streaming'
 import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
+import { getNativePlatform, isNativeApp } from '@/native/platform'
 import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
 
 const props = defineProps<{
@@ -37,7 +38,9 @@ defineEmits<{
 }>()
 
 const containerRef = ref<HTMLElement | null>(null)
-const progressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO === 'true'
+// Native clients negotiate progressive playback with the server; older servers retain MP4 fallback.
+const preferProgressiveVideo = isNativeApp() || import.meta.env.VITE_PROGRESSIVE_VIDEO === 'true'
+const progressiveVideo = ref(preferProgressiveVideo)
 const needsCellularConfirm = ref(false)
 const loading = ref(true)
 const transcodeAsset = ref<VideoStreamState | PreviewAsset | null>(null)
@@ -80,6 +83,8 @@ let probeTimer: ReturnType<typeof setTimeout> | undefined
 let compatibilityStarted = false
 let compatibilityPosition = 0
 let compatibilityPlaying = false
+let originalHasFrame = false
+let originalNetworkFailed = false
 let activeAsset: VideoAssetType = 'ORIGINAL'
 let disposeHls: (() => void) | undefined
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
@@ -164,7 +169,7 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     height: '100%',
     videoFillMode: 'contain',
     ...(posterUrl.value ? { poster: posterUrl.value } : {}),
-    autoplay: false,
+    autoplay: playing && position <= 0,
     defaultPlaybackRate: 1,
     // 关闭 xgplayer 内置倍速与内置长按倍速，统一由移动端触控倍速胶囊和手势层控制，彻底避免默认 2x 与冲突
     playbackRate: false,
@@ -190,9 +195,15 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
   player.on('loadedmetadata', updateResumePrompt)
   player.on('durationchange', updateResumePrompt)
   if (hls) instance.handleSource = false
-  player.on('canplay', () => {
-    if (player === instance) playbackSession?.ready()
-  })
+  const markPlayable = () => {
+    if (player !== instance || seq !== runSeq) return
+    if (activeAsset === 'ORIGINAL') originalHasFrame = true
+    playbackSession?.ready()
+  }
+  // loadeddata signals the first decoded sample. Waiting for canplaythrough would
+  // cause short/slow videos to buffer much more than is needed for the first frame.
+  player.on('loadeddata', markPlayable)
+  player.on('canplay', markPlayable)
   player.on('progress', () => {
     if (player === instance) playbackSession?.progress()
   })
@@ -200,7 +211,8 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     if (player !== instance) return
     const media = (instance as unknown as { media?: HTMLMediaElement }).media
     // HTMLMediaElement error 2 is a transport failure, not an unsupported codec.
-    void playbackSession?.recover(media?.error?.code === 2 ? 'network' : 'media')
+    originalNetworkFailed = media?.error?.code === 2
+    void playbackSession?.recover(originalNetworkFailed ? 'network' : 'media')
   })
   player.once('loadedmetadata', () => {
     if (player !== instance) return
@@ -293,16 +305,18 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
     },
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
     isPlaying: () => (player ? !player.paused : compatibilityPlaying),
+    proxyBeforeStartupFallback: true,
     onStartupTimeout: () => {
       if (seq !== runSeq) return
-      if (activeAsset === 'ORIGINAL') void beginTranscode(seq)
+      if (activeAsset === 'ORIGINAL' && !originalNetworkFailed) void beginTranscode(seq)
       else void playbackSession?.recover('timeout')
     },
-    onFailure: (message) => {
+    onFailure: (message, reason) => {
       if (seq !== runSeq) return
-      if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL') {
+      if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL' && reason === 'media') {
         void beginTranscode(seq)
       } else {
+        destroyPlayer()
         errorText.value = message
         loading.value = false
       }
@@ -315,7 +329,7 @@ async function beginTranscode(seq: number) {
   if (seq !== runSeq || compatibilityStarted) return
   compatibilityStarted = true
   compatibilityPosition = Number(player?.currentTime || 0)
-  compatibilityPlaying = Boolean(player && !player.paused)
+  compatibilityPlaying = player ? (!player.paused || (compatibilityPlaying && !originalHasFrame)) : compatibilityPlaying
   if (probeTimer) clearTimeout(probeTimer)
   playbackSession?.dispose()
   destroyPlayer()
@@ -338,6 +352,12 @@ async function pollProbe(seq: number) {
         void pollProbe(seq)
       }, 2500)
     } else if (needsVideoCompatibility(result, containerRef.value?.querySelector('video'))) {
+      // iOS can decode HEVC/MOV natively. A desktop-oriented ffprobe recommendation
+      // must not cancel a buffering native player before it has a chance to decode.
+      const nativeCandidate = getNativePlatform() === 'ios' && /mp4|mov/i.test(result.container)
+        && ['h264', 'hevc'].includes(result.videoCodec)
+        && ['', 'aac', 'mp3'].includes(result.audioCodec)
+      if (nativeCandidate) return
       await beginTranscode(seq)
     }
   } catch {
@@ -356,13 +376,24 @@ async function pollTranscode(seq: number) {
   clearPoll()
   try {
     const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    const asset = progressiveVideo
-      ? await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId)
-      : await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+    let asset: VideoStreamState | PreviewAsset
+    if (progressiveVideo.value) {
+      try {
+        asset = await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId)
+      } catch (err) {
+        const status = (err as { httpStatus?: number; code?: number })?.httpStatus
+        if (!isConflictError(err) && status !== 404) throw err
+        if (seq !== runSeq) return
+        progressiveVideo.value = false
+        asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+      }
+    } else {
+      asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+    }
     if (seq !== runSeq) return
     transcodeAsset.value = asset
     if (asset.status === 'READY' || asset.status === 'PLAYABLE') {
-      const target = progressiveVideo ? 'VIDEO_HLS' : 'VIDEO_MP4'
+      const target = progressiveVideo.value ? 'VIDEO_HLS' : 'VIDEO_MP4'
       if (activeAsset !== target) await startPlayback(target, seq)
       if (asset.status === 'PLAYABLE') pollTimer = setTimeout(() => void pollTranscode(seq), 3000)
     } else if (asset.status === 'PENDING' || asset.status === 'PROCESSING') {
@@ -387,7 +418,10 @@ async function startVideoFlow(bypassCellular = false) {
   if (probeTimer) clearTimeout(probeTimer)
   compatibilityStarted = false
   compatibilityPosition = 0
-  compatibilityPlaying = false
+  compatibilityPlaying = true
+  originalHasFrame = false
+  originalNetworkFailed = false
+  progressiveVideo.value = preferProgressiveVideo
   destroyPlayer()
   progressNode = { spaceId: props.node.spaceId, id: props.node.id }
   errorText.value = ''
@@ -422,9 +456,14 @@ async function handleRetryTranscode() {
   try {
     activeAsset = 'ORIGINAL'
     const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    if (progressiveVideo)
-      await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true)
-    else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+    if (progressiveVideo.value) {
+      try { await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true) }
+      catch (err) {
+        if (!isConflictError(err) && (err as { httpStatus?: number })?.httpStatus !== 404) throw err
+        progressiveVideo.value = false
+        await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+      }
+    } else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
     showToast('已重新提交转码任务')
     await pollTranscode(seq)
   } catch (err) {

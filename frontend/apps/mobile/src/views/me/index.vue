@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingSurface from '@/components/ios/LoadingSurface.vue'
-import { computed, onActivated, ref } from 'vue'
+import { computed, onActivated, onDeactivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import IosCell from '@/components/ios/IosCell.vue'
 import IosCellGroup from '@/components/ios/IosCellGroup.vue'
@@ -39,6 +39,8 @@ import { clearUserProfile, computeQuotaState, fetchUserProfile, userState } from
 const router = useRouter()
 defineOptions({ name: 'TabMe' })
 const refreshing = ref(false)
+const profilePressed = ref(false)
+onDeactivated(() => { profilePressed.value = false })
 const loggingOut = ref(false)
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
@@ -122,8 +124,13 @@ async function handleLogout() {
         <!-- 用户资料卡片 -->
         <button
           type="button"
-          class="w-full flex items-center gap-3.5 m-panel text-left"
-          @click="router.push('/settings/profile')"
+          class="me-profile-button w-full flex items-center gap-3.5 m-panel text-left"
+          :class="{ 'me-profile-pressed': profilePressed }"
+          @pointerdown="profilePressed = true"
+          @pointerup="profilePressed = false"
+          @pointercancel="profilePressed = false"
+          @pointerleave="profilePressed = false"
+          @click="profilePressed = false; router.push('/settings/profile')"
         >
           <div class="h-14 w-14 rounded-full bg-primary/15 text-primary flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">
             <img

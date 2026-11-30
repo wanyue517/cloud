@@ -4,7 +4,7 @@ const { pathToFileURL } = require('node:url')
 const path = require('node:path')
 const load = () => import(pathToFileURL(path.resolve(__dirname, '../src/media-playback.ts')).href)
 
-async function fixture(mode = 'PROXY', onStartupTimeout) {
+async function fixture(mode = 'PROXY', onStartupTimeout, proxyBeforeStartupFallback = false) {
   const { createMediaPlaybackSession } = await load()
   const timers = new Map()
   let next = 0
@@ -21,6 +21,7 @@ async function fixture(mode = 'PROXY', onStartupTimeout) {
     isPlaying: () => false,
     onFailure: msg => failures.push(msg),
     onStartupTimeout,
+    proxyBeforeStartupFallback,
     now: () => 0,
     schedule: (callback, ms) => { timers.set(++next, { callback, ms }); return next },
     cancel: id => timers.delete(id),
@@ -71,6 +72,20 @@ test('download progress cannot postpone the absolute startup deadline', async ()
   assert.deepEqual(f.requests, [false, true])
   f.session.ready()
   assert.equal([...f.timers.values()].some(t => t.ms === 20_000), false)
+  f.session.dispose()
+})
+
+test('native startup tries AUTO proxy before compatibility conversion', async () => {
+  let preparations = 0
+  const f = await fixture('DIRECT', () => { preparations++ }, true)
+  const deadline = [...f.timers.values()].find(t => t.ms === 20_000)
+  deadline.callback()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(f.requests, [false, true])
+  assert.equal(preparations, 0)
+  const proxyDeadline = [...f.timers.values()].find(t => t.ms === 20_000)
+  proxyDeadline.callback()
+  assert.equal(preparations, 1)
   f.session.dispose()
 })
 

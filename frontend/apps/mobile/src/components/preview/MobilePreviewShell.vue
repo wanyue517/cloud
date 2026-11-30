@@ -518,7 +518,7 @@ async function handleDownload() {
         <div v-else-if="previewKind === 'video'" class="relative flex flex-col flex-1 min-h-0">
           <div v-if="prevMedia || nextMedia" class="media-video-swipe-bar" data-video-page-swipe>
             <button type="button" class="media-video-page-button" aria-label="上一个视频" :disabled="!prevMedia || settling" @click="goPrevImage"><ChevronLeft :size="20" /></button>
-            <span class="media-video-swipe-label">左右滑动切换视频 · 播放区保留快进手势</span>
+            <span class="media-video-swipe-area" aria-hidden="true" />
             <button type="button" class="media-video-page-button" aria-label="下一个视频" :disabled="!nextMedia || settling" @click="goNextImage"><ChevronRight :size="20" /></button>
           </div>
           <MobileVideoPreviewer

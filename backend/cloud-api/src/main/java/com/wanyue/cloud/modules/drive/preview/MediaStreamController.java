@@ -106,7 +106,8 @@ public class MediaStreamController {
         if (ranges.isEmpty()) {
             StreamingResponseBody body = head ? null : body(localPath, remoteSource, 0, contentLength);
             return ResponseEntity.ok()
-                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                     .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .header("X-Accel-Buffering", "no")
                     .header("X-Content-Type-Options", "nosniff")
                     .cacheControl(cacheControl)
                     .contentType(mediaType)
@@ -137,7 +138,8 @@ public class MediaStreamController {
         long rangeLength = end - start + 1;
         StreamingResponseBody body = head ? null : body(localPath, remoteSource, start, rangeLength);
         return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                 .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .header("X-Accel-Buffering", "no")
                 .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + contentLength)
                 .header("X-Content-Type-Options", "nosniff")
                 .cacheControl(cacheControl)
@@ -156,10 +158,12 @@ public class MediaStreamController {
             try (var input = storage.openRange(source, start, start + length - 1)) {
                 byte[] buffer = new byte[IO_BUFFER_SIZE];
                 long remaining = length;
+                boolean first = true;
                 while (remaining > 0) {
                     int n = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                     if (n < 0) throw new java.io.EOFException("远程视频数据提前结束");
                     out.write(buffer, 0, n);
+                    if (first) { out.flush(); first = false; }
                     remaining -= n;
                 }
                 out.flush();
@@ -172,12 +176,14 @@ public class MediaStreamController {
             channel.position(start);
             byte[] array = new byte[(int) Math.min(IO_BUFFER_SIZE, Math.max(1L, length))];
             long remaining = length;
+            boolean first = true;
             while (remaining > 0) {
                 int toRead = (int) Math.min(array.length, remaining);
                 ByteBuffer buf = ByteBuffer.wrap(array, 0, toRead);
                 int read = channel.read(buf);
                 if (read < 0) throw new java.io.EOFException("本地视频数据提前结束");
                 out.write(array, 0, read);
+                if (first) { out.flush(); first = false; }
                 remaining -= read;
             }
             out.flush();

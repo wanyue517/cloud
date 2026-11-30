@@ -49,6 +49,7 @@ services:
       CLOUD_STORAGE_ROOT: /app/data/objects
       CLOUD_UPLOAD_TEMP: /app/data/uploads
       CLOUD_PREVIEW_ROOT: /app/data/previews
+      CLOUD_PREVIEW_PROGRESSIVE_ENABLED: ${CLOUD_PREVIEW_PROGRESSIVE_ENABLED:-false}
       CLOUD_WORKER_TMP: /app/data/worker-tmp
       CLOUD_PREVIEW_GOTENBERG_URL: ${CLOUD_PREVIEW_GOTENBERG_URL:-http://gotenberg:3000}
       CLOUD_SEARCH_MEILI_URL: ${CLOUD_SEARCH_MEILI_URL:-http://meilisearch:7700}

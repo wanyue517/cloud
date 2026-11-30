@@ -409,7 +409,7 @@ export const mobileDriveApi = {
     }),
   videoSession: (spaceId: string, nodeId: string, versionId?: string, retry = false) =>
     request.post<import('@repo/drive-core/video-streaming').VideoStreamState>(
-      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/video/session`, undefined, { params: { versionId, retry } }),
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/video/session`, undefined, { params: { versionId, retry }, silent: true }),
   streamTicket: async (
     spaceId: string,
     nodeId: string,

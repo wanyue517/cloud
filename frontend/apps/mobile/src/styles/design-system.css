@@ -52,8 +52,11 @@
 .ios-list-group ul { border-radius:var(--m-radius-card) !important; }
 .ios-settings-row,.ios-settings-row a,.ios-settings-row button { min-height:var(--m-settings-row); }
 .ios-settings-row { font-size:var(--m-font-body); }
-.me-menu-group .ios-settings-row :is(button,a):active { background-color: transparent !important; }
-.me-menu-group .ios-settings-row :is(button,a) { -webkit-tap-highlight-color: transparent; }
+.me-menu-group .ios-settings-row :is(button,a) { -webkit-tap-highlight-color: transparent; transition: background-color 100ms ease; }
+.me-menu-group .ios-settings-row:not(.ios-settings-row-pressed) :is(button,a):is(:active,:hover) { background-color: transparent !important; }
+.me-menu-group .ios-settings-row.ios-settings-row-pressed :is(button,a) { background-color: var(--accent) !important; }
+.mobile-app .me-profile-button { -webkit-tap-highlight-color: transparent; transition: background-color 100ms ease, opacity 100ms ease; }
+.mobile-app .me-profile-button.me-profile-pressed { background-color: var(--accent); opacity: .85; }
 .ios-sheet .version-preview-button > span { width:var(--m-icon-visual); height:var(--m-icon-visual); }
 :is(.mobile-app,.ios-sheet) :is(.m-record,.m-record-row) :where(p).text-sm { font-size:var(--m-font-body); }
 :is(.mobile-app,.ios-sheet) :is(.m-record,.m-record-row) :where(p,span).text-xs { font-size:var(--m-font-meta); }

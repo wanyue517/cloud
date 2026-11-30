@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { kListItem } from 'konsta/vue'
+import { onDeactivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 const props = defineProps<{
   title?: string
@@ -11,10 +12,15 @@ const props = defineProps<{
   center?: boolean
 }>()
 const router = useRouter()
+const pressed = ref(false)
+const release = () => { pressed.value = false }
+onDeactivated(release)
+function press(event: PointerEvent) {
+  if (event.isPrimary && event.button === 0 && (props.to || props.isLink || props.clickable)) pressed.value = true
+}
 function navigate(event: MouseEvent) {
-  const target = event.currentTarget as HTMLElement | null
-  target?.blur()
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  release()
+  if (event.detail > 0) (event.target as HTMLElement | null)?.closest<HTMLElement>('button,a')?.blur()
   if (props.to) void router.push(props.to)
 }
 </script>
@@ -27,7 +33,12 @@ function navigate(event: MouseEvent) {
     :link="Boolean(to || isLink || clickable)"
     link-component="button"
     class="ios-settings-row"
+    :class="{ 'ios-settings-row-pressed': pressed }"
     media-class="ios-settings-media"
+    @pointerdown="press"
+    @pointerup="release"
+    @pointercancel="release"
+    @pointerleave="release"
     @click="navigate"
   >
     <template v-if="$slots.icon" #media

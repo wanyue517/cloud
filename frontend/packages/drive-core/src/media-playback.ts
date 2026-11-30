@@ -13,8 +13,10 @@ export function createMediaPlaybackSession(deps: {
   applyAddress: (address: PlaybackAddress, position: number, playing: boolean) => Promise<void>
   getPosition: () => number
   isPlaying: () => boolean
-  onFailure: (message: string) => void
+  onFailure: (message: string, reason?: 'network' | 'media' | 'timeout') => void
   onStartupTimeout?: () => void
+  /** Native clients may try the proxy before falling back to a compatibility asset. */
+  proxyBeforeStartupFallback?: boolean
   now?: () => number
   schedule?: (callback: () => void, ms: number) => unknown
   cancel?: (timer: unknown) => void
@@ -69,14 +71,16 @@ export function createMediaPlaybackSession(deps: {
       startupDeadline = schedule(() => {
         startupDeadline = undefined
         if (disposed || failed) return
-        if (deps.onStartupTimeout) deps.onStartupTimeout()
+        if (deps.proxyBeforeStartupFallback && current?.mode === 'DIRECT' && current.proxyFallbackAllowed && !forceProxy) {
+          void recover('timeout')
+        } else if (deps.onStartupTimeout) deps.onStartupTimeout()
         else void recover('timeout')
       }, 20_000)
       await deps.applyAddress(address, Number.isFinite(position) ? position : 0, playing)
       if (disposed) return
       renewal = schedule(() => { void load() }, Math.max(1000, expiresAt - now() - 60000))
     } catch (error) {
-      if (!disposed) fail(error instanceof Error ? error.message : '视频地址获取失败，请重试')
+      if (!disposed) fail(error instanceof Error ? error.message : '视频地址获取失败，请重试', 'network')
     } finally {
       busy = false
       if (recoveryPending) {
@@ -87,11 +91,11 @@ export function createMediaPlaybackSession(deps: {
     }
   }
 
-  function fail(message: string) {
+  function fail(message: string, reason?: 'network' | 'media' | 'timeout') {
     clearTimers()
     if (failed || disposed) return
     failed = true
-    deps.onFailure(message)
+    deps.onFailure(message, reason)
   }
 
   async function recover(reason: 'network' | 'media' | 'timeout' = 'media') {
@@ -112,7 +116,7 @@ export function createMediaPlaybackSession(deps: {
       await load()
       return
     }
-    fail(reason === 'media' ? '视频加载或解码失败，请重试；也可尝试兼容转码或下载原件' : '视频数据长时间未到达，请检查网络或存储连接后重试')
+    fail(reason === 'media' ? '视频加载或解码失败，请重试；也可尝试兼容转码或下载原件' : '视频数据长时间未到达，请检查网络或存储连接后重试', reason)
   }
 
   return {
