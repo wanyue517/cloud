@@ -11,7 +11,8 @@ import {
   CloudDownload,
   Download,
   File,
-  Folder,
+  LayoutGrid,
+  List,
   FolderPlus,
   Lock,
   Share2,
@@ -21,7 +22,8 @@ import { formatBytes, formatDateTime, formatRelativeTime } from '@repo/drive-cor
 import { resolvePreviewKind } from '@repo/drive-core/preview-registry'
 import { getAccessToken } from '@repo/session/auth'
 import { mobileShareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
-import { triggerBlobDownload } from '@/lib/file-actions'
+import { triggerBlobDownload, loadFileViewMode, type FileViewMode } from '@/lib/file-actions'
+import NodeThumb from '@/components/drive/NodeThumb.vue'
 import { fetchSpaces } from '@/stores/spaces'
 import { BottomSheet, EmptyState, ErrorState, SkeletonList } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
@@ -42,6 +44,18 @@ const verifyError = ref('')
 
 // Folder browsing state
 const folderNodes = ref<PublicNode[]>([])
+const viewMode = ref<FileViewMode>(loadFileViewMode())
+try {
+  const saved = localStorage.getItem('cloudlane.mobile.share.view')
+  if (saved === 'list' || saved === 'grid') viewMode.value = saved
+} catch { /* storage unavailable */ }
+function toggleViewMode() {
+  viewMode.value = viewMode.value === 'list' ? 'grid' : 'list'
+  try { localStorage.setItem('cloudlane.mobile.share.view', viewMode.value) } catch { /* storage unavailable */ }
+}
+function thumbNode(node: PublicNode) {
+  return { ...node, spaceId: '', nodeType: node.nodeType === 'FOLDER' ? 'FOLDER' as const : 'FILE' as const }
+}
 const folderLoading = ref(false)
 const breadcrumbs = ref<{ id: string; name: string }[]>([])
 
@@ -353,18 +367,18 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               在线预览
             </IosButton>
 
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid gap-2" :class="meta.allowDownload ? 'grid-cols-2' : 'grid-cols-1'">
               <IosButton
                 block
                 round
                 plain
                 type="primary"
-                :disabled="!meta.allowDownload"
+                v-if="meta.allowDownload"
                 @click="downloadItem({ id: meta.nodeId, name: meta.nodeName })"
               >
                 <span class="inline-flex items-center gap-1">
                   <Download :size="14" />
-                  <span>{{ meta.allowDownload ? '下载' : '禁止下载' }}</span>
+                  <span>下载</span>
                 </span>
               </IosButton>
               <IosButton block round plain type="primary" @click="startSaveToDrive()">
@@ -387,6 +401,9 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               {{ meta.expiresAt ? `有效期至 ${formatDateTime(meta.expiresAt)}` : '永久有效' }}
             </p>
           </div>
+          <button type="button" class="m-icon-action text-muted-foreground shrink-0" :aria-label="viewMode === 'list' ? '切换网格视图' : '切换列表视图'" @click="toggleViewMode">
+            <LayoutGrid v-if="viewMode === 'list'" :size="16" /><List v-else :size="16" />
+          </button>
           <IosButton size="small" round type="primary" @click="startSaveToDrive()">
             <span class="inline-flex items-center gap-1">
               <CloudDownload :size="14" />
@@ -412,35 +429,26 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 
         <SkeletonList v-if="folderLoading" :count="5" variant="records" />
         <EmptyState v-else-if="folderNodes.length === 0" title="当前共享目录为空" />
-        <div v-else class="m-record-list m-page pb-12">
-          <div
-            v-for="node in folderNodes"
-            :key="node.id"
-            class="m-record flex items-center gap-3 active:bg-accent/50"
-            @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)"
-          >
-            <span
-              class="flex h-10 w-10 items-center justify-center rounded-xl shrink-0"
-              :class="node.nodeType === 'FOLDER' ? 'bg-primary/10 text-primary' : 'bg-muted text-foreground'"
-            >
-              <Folder v-if="node.nodeType === 'FOLDER'" :size="20" />
-              <File v-else :size="20" />
-            </span>
+        <div v-else-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
+          <div v-for="node in folderNodes" :key="node.id" class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50" role="button" tabindex="0" :aria-label="node.name" @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)" @keydown.enter.self.prevent="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)">
+            <NodeThumb :node="thumbNode(node)" variant="list" public-share />
             <div class="flex-1 min-w-0">
-              <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
-              <p class="text-xs text-muted-foreground mt-0.5">
-                {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
-              </p>
+              <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
+              <p class="text-xs text-muted-foreground mt-0.5 truncate">{{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}</p>
             </div>
-            <button
-              v-if="node.nodeType === 'FILE' && meta.allowDownload"
-              type="button"
-              class="m-icon-action text-muted-foreground active:bg-accent shrink-0"
-              aria-label="下载"
-              @click.stop="downloadItem(node)"
-            >
-              <Download :size="16" />
-            </button>
+            <button v-if="node.nodeType === 'FILE' && meta.allowDownload" type="button" class="m-icon-action text-muted-foreground" aria-label="下载" @click.stop="downloadItem(node)"><Download :size="17" /></button>
+          </div>
+        </div>
+        <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
+          <div v-for="node in folderNodes" :key="node.id" class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none" :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'" role="button" tabindex="0" :aria-label="node.name" @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)" @keydown.enter.self.prevent="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)">
+            <div class="relative">
+              <NodeThumb :node="thumbNode(node)" variant="grid" aspect-ratio="4:3" public-share class="!rounded-none" />
+              <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white backdrop-blur-sm">{{ formatBytes(node.size) }}</span>
+              <button v-if="node.nodeType === 'FILE' && meta.allowDownload" type="button" class="absolute top-1 right-1 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/85 text-foreground shadow-xs" aria-label="下载" @click.stop="downloadItem(node)"><Download :size="14" /></button>
+            </div>
+            <div class="flex items-center gap-1 px-2.5 pb-2" :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'">
+              <div class="min-w-0 flex-1"><p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">{{ node.name }}</p></div>
+            </div>
           </div>
         </div>
       </div>
@@ -467,6 +475,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
             v-else-if="previewKind === 'video' && previewBlobUrl"
             :src="previewBlobUrl"
             controls
+            :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
             playsinline
             class="w-full max-h-[60vh] rounded-xl bg-black"
           />
@@ -487,19 +496,19 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
             class="text-xs font-mono whitespace-pre-wrap break-all rounded-xl bg-muted/50 p-3 max-h-[60vh] overflow-auto text-foreground"
           >{{ previewText }}</pre>
           <p v-else class="py-8 text-center text-xs text-muted-foreground">
-            该格式暂不支持公开页在线预览，可直接下载或转存至网盘查看。
+            该格式暂不支持公开页在线预览。
           </p>
 
-          <div class="grid grid-cols-2 gap-2 pt-1">
+          <div class="grid gap-2 pt-1" :class="meta?.allowDownload ? 'grid-cols-2' : 'grid-cols-1'">
             <IosButton
               block
               round
               plain
               type="primary"
-              :disabled="!meta?.allowDownload"
+              v-if="meta?.allowDownload"
               @click="downloadItem(previewItem)"
             >
-              {{ meta?.allowDownload ? '下载文件' : '禁止下载' }}
+              下载文件
             </IosButton>
             <IosButton block round type="primary" @click="startSaveToDrive(previewItem.id)">
               转存到网盘
