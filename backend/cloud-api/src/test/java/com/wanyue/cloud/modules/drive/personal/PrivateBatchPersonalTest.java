@@ -152,6 +152,67 @@ class PrivateBatchPersonalTest {
     }
 
     @Test
+    void favoritesOnlyReturnsExplicitlyStarredNodes() throws Exception {
+        var json = new tools.jackson.databind.json.JsonMapper();
+        String created = mvc.perform(post("/api/v1/spaces/" + personalSpace + "/folders")
+                        .header("Authorization", "Bearer " + token).contentType("application/json")
+                        .content("{\"name\":\"新建文件夹\",\"parentId\":0}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(created).get("data").get("id").asString();
+        String nodes = "/api/v1/spaces/" + personalSpace + "/nodes";
+        mvc.perform(get(nodes).param("favorites", "true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(put(nodes + "/" + id + "/favorite").param("enabled", "true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mvc.perform(get(nodes).param("favorites", "true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1));
+        mvc.perform(put(nodes + "/" + id + "/favorite").param("enabled", "false").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mvc.perform(get(nodes).param("favorites", "true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
+    void copyingPrivateFolderAsHiddenProtectsTheEntireSubtree() throws Exception {
+        var json = new tools.jackson.databind.json.JsonMapper();
+        String privateSpace = drive.createSpace(alice, new DriveModels.SpaceInput("私密", "", "#ef4444", 1L, "", "PRIVATE"));
+        String unlock = mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", "Bearer " + token)
+                        .contentType("application/json").content("{\"password\":\"Vault#2026\",\"idleMinutes\":10}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String vault = json.readTree(unlock).get("data").get("privateToken").asString();
+        String folders = "/api/v1/spaces/" + privateSpace + "/folders";
+        String folderJson = mvc.perform(post(folders).header("Authorization", "Bearer " + token).header("X-Private-Token", vault)
+                        .contentType("application/json").content("{\"name\":\"private-folder\",\"parentId\":0}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        var folder = json.readTree(folderJson).get("data");
+        String id = folder.get("id").asString();
+        long revision = folder.get("revision").asLong();
+        mvc.perform(post(folders).header("Authorization", "Bearer " + token).header("X-Private-Token", vault)
+                        .contentType("application/json").content("{\"name\":\"child\",\"parentId\":\"" + id + "\"}"))
+                .andExpect(status().isOk());
+        String transfer = "/api/v1/spaces/" + privateSpace + "/nodes/" + id + "/transfer";
+        String body = "{\"targetSpaceId\":\"" + personalSpace + "\",\"targetParentId\":0,\"mode\":\"COPY\",\"revision\":" + revision;
+        mvc.perform(post(transfer).header("Authorization", "Bearer " + token).header("X-Private-Token", vault)
+                        .contentType("application/json").content(body + "}"))
+                .andExpect(status().isConflict());
+        String copied = mvc.perform(post(transfer).header("Authorization", "Bearer " + token).header("X-Private-Token", vault)
+                        .contentType("application/json").content(body + ",\"privacyMode\":\"HIDDEN\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.hidden").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String copyId = json.readTree(copied).get("data").get("id").asString();
+        String nodes = "/api/v1/spaces/" + personalSpace + "/nodes";
+        mvc.perform(get(nodes).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(get(nodes).param("hidden", "true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isLocked());
+        mvc.perform(get(nodes).param("parentId", copyId).param("hidden", "true")
+                        .header("Authorization", "Bearer " + token).header("X-Private-Token", vault))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].hidden").value(true));
+        mvc.perform(get("/api/v1/spaces/" + privateSpace + "/nodes").header("Authorization", "Bearer " + token).header("X-Private-Token", vault))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.items[0].id").value(id)).andExpect(jsonPath("$.data.items[0].hidden").value(false));
+    }
+
+    @Test
     void hiddenFilesBatchZipPreferencesAndRecentAccessWork() throws Exception {
         var f1 = new MockMultipartFile("file", "a.txt", "text/plain", "AAA".getBytes(StandardCharsets.UTF_8));
         var f2 = new MockMultipartFile("file", "b.txt", "text/plain", "BBB".getBytes(StandardCharsets.UTF_8));

@@ -176,10 +176,11 @@ async function selectPrivateAction(action: MobileActionItem) {
       case 'download': operationBusy.value = true; await downloadNode(node); showToast('下载已交付保存'); return
       case 'rename': renameOpen.value = true; return
       case 'versions': versionsOpen.value = true; return
-      case 'detail':
-        detailPath.value = (await mobileDriveApi.ancestors(node.spaceId, node.id)).filter(n => n.id !== node.id)
-        if (hasVaultToken() && operationNode.value?.id === node.id) detailOpen.value = true
+      case 'detail': {
+        const path = (await mobileDriveApi.ancestors(node.spaceId, node.id)).filter(n => n.id !== node.id)
+        if (hasVaultToken() && operationNode.value?.id === node.id) { detailPath.value = path; detailOpen.value = true }
         return
+      }
       case 'move': case 'copy': {
         operationBusy.value = true
         const spaces = await mobileDriveApi.spaces()
@@ -234,7 +235,10 @@ async function executePrivateTransfer(privacy: 'PRESERVE' | 'HIDDEN' | 'NORMAL')
     pendingTarget.value = null
     showToast(transferMode.value === 'MOVE' ? '已移动' : '已复制')
     await refreshPrivate()
-  } catch (error) { privateError(error, '移动或复制失败') }
+  } catch (error) {
+    privateError(error, '移动或复制失败')
+    if (hasVaultToken() && operationNode.value?.id === node.id) pickerOpen.value = true
+  }
   finally { operationBusy.value = false }
 }
 function selectPrivacy(action: MobileActionItem) {
@@ -419,6 +423,7 @@ function exitSpaceBrowser() {
 }
 
 function openPrivateNode(node: DriveNode) {
+  if (!hasVaultToken() || !unlocked.value) return
   if (node.nodeType === 'FOLDER' && activeSpace.value) {
     folderTrail.value = [...folderTrail.value, { id: node.id, name: node.name }]
     void loadPrivateSpaceNodes(activeSpace.value, node.id)

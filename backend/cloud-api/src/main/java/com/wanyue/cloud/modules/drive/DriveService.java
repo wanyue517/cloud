@@ -277,6 +277,7 @@ public class DriveService {
     public List<Node> ancestorsForUser(long user, long space, long node) {
         NodeAccess access = resolveNodeAccess(user, space, node, false, false);
         List<Node> full = ancestors(space, node);
+        for (Node ancestor : full) requireHiddenRead(user, space, ancestor);
         if (access.sharedRootId() == null) return full;
         String rootStr = String.valueOf(access.sharedRootId());
         for (int i = 0; i < full.size(); i++) {
@@ -318,8 +319,13 @@ public class DriveService {
         return stats(user, space, parent, hidden, false);
     }
     public DirectoryStats stats(long user, long space, long parent, boolean hidden, boolean includeSubdirs) {
-        resolveNodeAccess(user, space, parent, false, false);
+        NodeAccess nodeAccess = resolveNodeAccess(user, space, parent, false, false);
         parent(space, parent);
+        if (parent > 0) requireHiddenRead(user, space, getNode(space, parent, false));
+        if (hidden && !"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) {
+            if (!"OWNER".equals(nodeAccess.role()) || nodeAccess.sharedRootId() != null) throw BizException.notFound("无权查看隐藏项");
+            requireVaultSession(user);
+        }
         List<Map<String, Object>> rows;
         if (includeSubdirs) {
             if (parent == 0) {
@@ -371,6 +377,7 @@ public class DriveService {
     }
     public Page list(long user,long space,long parent,int page,int size,boolean folders,boolean trash,String query,String sort,boolean hidden,boolean favorites,String category) {
         NodeAccess nodeAccess = resolveNodeAccess(user, space, parent, false, false);
+        if (parent > 0) requireHiddenRead(user, space, getNode(space, parent, false));
         if (nodeAccess.sharedRootId() != null && (trash || favorites)) {
             throw BizException.notFound("空间不存在或无权访问");
         }
@@ -452,7 +459,7 @@ public class DriveService {
     @Transactional
     public Node change(long user,long space,long id,ChangeInput input) {
         requireIndependentNode(id);
-        access(user,space,true); Node n=getNode(space,id,false); parent(space,input.parentId()); validName(input.name());
+        access(user,space,true); Node n=getNode(space,id,false); requireHiddenRead(user, space, n); parent(space,input.parentId()); validName(input.name());
         List<Node> path=ancestors(space,input.parentId());
         if(path.stream().anyMatch(a->a.id().equals(n.id()))) throw BizException.conflict("不能将目录移动到自身或子目录");
         boolean parentChanged = !n.parentId().equals(String.valueOf(input.parentId()));
@@ -482,10 +489,11 @@ public class DriveService {
         if (exportPrivate && "PRESERVE".equals(privacy)) throw BizException.conflict("移出私密空间必须明确选择隐藏或普通");
         if (!exportPrivate && !"PRESERVE".equals(privacy)) throw BizException.conflict("仅移出私密空间时可设置目标可见性");
         boolean hideExport = exportPrivate && "HIDDEN".equals(privacy);
+        boolean normalExport = exportPrivate && "NORMAL".equals(privacy);
         if (hideExport && (!"PERSONAL".equals(targetKind) || !"OWNER".equals(resolveSpaceRole(user, targetSpace, false))))
             throw BizException.conflict("隐藏文件只能移入本人普通个人空间");
         if (exportPrivate) requireVaultSession(user);
-        if (source.hidden() && !"PRIVATE".equals(sourceKind)) requireVaultSession(user);
+        requireHiddenRead(user, sourceSpace, source);
         if (targetAncestors.stream().anyMatch(Node::hidden) && !"PRIVATE".equals(targetKind))
             throw BizException.conflict("请先选择非隐藏目标目录");
         if (sourceSpace != targetSpace && "SHARED".equals(targetKind)) {
@@ -538,6 +546,7 @@ public class DriveService {
                         + "WHERE a.descendant_id=? AND d.ancestor_id=?",
                         targetSpace, targetSpace, targetSpace, targetParent, id);
             }
+            if (normalExport) db.update("UPDATE file_node SET hidden=FALSE WHERE space_id=? AND (id=? OR live_photo_owner_id=?)", targetSpace, id, id);
             for (long nodeId : subtreeIds) {
                 enqueueSearchEvent(hideExport || "PRIVATE".equals(targetKind) ? "DELETE" : "UPSERT", targetSpace, nodeId, null);
             }
@@ -545,7 +554,7 @@ public class DriveService {
         }
         // COPY 模式：深拷贝子树节点并复用不可变物理对象（blob_object）
         unique(targetSpace, targetParent, source.name(), 0);
-        long copiedRootId = copySubtree(user, sourceSpace, targetSpace, id, targetParent, hideExport, "PRIVATE".equals(targetKind));
+        long copiedRootId = copySubtree(user, sourceSpace, targetSpace, id, targetParent, hideExport, normalExport, "PRIVATE".equals(targetKind));
         return getNode(targetSpace, copiedRootId, false);
     }
 
@@ -624,7 +633,7 @@ public class DriveService {
         copyLivePhotoPairs(targetUser, idMap, versionMap);
         return getNode(targetSpace, idMap.get(sourceRootId), false);
     }
-    private long copySubtree(long user, long sourceSpace, long targetSpace, long sourceId, long targetParentId, boolean hideExport, boolean privateTarget) {
+    private long copySubtree(long user, long sourceSpace, long targetSpace, long sourceId, long targetParentId, boolean hideExport, boolean normalExport, boolean privateTarget) {
         var subtreeRows = db.queryForList(
                 "SELECT n.id, n.parent_id, n.node_type, n.name, n.hidden, n.current_version_id, n.live_photo_owner_id, c.depth "
                         + "FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
@@ -642,6 +651,7 @@ public class DriveService {
             String nodeType = String.valueOf(row.get("node_type"));
             String name = String.valueOf(row.get("name"));
             boolean hidden = hideExport || Boolean.TRUE.equals(row.get("hidden")) || (row.get("hidden") instanceof Number number && number.intValue() != 0);
+            if (normalExport && (oldId == sourceId || (row.get("live_photo_owner_id") instanceof Number owner && owner.longValue() == sourceId))) hidden = false;
             Long newVersionId = null;
 
             if ("FILE".equals(nodeType) && row.get("current_version_id") != null) {
@@ -696,7 +706,7 @@ public class DriveService {
     @Transactional
     public void trash(long user,long space,long id,long revision) {
         requireIndependentNode(id);
-        access(user,space,true); Node n=getNode(space,id,false);
+        access(user,space,true); Node n=getNode(space,id,false); requireHiddenRead(user, space, n);
         if(n.revision()!=revision) throw BizException.conflict("文件已被修改，请刷新重试");
         // A recursive result is materialized before changing the tree, preserving earlier trash batches.
         var ids=db.queryForList("WITH RECURSIVE tree AS (SELECT id FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NULL UNION ALL SELECT n.id FROM file_node n JOIN tree t ON n.parent_id=t.id WHERE n.space_id=? AND n.deleted_at IS NULL) SELECT id FROM tree",Long.class,id,space,space);
@@ -709,7 +719,7 @@ public class DriveService {
     @Transactional
     public void restore(long user,long space,long id) {
         requireIndependentNode(id);
-        access(user,space,true); Node n=getNode(space,id,true);
+        access(user,space,true); Node n=getNode(space,id,true); requireHiddenRead(user, space, n);
         long batch=db.queryForObject("SELECT deleted_batch FROM file_node WHERE id=?",Long.class,id);
         if(batch!=id) throw BizException.conflict("请先恢复被删除的上级文件夹");
         parent(space,Long.parseLong(n.parentId()));
@@ -1073,7 +1083,7 @@ public class DriveService {
         return (len - i < expected) ? i : len;
     }
     public List<Version> versions(long user,long space,long id) {
-        resolveNodeAccess(user, space, id, false, false); getNode(space,id,false);
+        resolveNodeAccess(user, space, id, false, false); requireHiddenRead(user, space, getNode(space,id,false));
         return db.query("SELECT v.*,b.size_bytes,COALESCE(u.display_name,'') created_by_name FROM file_version v "
                         + "JOIN blob_object b ON b.id=v.blob_id LEFT JOIN sys_user u ON u.id=v.created_by "
                         + "WHERE v.file_id=? ORDER BY v.version_number DESC",
@@ -1085,7 +1095,7 @@ public class DriveService {
     @Transactional
     public Node restoreVersion(long user,long space,long id,long version,long revision) {
         requireIndependentNode(id);
-        access(user,space,true); Node n=getNode(space,id,false);
+        access(user,space,true); Node n=getNode(space,id,false); requireHiddenRead(user, space, n);
         if(n.revision()!=revision) throw BizException.conflict("文件版本已变更");
         var rows=db.queryForList("SELECT blob_id,mime_type FROM file_version WHERE id=? AND file_id=?",version,id);
         if(rows.isEmpty()) throw BizException.notFound("版本不存在");
