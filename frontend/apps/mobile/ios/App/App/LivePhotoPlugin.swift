@@ -18,8 +18,20 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise)
     ]
+    @objc func setPrivacyProtection(_ call: CAPPluginCall) {
+        UserDefaults.standard.set(call.getBool("enabled") ?? true, forKey: SceneDelegate.protectionKey)
+        call.resolve()
+    }
+    @objc func privacyReady(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            (self.bridge?.viewController?.view.window?.windowScene?.delegate as? SceneDelegate)?.acknowledgePrivacyReady()
+            call.resolve()
+        }
+    }
     private var exportCall: CAPPluginCall?
     private var pickerCall: CAPPluginCall?
 

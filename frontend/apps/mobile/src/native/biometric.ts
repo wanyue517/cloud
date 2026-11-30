@@ -1,3 +1,5 @@
+import { syncNativePrivacy } from './privacy'
+
 export type BiometryKind = 'face' | 'fingerprint' | 'platform' | 'none'
 
 export interface BiometricAvailability {
@@ -51,6 +53,7 @@ export function saveSecurityLockPrefs(next: Partial<SecurityLockPrefs>): Securit
   } catch {
     // ignore storage errors
   }
+  void syncNativePrivacy(merged.backgroundBlurEnabled || merged.appStartupLockEnabled)
   return merged
 }
 

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { hasVaultToken, clearPrivateSpaceToken, onPrivateSessionChange } from '@repo/session/private-session'
+import { acknowledgeNativePrivacy, syncNativePrivacy } from '@/native/privacy'
 import IosButton from '@/components/ios/IosButton.vue'
 import { Fingerprint, Lock, ShieldCheck } from '@lucide/vue'
 import { getAccessToken } from '@repo/session/auth'
@@ -15,7 +17,7 @@ import {
 } from '@/native'
 
 const privacyBlurActive = ref(false)
-const startupLocked = ref(false)
+const startupLocked = ref(Boolean(loadSecurityLockPrefs().appStartupLockEnabled && getAccessToken()))
 const biometricInfo = ref<BiometricAvailability>({
   available: false,
   biometryType: 'none',
@@ -26,6 +28,18 @@ const verifying = ref(false)
 const errorText = ref('')
 
 let stopStateWatch: (() => void) | null = null
+let stopPrivateWatch: (() => void) | undefined
+let wasInactive = false
+function updateNativePolicy() { const p = loadSecurityLockPrefs(); void syncNativePrivacy(p.backgroundBlurEnabled || p.appStartupLockEnabled) }
+async function onActive() {
+  if (wasInactive && loadSecurityLockPrefs().appStartupLockEnabled && getAccessToken()) startupLocked.value = true
+  wasInactive = false
+  privacyBlurActive.value = false
+  // Expiry is checked before uncovering; private sessions are locked on background.
+  hasVaultToken()
+  await nextTick()
+  await acknowledgeNativePrivacy()
+}
 
 async function tryBiometricUnlock() {
   errorText.value = ''
@@ -54,40 +68,39 @@ async function handlePasswordUnlock() {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (!mobileCapabilities.appSecurityShield) return
-  biometricInfo.value = await checkBiometricAvailability()
-  const prefs = loadSecurityLockPrefs()
-
-  if (prefs.appStartupLockEnabled && getAccessToken()) {
-    startupLocked.value = true
-  }
-
+  updateNativePolicy()
+  stopPrivateWatch = onPrivateSessionChange(updateNativePolicy)
+  window.addEventListener('cloudlane-native-active', onActive)
   stopStateWatch = onAppStateChange((isActive) => {
+    if (isActive) { void onActive(); return }
+    wasInactive = true
     const latest = loadSecurityLockPrefs()
-    if (!isActive) {
-      if (latest.backgroundBlurEnabled) {
-        privacyBlurActive.value = true
-      }
-      if (latest.appStartupLockEnabled && getAccessToken()) {
-        startupLocked.value = true
-      }
-    } else {
-      privacyBlurActive.value = false
+    privacyBlurActive.value = latest.backgroundBlurEnabled || latest.appStartupLockEnabled || hasVaultToken()
+    if (latest.appStartupLockEnabled && getAccessToken()) startupLocked.value = true
+    if (hasVaultToken()) {
+      // Local lock is immediate; server revocation is best-effort before suspension.
+      clearPrivateSpaceToken()
+      void mobileDriveApi.lockVault().catch(() => {})
     }
   })
+  void checkBiometricAvailability().then(info => { biometricInfo.value = info })
+  void onActive()
 })
-
 onBeforeUnmount(() => {
   stopStateWatch?.()
+  stopPrivateWatch?.()
+  window.removeEventListener('cloudlane-native-active', onActive)
 })
 </script>
 
 <template>
+  <Teleport to="body">
   <!-- 后台防偷窥高斯模糊遮罩 -->
   <div
     v-if="privacyBlurActive"
-    class="fixed inset-0 z-[9998] flex flex-col items-center justify-center bg-background/85 backdrop-blur-2xl select-none"
+    class="fixed inset-0 z-[2147483647] flex flex-col items-center justify-center bg-background select-none"
     aria-label="后台隐私保护遮罩"
   >
     <span class="flex h-16 w-16 items-center justify-center rounded-3xl bg-primary/15 text-primary shadow-md">
@@ -99,7 +112,7 @@ onBeforeUnmount(() => {
   <!-- 应用启动锁界面（生物识别优先，失败/取消平滑降级密码输入） -->
   <div
     v-else-if="startupLocked"
-    class="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-background px-6"
+    class="fixed inset-0 z-[2147483646] flex flex-col items-center justify-center bg-background px-6"
     role="dialog"
     aria-modal="true"
     aria-label="应用安全锁"
@@ -156,4 +169,5 @@ onBeforeUnmount(() => {
       </form>
     </div>
   </div>
+  </Teleport>
 </template>

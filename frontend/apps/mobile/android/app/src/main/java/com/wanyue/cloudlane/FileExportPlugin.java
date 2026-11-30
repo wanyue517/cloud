@@ -16,6 +16,20 @@ import java.util.UUID;
 
 @CapacitorPlugin(name = "FileExport")
 public class FileExportPlugin extends Plugin {
+    @PluginMethod public void setPrivacyProtection(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            ((MainActivity)getActivity()).setPrivacyProtection(call.getBoolean("enabled", true));
+            call.resolve();
+        });
+    }
+
+    @PluginMethod public void privacyReady(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            ((MainActivity)getActivity()).acknowledgePrivacyReady();
+            call.resolve();
+        });
+    }
+
     private File source(PluginCall call) throws Exception {
         String session = call.getString("sessionId");
         String name = call.getString("filename");

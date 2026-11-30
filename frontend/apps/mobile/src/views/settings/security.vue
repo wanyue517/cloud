@@ -142,8 +142,8 @@ function clientBadge(clientType: string): string {
 
         <div class="flex items-center justify-between gap-3 py-1">
           <div class="min-w-0">
-            <p class="text-sm font-medium text-foreground">后台防偷窥高斯模糊遮罩</p>
-            <p class="text-xs text-muted-foreground">切换后台或截屏缩略图时自动模糊页面内容</p>
+            <p class="text-sm font-medium text-foreground">后台隐私保护</p>
+            <p class="text-xs text-muted-foreground">切换后台时使用原生不透明遮罩；旧版 Android 开启后也会限制截图。</p>
           </div>
           <IosSwitch
             :model-value="lockPrefs.backgroundBlurEnabled"
