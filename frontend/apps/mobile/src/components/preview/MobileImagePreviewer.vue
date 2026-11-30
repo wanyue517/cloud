@@ -3,6 +3,12 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
+import { cachedNodeThumbnail } from '@/lib/thumb-cache'
+import { imagePreviewCache } from '@/lib/image-preview-cache'
+import { getServerOrigin } from '@/native/server-config'
+import { userState } from '@/stores/user'
+import { networkStatus } from '@/lib/network'
+import { RequestError } from '@repo/session/request'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { kPreloader } from 'konsta/vue'
 
@@ -13,6 +19,8 @@ const props = withDefaults(
     hasPrev?: boolean
     hasNext?: boolean
     chromeVisible?: boolean
+    privateMode?: boolean
+    neighbors?: DriveNode[]
   }>(),
   { chromeVisible: true },
 )
@@ -28,23 +36,43 @@ const imgRef = ref<HTMLImageElement | null>(null)
 const loading = ref(true)
 const errorText = ref('')
 const imageUrl = ref<string | null>(null)
-const retiredUrls = new Map<string, ReturnType<typeof setTimeout>>()
-// Viewer-scoped only: private photos must never enter a persistent cache.
-const previewBlobs = new Map<string, Blob>()
-let previewBytes = 0
 let imageAbort: AbortController | undefined
-function rememberPreview(key: string, blob: Blob) {
-  if (blob.size > 16 * 1024 * 1024) return
-  const previous = previewBlobs.get(key)
-  if (previous) previewBytes -= previous.size
-  previewBlobs.delete(key)
-  previewBlobs.set(key, blob)
-  previewBytes += blob.size
-  while (previewBlobs.size > 8 || previewBytes > 16 * 1024 * 1024) {
-    const oldest = previewBlobs.keys().next().value
-    if (oldest === undefined) break
-    previewBytes -= previewBlobs.get(oldest)!.size
-    previewBlobs.delete(oldest)
+let prefetchAbort: AbortController | undefined
+const originalRequested = ref(false)
+const originalReady = ref(false)
+const liveInspectReady = ref(false)
+const isJpeg = (node: DriveNode) => node.mimeType?.toLowerCase() === 'image/jpeg' && /\.jpe?g$/i.test(node.name)
+const canViewOriginal = computed(() => isJpeg(props.node) && props.node.size > 512 * 1024 && !originalReady.value)
+function cacheKey(node: DriveNode, version?: string) {
+  const user = userState.profile?.id
+  if (props.privateMode || node.hidden || !user || !isJpeg(node)) return undefined
+  return JSON.stringify([getServerOrigin(), user, node.spaceId, node.id, version ?? node.currentVersionId ?? node.revision, 'screen'])
+}
+function replaceImage(blob: Blob) {
+  const previous = imageUrl.value
+  imageUrl.value = URL.createObjectURL(blob)
+  if (previous) URL.revokeObjectURL(previous)
+}
+async function fetchScreen(node: DriveNode, version: string | undefined, signal: AbortSignal): Promise<Blob> {
+  return isJpeg(node) ? mobileDriveApi.screenImage(node, version, signal) : mobileDriveApi.imagePreview(node, version, signal)
+}
+async function prefetchNeighbors() {
+  prefetchAbort?.abort()
+  if (!networkStatus.online || networkStatus.saveData || networkStatus.kind === 'cellular') return
+  const abort = new AbortController()
+  prefetchAbort = abort
+  const generation = imagePreviewCache.generation()
+  for (const node of props.neighbors ?? []) {
+    if (abort.signal.aborted) break
+    if (node.spaceId !== props.node.spaceId || !isJpeg(node)) continue
+    const version = node.currentVersionId ?? undefined
+    const key = cacheKey(node, version)
+    if (!key || imagePreviewCache.get(key)) continue
+    try {
+      if (!await mobileDriveApi.imageCacheAllowed(node, version, abort.signal)) continue
+      const blob = await fetchScreen(node, version, abort.signal)
+      if (!abort.signal.aborted) imagePreviewCache.set(key, blob, generation)
+    } catch { /* speculative loading must not interrupt the current image */ }
   }
 }
 
@@ -80,15 +108,8 @@ function clearSingleTapTimer() {
 }
 
 function revokeCurrentUrl() {
-  if (imageUrl.value) {
-    URL.revokeObjectURL(imageUrl.value)
-    imageUrl.value = null
-  }
-  for (const [url, timer] of retiredUrls) {
-    clearTimeout(timer)
-    URL.revokeObjectURL(url)
-  }
-  retiredUrls.clear()
+  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
+  imageUrl.value = null
 }
 
 function resetTransform() {
@@ -114,47 +135,70 @@ function clampOffsets(nextScale: number, rawX: number, rawY: number): [number, n
   return [Math.min(maxX, Math.max(-maxX, rawX)), Math.min(maxY, Math.max(-maxY, rawY))]
 }
 
-async function loadImage() {
+async function loadImage(original = false) {
   const seq = ++loadSeq
   imageAbort?.abort()
+  prefetchAbort?.abort()
   const abort = new AbortController()
   imageAbort = abort
   loading.value = true
   errorText.value = ''
-  clearSingleTapTimer()
-  resetTransform()
+  originalRequested.value = original
+  if (!original) {
+    originalReady.value = false
+    liveInspectReady.value = false
+    clearSingleTapTimer()
+    resetTransform()
+    revokeCurrentUrl()
+  }
+  const node = props.node
+  const version = props.versionId ?? node.currentVersionId ?? undefined
+  const key = cacheKey(node, version)
+  const generation = imagePreviewCache.generation()
+  if (!original && !props.privateMode && !node.hidden && (!props.versionId || props.versionId === node.currentVersionId)) {
+    const thumbnail = cachedNodeThumbnail(node)
+    if (thumbnail) replaceImage(thumbnail)
+  }
   try {
-    const node = props.node
-    const version = props.versionId ?? node.currentVersionId ?? undefined
-    const key = `${node.spaceId}:${node.id}:${version ?? node.revision}`
-    const blob = previewBlobs.get(key) ?? await mobileDriveApi.imagePreview(node, version, abort.signal)
-    if (seq !== loadSeq) return
-    rememberPreview(key, blob)
+    let blob: Blob | undefined
+    if (!original && key) {
+      const cached = imagePreviewCache.get(key)
+      if (cached) {
+        if (await mobileDriveApi.imageCacheAllowed(node, version, abort.signal)) blob = cached
+        else imagePreviewCache.remove(key)
+      }
+    }
+    if (!blob) blob = original
+      ? await mobileDriveApi.imagePreview(node, version, abort.signal)
+      : await fetchScreen(node, version, abort.signal)
+    if (seq !== loadSeq || abort.signal.aborted) return
     const url = URL.createObjectURL(blob)
     try {
       const decoded = new Image()
       decoded.src = url
       await decoded.decode()
-      if (seq !== loadSeq) {
-        URL.revokeObjectURL(url)
-        return
-      }
+      if (seq !== loadSeq || abort.signal.aborted) return
       const previous = imageUrl.value
       imageUrl.value = url
-      if (previous)
-        retiredUrls.set(
-          previous,
-          setTimeout(() => {
-            URL.revokeObjectURL(previous)
-            retiredUrls.delete(previous)
-          }, 400),
-        )
-    } catch (error) {
-      URL.revokeObjectURL(url)
-      throw error
+      if (previous) URL.revokeObjectURL(previous)
+      originalReady.value = original || !canViewOriginal.value
+      liveInspectReady.value = true
+      if (!original && key && !imagePreviewCache.get(key)) {
+        const loaded = blob
+        void mobileDriveApi.imageCacheAllowed(node, version, abort.signal).then(allowed => {
+          if (allowed && !abort.signal.aborted) imagePreviewCache.set(key, loaded, generation)
+        }).catch(() => undefined)
+      }
+      if (!original && !props.privateMode && !props.versionId) void prefetchNeighbors()
+    } finally {
+      if (imageUrl.value !== url) URL.revokeObjectURL(url)
     }
   } catch (err) {
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq || abort.signal.aborted) return
+    if (err instanceof RequestError && [401, 403, 404].some(status => status === err.httpStatus || status === err.code)) {
+      revokeCurrentUrl()
+      if (key) imagePreviewCache.remove(key)
+    }
     errorText.value = normalizeErrorMessage(err, '加载图片失败')
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -162,18 +206,15 @@ async function loadImage() {
 }
 
 watch(
-  () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId] as const,
-  () => {
-    void loadImage()
-  },
+  () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId, props.node.revision, props.node.hidden, props.privateMode] as const,
+  () => { void loadImage() },
   { immediate: true },
 )
 
 onBeforeUnmount(() => {
   loadSeq += 1
   imageAbort?.abort()
-  previewBlobs.clear()
-  previewBytes = 0
+  prefetchAbort?.abort()
   clearSingleTapTimer()
   revokeCurrentUrl()
 })
@@ -372,28 +413,27 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom })
   >
     <div class="viewer-image-canvas relative flex min-h-0 w-full items-center justify-center">
       <div
-        v-if="loading"
+        v-if="loading && !imageUrl"
         role="status"
         class="absolute z-10 flex flex-col items-center gap-3 rounded-2xl bg-black/50 p-4 text-white/80 text-sm"
       >
         <k-preloader class="!h-7 !w-7" />
-        正在加载原图…
+        正在加载图片…
       </div>
 
-      <div v-if="errorText" class="px-6 text-center text-white/85 space-y-3" @click.stop>
+      <div v-if="errorText" class="absolute z-10 rounded-xl bg-black/65 p-4 text-center text-white/85 space-y-3" @click.stop>
         <p class="text-sm">{{ errorText }}</p>
         <button
           type="button"
           class="min-h-11 rounded-full bg-white/15 px-5 py-2 text-sm text-white"
-          @click="loadImage"
+          @click="loadImage(originalRequested)"
         >
           重试
         </button>
       </div>
 
-      <Transition name="viewer-image">
-        <img
-          v-if="imageUrl && !errorText"
+      <img
+          v-if="imageUrl"
           :key="imageUrl"
           ref="imgRef"
           :src="imageUrl"
@@ -403,10 +443,17 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom })
           :style="imageStyle"
           draggable="false"
         />
-      </Transition>
     </div>
 
+    <button v-if="canViewOriginal && imageUrl && chromeVisible && !errorText"
+      type="button" :disabled="loading"
+      class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full bg-black/65 px-4 py-2 text-xs text-white disabled:opacity-70"
+      @click.stop="loadImage(true)" @touchstart.stop @touchend.stop>
+      {{ loading ? '正在加载高清图…' : '查看原图' }}
+    </button>
     <LivePhotoOverlay
+      :enabled="liveInspectReady"
+      defer-playback
       :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
       :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
       :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"

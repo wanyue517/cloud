@@ -43,11 +43,23 @@ let ephemeralObjectUrl: string | null = null
 let thumbnailRetry: ReturnType<typeof setTimeout> | undefined
 let thumbnailAttempts = 0
 let disposed = false
+let loadSequence = 0
 
 async function fetchThumbnail(width: number) {
   const node = props.node
-  const blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, width, node.currentVersionId ?? undefined)
-  if (disposed || node.id !== props.node.id || node.currentVersionId !== props.node.currentVersionId) return null
+  let blob: Blob | null
+  try {
+    blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, width, node.currentVersionId ?? undefined)
+  } catch (error) {
+    // Busy, timeout and network failures are temporary; retry with a small bounded backoff.
+    const status = (error as { httpStatus?: number })?.httpStatus
+    if ((!status || status === 429 || status === 503) && !disposed && node === props.node && ++thumbnailAttempts < 4) {
+      clearTimeout(thumbnailRetry)
+      thumbnailRetry = setTimeout(() => { void loadThumb() }, 1500 * thumbnailAttempts)
+    }
+    return null
+  }
+  if (disposed || node.spaceId !== props.node.spaceId || node.id !== props.node.id || node.currentVersionId !== props.node.currentVersionId) return null
   if (blob && blob.size === 0 && ++thumbnailAttempts < 10) {
     clearTimeout(thumbnailRetry)
     thumbnailRetry = setTimeout(() => { void loadThumb() }, 3000)
@@ -113,11 +125,12 @@ const iconMeta = computed(() => {
 
 async function loadThumb() {
   if (!canThumb.value || !visible.value) return
+  const sequence = ++loadSequence
   const width = getMobileThumbWidth(networkPrefs, networkStatus)
   if (props.ephemeral) {
     try {
       const blob = await fetchThumbnail(width)
-      if (blob && blob.size > 0) {
+      if (!disposed && sequence === loadSequence && blob && blob.size > 0) {
         revokeEphemeralUrl()
         ephemeralObjectUrl = URL.createObjectURL(blob)
         thumbUrl.value = ephemeralObjectUrl
@@ -141,7 +154,7 @@ async function loadThumb() {
       return null
     }
   })
-  if (url) thumbUrl.value = url
+  if (!disposed && sequence === loadSequence && url) thumbUrl.value = url
 }
 
 onMounted(() => {
@@ -166,8 +179,9 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.node.id, props.node.revision, props.node.currentVersionId],
+  () => [props.node.spaceId, props.node.id, props.node.revision, props.node.currentVersionId, props.ephemeral],
   () => {
+    loadSequence++
     clearTimeout(thumbnailRetry)
     thumbnailAttempts = 0
     revokeEphemeralUrl()

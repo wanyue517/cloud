@@ -37,6 +37,19 @@ public class LivePhotoController {
         return partResponse(part, false);
     }
 
+    @GetMapping("/cache-allowed")
+    public R<Boolean> cacheAllowed(Authentication auth, @PathVariable long space, @PathVariable long id,
+            @RequestParam(required = false) Long versionId) {
+        return R.ok(service.cacheAllowed(((UserIdPrincipal) auth.getPrincipal()).userId(), space, id, versionId));
+    }
+
+    @GetMapping("/screen")
+    public ResponseEntity<StreamingResponseBody> screenImage(Authentication auth, @PathVariable long space, @PathVariable long id,
+            @RequestParam(required = false) Long versionId) throws IOException {
+        var preview = service.screenImage(((UserIdPrincipal) auth.getPrincipal()).userId(), space, id, versionId);
+        return preview.isPresent() ? partResponse(preview.get(), true) : imagePreview(auth, space, id, versionId);
+    }
+
     @GetMapping("/image")
     public ResponseEntity<StreamingResponseBody> imagePreview(Authentication auth, @PathVariable long space, @PathVariable long id,
             @RequestParam(required = false) Long versionId) throws IOException {

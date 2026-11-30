@@ -213,6 +213,10 @@ export interface ArchiveListing {
 }
 
 export const mobileDriveApi = {
+  screenImage: (node: DriveNode, versionId?: string, signal?: AbortSignal) =>
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/screen`, { versionId }, { silent: true, timeout: 60_000, signal }),
+  imageCacheAllowed: (node: DriveNode, versionId?: string, signal?: AbortSignal) =>
+    request.get<boolean>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/cache-allowed`, { versionId }, { silent: true, signal, headers: { 'X-Private-Token': '' } }),
   imagePreview: (node: DriveNode, versionId?: string, signal?: AbortSignal) =>
     request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/live-photo/image`, { versionId }, { silent: true, timeout: 300_000, signal }),
   livePhotoOriginals: (node: DriveNode, versionId?: string) =>

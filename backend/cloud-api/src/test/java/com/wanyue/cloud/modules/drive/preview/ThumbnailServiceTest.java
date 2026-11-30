@@ -113,4 +113,15 @@ class ThumbnailServiceTest {
         assertNotNull(img, "Thumbnail should be readable JPEG");
         assertTrue(img.getWidth() > 0 && img.getHeight() > 0);
     }
+    @Test
+    void respectsExifRotationForScreenPreview() {
+        var image = new java.awt.image.BufferedImage(3, 2, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, java.awt.Color.RED.getRGB());
+        var rotated = ThumbnailService.orientJpeg(image, 6);
+        assertEquals(2, rotated.getWidth());
+        assertEquals(3, rotated.getHeight());
+        assertEquals(java.awt.Color.RED.getRGB(), rotated.getRGB(1, 0));
+        image.flush();
+        rotated.flush();
+    }
 }

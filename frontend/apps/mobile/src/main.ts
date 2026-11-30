@@ -19,14 +19,15 @@ import {
 } from '@/native'
 
 import { clearPersistentCache, mobileThumbCache } from '@/lib/thumb-cache'
+import { imagePreviewCache } from '@/lib/image-preview-cache'
 import { clearAllOfflineFiles } from '@/native/offline-cache'
 import { stopAndCloseAudioPlayer } from '@/stores/audio-player'
 import { onPrivateSessionChange } from '@repo/session/private-session'
 
 window.addEventListener('cloudlane-session-reset', () => {
-  mobileThumbCache.clear(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
+  mobileThumbCache.clear(); imagePreviewCache.clear(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
 })
-onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') mobileThumbCache.clear() })
+onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); imagePreviewCache.clear() } })
 async function bootstrap() {
   await clearPersistentCache()
   await hydrateNativeTokenStorage()

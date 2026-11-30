@@ -148,6 +148,29 @@ public class LivePhotoService {
 
     public record Part(DriveModels.Content content, long offset, long length, String name, String mimeType) {}
 
+    /** Revalidate ordinary image access before reusing a client-side session cache.
+     * Linked posters have separate permissions and are deliberately not cacheable here. */
+    public boolean cacheAllowed(long user, long space, long node, Long version) {
+        var source = drive.mediaSource(user, space, node, version);
+        return !drive.isProtectedMedia(space, node)
+                && db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=?", source.versionId()).isEmpty();
+    }
+
+    /** A bounded JPEG derivative for the mobile viewport. Preserve originals for animated,
+     * transparent or special formats, and leave linked-poster authorization to imagePreview. */
+    public java.util.Optional<Part> screenImage(long user, long space, long node, Long version) throws IOException {
+        var source = drive.mediaSource(user, space, node, version);
+        if (thumbnails == null || source.size() <= 512L * 1024 || source.size() > 64L * 1024 * 1024
+                || !"image/jpeg".equalsIgnoreCase(source.mimeType())
+                || !source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.jpe?g$")
+                || !db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=?",
+                    source.versionId()).isEmpty()) return java.util.Optional.empty();
+        var path = thumbnails.getOrGenerateLazy(source.versionId(), () -> drive.materializeMediaSource(source), 2048);
+        if (path.isEmpty()) return java.util.Optional.empty();
+        var preview = new DriveModels.Content(path.get(), java.nio.file.Files.size(path.get()), "preview.jpg", "image/jpeg");
+        return java.util.Optional.of(new Part(preview, 0, preview.size(), preview.name(), preview.mimeType()));
+    }
+
     /** A preview never transfers the video trailer of a Motion JPEG to the image decoder. */
     public Part imagePreview(long user, long space, long node, Long version) throws IOException {
         var source = drive.mediaSource(user, space, node, version);

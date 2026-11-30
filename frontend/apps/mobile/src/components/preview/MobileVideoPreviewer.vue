@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { cachedNodeThumbnail } from '@/lib/thumb-cache'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
 import { smoothScrollTo } from '@/lib/motion'
@@ -26,6 +27,7 @@ import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/net
 const props = defineProps<{
   node: DriveNode
   versionId?: string
+  privateMode?: boolean
 }>()
 
 defineEmits<{
@@ -41,6 +43,11 @@ const transcodeAsset = ref<VideoStreamState | PreviewAsset | null>(null)
 const errorText = ref('')
 const retrying = ref(false)
 const streamReady = ref(false)
+const posterUrl = ref('')
+function clearPoster() {
+  if (posterUrl.value) URL.revokeObjectURL(posterUrl.value)
+  posterUrl.value = ''
+}
 
 // Gesture, speed & lock states
 const VIDEO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
@@ -151,6 +158,7 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     width: '100%',
     height: '100%',
     videoFillMode: 'contain',
+    ...(posterUrl.value ? { poster: posterUrl.value } : {}),
     autoplay: false,
     defaultPlaybackRate: 1,
     // 关闭 xgplayer 内置倍速与内置长按倍速，统一由移动端触控倍速胶囊和手势层控制，彻底避免默认 2x 与冲突
@@ -421,8 +429,13 @@ async function handleRetryTranscode() {
 }
 
 watch(
-  () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId] as const,
+  () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId, props.node.hidden, props.privateMode] as const,
   () => {
+    clearPoster()
+    if (!props.privateMode && !props.node.hidden && (!props.versionId || props.versionId === props.node.currentVersionId)) {
+      const poster = cachedNodeThumbnail(props.node)
+      if (poster) posterUrl.value = URL.createObjectURL(poster)
+    }
     locked.value = false
     dimOpacity.value = 0
     void startVideoFlow(false)
@@ -431,6 +444,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  clearPoster()
   playbackSession?.dispose()
   if (probeTimer) clearTimeout(probeTimer)
   runSeq += 1
@@ -536,6 +550,8 @@ function onGestureTouchEnd() {
   <div
     class="viewer-video-stage relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden"
   >
+    <img v-if="posterUrl && !streamReady" :src="posterUrl" alt="" aria-hidden="true"
+      class="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-40" />
     <!-- 蜂窝流量提醒 -->
     <div
       v-if="needsCellularConfirm"
@@ -556,14 +572,14 @@ function onGestureTouchEnd() {
     </div>
 
     <!-- 加载中 / 转码轮询 -->
-    <div v-else-if="loading" class="flex flex-col items-center gap-2 text-white/80">
+    <div v-else-if="loading" class="relative flex flex-col items-center gap-2 text-white/80">
       <Loader2 :size="28" class="animate-spin text-primary" />
       <p class="text-sm">正在准备视频流…</p>
     </div>
 
     <div
       v-else-if="transcodeAsset?.status === 'PENDING' || transcodeAsset?.status === 'PROCESSING'"
-      class="flex flex-col items-center gap-2.5 px-6 text-center max-w-xs"
+      class="relative flex flex-col items-center gap-2.5 px-6 text-center max-w-xs"
     >
       <Loader2 :size="28" class="animate-spin text-primary" />
       <p class="text-sm font-medium">
@@ -577,7 +593,7 @@ function onGestureTouchEnd() {
 
     <div
       v-else-if="errorText || transcodeAsset?.status === 'FAILED'"
-      class="mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3"
+      class="relative mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3"
     >
       <p class="text-sm font-semibold">视频预览失败</p>
       <p class="text-xs text-white/75 break-words">

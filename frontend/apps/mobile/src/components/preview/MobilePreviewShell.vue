@@ -242,6 +242,8 @@ async function handleDownload() {
           ref="imagePreviewer"
           :node="props.node"
           :version-id="props.versionId"
+          :private-mode="privateMode"
+          :neighbors="imageSiblings.slice(Math.max(0, currentImageIndex - 1), currentImageIndex + 2).filter(n => n.id !== props.node?.id)"
           :has-prev="hasPrevImage"
           :has-next="hasNextImage"
           :chrome-visible="chromeVisible"
@@ -293,6 +295,7 @@ async function handleDownload() {
 
         <MobileVideoPreviewer
           v-else-if="previewKind === 'video'"
+          :private-mode="privateMode"
           :node="props.node"
           :version-id="props.versionId"
           @toggle-chrome="chromeVisible = !chromeVisible"

@@ -7,6 +7,8 @@ const props = defineProps<{
   inspect: (retry?: boolean) => Promise<State>
   address: () => Promise<string>
   controlsOffset?: string
+  enabled?: boolean
+  deferPlayback?: boolean
 }>()
 const emit = defineEmits<{ gesture: [suppressUntil: number] }>()
 const anchor = ref<HTMLElement | null>(null)
@@ -64,7 +66,7 @@ async function inspect(retry = false) {
     if (current !== generation || disposed) return
     state.value = result
     if (result.status === 'READY') {
-      await prepare()
+      if (!props.deferPlayback) await prepare()
     } else if (['PENDING', 'PROCESSING'].includes(result.status) && attempts++ < 150) {
       timer = setTimeout(() => { void inspect() }, 2000)
     }
@@ -140,7 +142,7 @@ function mediaError() {
   message.value = '实况视频加载失败，请长按重试'
 }
 
-watch(() => props.identity, () => {
+watch(() => [props.identity, props.enabled] as const, () => {
   generation++
   pointerUp()
   clearTimeout(timer)
@@ -151,7 +153,7 @@ watch(() => props.identity, () => {
   message.value = ''
   attempts = 0
   suppressUntil = 0
-  void inspect()
+  if (props.enabled !== false) void inspect()
 }, { immediate: true })
 
 onMounted(() => {

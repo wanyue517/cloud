@@ -1,6 +1,7 @@
 export interface ThumbCacheEntry {
   url: string
   bytes: number
+  blob?: Blob
 }
 
 export interface ThumbCacheStats {
@@ -53,7 +54,6 @@ export function createThumbLruCache(
 ) {
   const entries = new Map<string, ThumbCacheEntry>()
   const inflight = new Map<string, Promise<string | null>>()
-  const missing = new Set<string>()
   let totalBytes = 0
   let generation = 0
 
@@ -79,8 +79,11 @@ export function createThumbLruCache(
       entries.set(key, hit)
       return hit.url
     },
-    set(key: string, url: string, bytes = 0) {
-      missing.delete(key)
+    getBlob(key: string): Blob | undefined {
+      this.get(key)
+      return entries.get(key)?.blob
+    },
+    set(key: string, url: string, bytes = 0, blob?: Blob) {
       const prev = entries.get(key)
       if (prev) {
         totalBytes = Math.max(0, totalBytes - prev.bytes)
@@ -88,14 +91,13 @@ export function createThumbLruCache(
         entries.delete(key)
       }
       const safeBytes = Math.max(0, bytes)
-      entries.set(key, { url, bytes: safeBytes })
+      entries.set(key, { url, bytes: safeBytes, blob })
       totalBytes += safeBytes
       evictIfNeeded()
     },
     async getOrFetch(key: string, fetcher: () => Promise<Blob | null>): Promise<string | null> {
       const existing = this.get(key)
       if (existing) return existing
-      if (missing.has(key)) return null
       const pending = inflight.get(key)
       if (pending) return pending
 
@@ -105,14 +107,12 @@ export function createThumbLruCache(
           const blob = await fetcher()
           if (current !== generation) return null
           if (!blob || blob.size === 0) {
-            if (!blob) missing.add(key) // An empty 202 response is still being prepared, not permanently missing.
             return null
           }
           const url = URL.createObjectURL(blob)
-          this.set(key, url, blob.size)
+          this.set(key, url, blob.size, blob)
           return url
         } catch {
-          if (current === generation) missing.add(key)
           return null
         } finally {
           if (current === generation) inflight.delete(key)
@@ -129,7 +129,6 @@ export function createThumbLruCache(
       }
       entries.clear()
       inflight.clear()
-      missing.clear()
       totalBytes = 0
       void clearPersistentCache()
     },
@@ -140,3 +139,13 @@ export function createThumbLruCache(
 }
 
 export const mobileThumbCache = createThumbLruCache(120)
+
+// Reuse the exact same list resource without borrowing its revocable object URL.
+export function cachedNodeThumbnail(node: { spaceId: string; id: string; currentVersionId?: string | null; revision?: number }): Blob | undefined {
+  const version = node.currentVersionId || String(node.revision ?? '')
+  for (const width of [480, 360, 240, 640]) {
+    const blob = mobileThumbCache.getBlob(`${node.spaceId}:${node.id}:${version}:${width}`)
+    if (blob) return blob
+  }
+  return undefined
+}

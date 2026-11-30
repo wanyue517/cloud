@@ -32,4 +32,22 @@ class LivePhotoControllerTest {
                 .andExpect(content().string("MOV"));
         verify(service).part(1, 2, 3, 4L, "video");
     }
+    @Test void screenEndpointStreamsTheBoundedDerivativeWithoutPublicCaching() throws Exception {
+        var file = directory.resolve("preview.jpg");
+        Files.writeString(file, "preview");
+        var content = new DriveModels.Content(file, Files.size(file), "preview.jpg", "image/jpeg");
+        var service = mock(LivePhotoService.class);
+        when(service.screenImage(1, 2, 3, 4L)).thenReturn(java.util.Optional.of(
+                new LivePhotoService.Part(content, 0, content.size(), "preview.jpg", "image/jpeg")));
+        var auth = mock(Authentication.class);
+        when(auth.getPrincipal()).thenReturn((UserIdPrincipal) () -> 1L);
+        var mvc = MockMvcBuilders.standaloneSetup(new LivePhotoController(service)).build();
+        var pending = mvc.perform(get("/api/v1/spaces/2/nodes/3/live-photo/screen").param("versionId", "4").principal(auth))
+                .andExpect(request().asyncStarted()).andReturn();
+        mvc.perform(asyncDispatch(pending)).andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "image/jpeg"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().string("preview"));
+        verify(service, never()).streamImage(anyLong(), anyLong(), anyLong(), any());
+    }
 }

@@ -21,6 +21,8 @@ public class DriveService {
     private final com.wanyue.cloud.modules.ops.SystemPolicyService policy;
     @org.springframework.beans.factory.annotation.Value("${cloud.storage.preview-root:data/previews}")
     private String previewRoot = "data/previews";
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.preview.ThumbnailService imageThumbnails;
     public DriveService(
             JdbcTemplate db,
             LocalStorage storage,
@@ -846,6 +848,7 @@ public class DriveService {
         }
         pruneVersionsForFile(user, id, version);
         enqueueSearchEvent("UPSERT", space, id, version);
+        warmImageAfterCommit(space, id, version, name, blob.size());
         return getNode(space,id,false);
     }
 
@@ -898,8 +901,25 @@ public class DriveService {
                 id, space, parent, name, version, user);
         insertClosure(space, id, parent);
         enqueueSearchEvent("UPSERT", space, id, version);
+        warmImageAfterCommit(space, id, version, name, length);
         return getNode(space, id, false);
     }
+    private void warmImageAfterCommit(long space, long node, long version, String name, long size) {
+        if (imageThumbnails == null || size <= 0 || size > 64L * 1024 * 1024
+                || !"image/jpeg".equals(safeMime(name)) || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                imageThumbnails.warmImage(version, () -> {
+                    // Do not materialize protected or deleted media in speculative background jobs.
+                    var current = db.queryForObject("SELECT COUNT(*) FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NULL AND current_version_id=?", Long.class, node, space, version);
+                    if (current == null || current == 0 || isProtectedMedia(space, node))
+                        throw BizException.notFound("预览资源已变更");
+                    return materializeMediaSource(loadMediaSourceByVersion(name, node, version));
+                }, size > 512L * 1024);
+            }
+        });
+    }
+
     public int getSystemMaxVersions() {
         var rows = db.queryForList("SELECT policy_value FROM sys_policy WHERE policy_key='max_file_versions'");
         if (rows.isEmpty()) return 20;

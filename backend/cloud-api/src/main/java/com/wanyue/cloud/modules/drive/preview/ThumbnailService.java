@@ -81,6 +81,10 @@ public class ThumbnailService {
     private final java.util.concurrent.ThreadPoolExecutor videoWorkers = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(16),
             r -> { var t = new Thread(r, "video-thumbnail"); t.setDaemon(true); return t; });
+    // One background image worker leaves a decode slot for interactive requests.
+    private final java.util.concurrent.ThreadPoolExecutor imageWarmWorker = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
+            r -> { var thread = new Thread(r, "image-preview-warm"); thread.setDaemon(true); return thread; });
     private final Set<Path> pendingVideo = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Path, Long> videoCooldown = new ConcurrentHashMap<>();
 
@@ -135,7 +139,19 @@ public class ThumbnailService {
         return Optional.empty();
     }
 
-    @PreDestroy public void close() { videoWorkers.shutdownNow(); }
+    /** Best-effort, post-commit derivative generation. Queue saturation never blocks uploads. */
+    public void warmImage(long versionId, java.util.function.Supplier<DriveModels.Content> loader, boolean screen) {
+        try {
+            imageWarmWorker.execute(() -> {
+                try {
+                    getOrGenerateLazy(versionId, loader, 480);
+                    if (screen) getOrGenerateLazy(versionId, loader, 2048);
+                } catch (RuntimeException ignored) { /* lazy preview remains available */ }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { /* bounded queue */ }
+    }
+
+    @PreDestroy public void close() { videoWorkers.shutdownNow(); imageWarmWorker.shutdownNow(); }
 
     private Optional<Path> getOrGenerate(long versionId, String fileName, Path localPath, String input, int requestedWidth) {
         return generateCached(versionId, requestedWidth, (target, width) -> generate(fileName, localPath, input, target, width));
@@ -235,7 +251,9 @@ public class ThumbnailService {
                 BufferedImage img = readSampledImage(reader, maxWidth);
                 if (img == null) return Optional.empty();
                 try {
-                    return writeScaledJpeg(img, target, maxWidth);
+                    BufferedImage oriented = orientJpeg(img, jpegOrientation(src));
+                    try { return writeScaledJpeg(oriented, target, maxWidth); }
+                    finally { if (oriented != img) oriented.flush(); }
                 } finally {
                     img.flush();
                 }
@@ -245,6 +263,64 @@ public class ThumbnailService {
         } catch (Exception e) {
             return Optional.empty();
         }
+    }
+
+    // ImageIO does not apply EXIF orientation. Parse only bounded JPEG APP1 metadata.
+    static int jpegOrientation(Path src) {
+        try (var in = new java.io.DataInputStream(new java.io.BufferedInputStream(Files.newInputStream(src)))) {
+            if (in.readUnsignedShort() != 0xffd8) return 1;
+            int scanned = 2;
+            while (scanned < 1024 * 1024) {
+                if (in.readUnsignedByte() != 0xff) break;
+                int marker;
+                do { marker = in.readUnsignedByte(); scanned++; } while (marker == 0xff && scanned < 1024 * 1024);
+                if (marker == 0xda || marker == 0xd9) break;
+                if (marker == 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
+                int length = in.readUnsignedShort() - 2;
+                if (length < 0 || scanned + length > 1024 * 1024) break;
+                byte[] data = in.readNBytes(length);
+                scanned += length + 3;
+                if (marker != 0xe1 || data.length < 14 || data[0] != 'E' || data[1] != 'x'
+                        || data[2] != 'i' || data[3] != 'f' || data[4] != 0 || data[5] != 0) continue;
+                var tiff = java.nio.ByteBuffer.wrap(data, 6, data.length - 6).slice();
+                if (tiff.get(0) == 'I' && tiff.get(1) == 'I') tiff.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                else if (tiff.get(0) != 'M' || tiff.get(1) != 'M') continue;
+                if (Short.toUnsignedInt(tiff.getShort(2)) != 42) continue;
+                int offset = tiff.getInt(4);
+                if (offset < 8 || offset > tiff.limit() - 2) continue;
+                int count = Short.toUnsignedInt(tiff.getShort(offset));
+                for (int i = 0; i < count; i++) {
+                    long entry = offset + 2L + i * 12L;
+                    if (entry + 12 > tiff.limit()) break;
+                    int pos = (int) entry;
+                    if (Short.toUnsignedInt(tiff.getShort(pos)) == 0x112
+                            && Short.toUnsignedInt(tiff.getShort(pos + 2)) == 3 && tiff.getInt(pos + 4) == 1) {
+                        int value = Short.toUnsignedInt(tiff.getShort(pos + 8));
+                        return value >= 1 && value <= 8 ? value : 1;
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException ignored) { /* malformed EXIF is not fatal */ }
+        return 1;
+    }
+
+    static BufferedImage orientJpeg(BufferedImage image, int orientation) {
+        if (orientation <= 1 || orientation > 8) return image;
+        int w = image.getWidth(), h = image.getHeight();
+        var transform = switch (orientation) {
+            case 2 -> new java.awt.geom.AffineTransform(-1, 0, 0, 1, w, 0);
+            case 3 -> new java.awt.geom.AffineTransform(-1, 0, 0, -1, w, h);
+            case 4 -> new java.awt.geom.AffineTransform(1, 0, 0, -1, 0, h);
+            case 5 -> new java.awt.geom.AffineTransform(0, 1, 1, 0, 0, 0);
+            case 6 -> new java.awt.geom.AffineTransform(0, 1, -1, 0, h, 0);
+            case 7 -> new java.awt.geom.AffineTransform(0, -1, -1, 0, h, w);
+            default -> new java.awt.geom.AffineTransform(0, -1, 1, 0, 0, w);
+        };
+        var result = new BufferedImage(orientation >= 5 ? h : w, orientation >= 5 ? w : h, BufferedImage.TYPE_INT_RGB);
+        var graphics = result.createGraphics();
+        try { graphics.drawImage(image, transform, null); }
+        finally { graphics.dispose(); }
+        return result;
     }
 
     static BufferedImage readSampledImage(ImageReader reader, int maxWidth) throws IOException {
@@ -587,8 +663,9 @@ public class ThumbnailService {
     }
 
     private Optional<Path> writeScaledJpeg(BufferedImage img, Path target, int maxWidth) throws IOException {
-        int targetW = Math.min(maxWidth, img.getWidth());
-        int targetH = Math.max(1, (int) Math.round(img.getHeight() * ((double) targetW / img.getWidth())));
+        double ratio = Math.min(1d, Math.min((double) maxWidth / img.getWidth(), (double) maxWidth * 2 / img.getHeight()));
+        int targetW = Math.max(1, (int) Math.round(img.getWidth() * ratio));
+        int targetH = Math.max(1, (int) Math.round(img.getHeight() * ratio));
         BufferedImage scaled = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = scaled.createGraphics();
         try {
