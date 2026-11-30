@@ -107,8 +107,6 @@
 .viewer-video-lock { left: max(16px, var(--safe-left)); }
 .viewer-speed-control { right: max(16px, var(--safe-right)); }
 .viewer-video-lock, .viewer-speed-button { border: 1px solid #ffffff26; background: #232323b8; }
-.viewer-image-stage > button[aria-label='上一张'] { left: max(8px, var(--safe-left)); }
-.viewer-image-stage > button[aria-label='下一张'] { right: max(8px, var(--safe-right)); }
 .viewer-video-stage .xgplayer-controls {
   min-height: 56px;
 }
@@ -217,3 +215,21 @@
 .media-video-page-button:disabled { opacity:.22; }
 .media-video-swipe-label { flex:1; text-align:center; font-size:11px; padding:14px 0; }
 @media (orientation:landscape) and (max-height:500px) { .media-adjacent-image { padding-bottom:calc(84px + var(--safe-bottom)); } }
+
+/* The three real image windows retain their identity across selection. */
+.media-image-page { position:absolute; inset-block:0; width:100%; display:flex; flex-direction:column; min-height:0; }
+.media-image-page-neighbor { pointer-events:none; }
+.media-page-track-dismissing .media-image-page-neighbor { visibility:hidden; }
+.media-image-page .media-adjacent-placeholder { margin:auto; }
+.media-image-navigation { position:absolute; inset:0; z-index:15; pointer-events:none; transition:opacity 180ms ease; }
+.media-image-navigation button { position:absolute; top:50%; transform:translateY(-50%); background:#0007; color:#fff; pointer-events:auto; }
+.media-image-navigation button:disabled { pointer-events:none; }
+.media-image-navigation button.media-nav-unavailable { opacity:0; pointer-events:none; }
+.media-image-navigation.viewer-chrome-hidden button { pointer-events:none; }
+.media-image-prev { left:max(8px,var(--safe-left)); }
+.media-image-next { right:max(8px,var(--safe-right)); }
+.viewer-image-canvas > img { flex-shrink:0; }
+.viewer-image-pending { position:absolute; opacity:0; pointer-events:none; transition:none !important; }
+.media-dismiss-finished { visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
+.media-dismissed-leave-active { transition:none !important; }
+.media-dismissed-leave-to { opacity:0 !important; }
