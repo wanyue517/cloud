@@ -159,7 +159,7 @@ onBeforeUnmount(closeLocalPreview)
 
     <div class="space-y-4 pb-8">
       <!-- 缓存概览与上限 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="m-panel space-y-3">
         <div class="flex items-center justify-between text-xs">
           <span class="font-medium text-foreground inline-flex items-center gap-1.5">
             <WifiOff v-if="!networkStatus.online" :size="14" class="text-amber-500" />

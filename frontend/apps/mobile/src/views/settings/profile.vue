@@ -128,7 +128,7 @@ async function saveProfile() {
       <input ref="cameraInput" type="file" accept="image/*" capture="user" class="hidden" @change="onFileSelected" />
 
       <!-- 表单 -->
-      <div class="ios-card rounded-2xl border border-border bg-card p-4 space-y-4">
+      <div class="m-panel space-y-4">
         <div class="space-y-1.5">
           <label for="profile-name" class="block text-xs font-medium text-foreground">显示昵称</label>
           <input

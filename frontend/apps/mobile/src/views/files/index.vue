@@ -1451,11 +1451,11 @@ async function confirmTrashNode(node: DriveNode) {
         @load="onLoadMore"
       >
         <!-- 列表视图 -->
-        <div v-if="viewMode === 'list'" class="ios-file-list divide-y divide-border mx-4 mt-3 overflow-hidden rounded-[22px] border border-border/60 bg-card">
+        <div v-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
           <div
             v-for="node in nodes"
             :key="node.id"
-            class="file-node-row flex items-center gap-3 min-h-[68px] px-3.5 py-3 select-none active:bg-accent/50"
+            class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
             role="button" tabindex="0" :aria-label="node.name" draggable="false"
             @click="openNode(node)"
             @pointerdown="onItemPointerDown($event, node)"
@@ -1510,7 +1510,7 @@ async function confirmTrashNode(node: DriveNode) {
         </div>
 
         <!-- 3 列网格视图 -->
-        <div v-else class="grid grid-cols-3 gap-2.5 px-3.5 pt-3 pb-24">
+        <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
           <div
             v-for="node in nodes"
             :key="node.id"

@@ -134,7 +134,7 @@ function clientBadge(clientType: string): string {
   <MobileShell title="账户与安全" fallback-path="/me" padded>
     <div class="ios-settings-content space-y-6 pb-6">
       <!-- 应用安全锁与防偷窥保护（M038：仅原生 App 显示，H5 浏览器自动隐藏） -->
-      <section v-if="mobileCapabilities.appSecurityShield" class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section v-if="mobileCapabilities.appSecurityShield" class="m-panel space-y-3.5">
         <div class="flex items-center gap-2">
           <Shield :size="16" class="text-primary" />
           <h2 class="text-sm font-semibold text-foreground">应用安全锁与防偷窥</h2>
@@ -185,7 +185,7 @@ function clientBadge(clientType: string): string {
       </section>
 
       <!-- 修改密码 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section class="m-panel space-y-3.5">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold text-foreground">修改登录密码</h2>
           <button

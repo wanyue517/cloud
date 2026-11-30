@@ -33,7 +33,7 @@ function clearCache() {
   <MobileShell title="网络与流量保护" fallback-path="/me" padded>
     <div class="space-y-5">
       <!-- 当前网络状态 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 flex items-center gap-3">
+      <section class="m-panel flex items-center gap-3">
         <div
           class="h-11 w-11 rounded-xl flex items-center justify-center shrink-0"
           :class="networkStatus.online ? 'bg-primary/15 text-primary' : 'bg-destructive/15 text-destructive'"
@@ -50,7 +50,7 @@ function clearCache() {
       </section>
 
       <!-- 流量保护开关 -->
-      <section class="ios-card rounded-2xl border border-border bg-card divide-y divide-border">
+      <section class="m-record-group divide-y divide-border">
         <div class="px-4 py-3.5 flex items-center justify-between gap-3">
           <div>
             <p class="text-sm font-medium text-foreground">仅 Wi-Fi 自动上传</p>
@@ -89,7 +89,7 @@ function clearCache() {
       </section>
 
       <!-- 缩略图缓存管理 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="m-panel space-y-3">
         <div class="flex items-center justify-between">
           <div>
             <p class="text-sm font-semibold text-foreground">本地缩略图缓存</p>

@@ -98,7 +98,7 @@ function openDesktopAdmin() {
           <div
             v-for="card in metrics"
             :key="card.label"
-            class="ios-card rounded-2xl border border-border bg-card p-4 space-y-2.5"
+            class="m-panel space-y-2.5"
           >
             <span class="flex h-9 w-9 items-center justify-center rounded-xl" :class="card.cls">
               <component :is="card.icon" :size="18" />
@@ -110,7 +110,7 @@ function openDesktopAdmin() {
           </div>
         </div>
 
-        <div class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+        <div class="m-panel space-y-3">
           <p class="text-xs text-muted-foreground">
             移动端仅提供核心运维指标只读查看；用户治理、存储路由、日志审计与系统参数配置请使用桌面端完整管理后台。
           </p>

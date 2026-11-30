@@ -187,7 +187,7 @@ async function handleResetLedger() {
 <template>
   <MobileShell title="相册自动增量备份" fallback-path="/me" padded>
     <div class="space-y-4 pb-6">
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section class="m-panel space-y-3.5">
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
@@ -215,7 +215,7 @@ async function handleResetLedger() {
       </section>
 
       <!-- 备份目标与条件 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3.5">
+      <section class="m-panel space-y-3.5">
         <button
           type="button"
           class="w-full flex items-center justify-between gap-3 text-left"
@@ -260,7 +260,7 @@ async function handleResetLedger() {
       </section>
 
       <!-- 本地相册范围 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="m-panel space-y-3">
         <div class="flex items-center gap-2">
           <ImageIcon :size="16" class="text-primary" />
           <h3 class="text-sm font-semibold text-foreground">需要备份的相册</h3>

@@ -91,7 +91,7 @@ async function saveVersionPolicy() {
     <LoadingSurface :loading="loading">
     <div class="ios-settings-content space-y-6 pb-6">
       <!-- 浏览偏好 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-4">
+      <section class="m-panel space-y-4">
         <h2 class="text-sm font-semibold text-foreground">默认浏览方式</h2>
 
         <div class="space-y-1.5">
@@ -168,7 +168,7 @@ async function saveVersionPolicy() {
       </section>
 
       <!-- 历史版本策略 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-4">
+      <section class="m-panel space-y-4">
         <div>
           <h2 class="text-sm font-semibold text-foreground">历史版本保留上限</h2>
           <p class="mt-1 text-xs text-muted-foreground">

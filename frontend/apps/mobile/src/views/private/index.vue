@@ -645,17 +645,17 @@ function previewHiddenItem(item: PrivateNodeItem) {
 
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
 
-      <div class="flex-1 overflow-y-auto px-3.5 py-2 pb-16">
+      <div class="flex-1 m-page py-2 pb-16">
         <SkeletonList v-if="loadingNodes" :count="6" :variant="privateViewMode" />
         <EmptyState v-else-if="spaceNodes.length === 0" title="当前私密目录为空" />
         <Transition v-else name="m-fade" mode="out-in">
           <!-- 列表模式 -->
-          <div v-if="privateViewMode === 'list'" key="private-list" class="ios-file-list divide-y divide-border overflow-hidden rounded-[22px] border border-border/60 bg-card">
+          <div v-if="privateViewMode === 'list'" key="private-list" class="ios-file-list m-record-group divide-y divide-border">
             <div
               v-for="node in spaceNodes"
               :key="node.id"
               role="button" tabindex="0"
-              class="file-node-row tap-press w-full flex items-center gap-3 min-h-[68px] px-3.5 py-3 text-left active:bg-accent/50"
+              class="file-node-row m-record-row tap-press w-full flex items-center gap-3 text-left active:bg-accent/50"
               @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
               @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
             >
@@ -666,14 +666,14 @@ function previewHiddenItem(item: PrivateNodeItem) {
                   {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
                 </p>
               </div>
-              <button type="button" class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-accent" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
+              <button type="button" class="m-icon-action text-muted-foreground active:bg-accent" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
                 <MoreVertical :size="17" />
               </button>
             </div>
           </div>
 
           <!-- 三列网格缩略图模式 -->
-          <div v-else key="private-grid" class="grid grid-cols-3 gap-2.5 pt-1">
+          <div v-else key="private-grid" class="m-file-grid grid grid-cols-3 pt-1">
             <div
               v-for="node in spaceNodes"
               :key="node.id"

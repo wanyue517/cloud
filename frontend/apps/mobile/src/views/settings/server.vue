@@ -89,7 +89,7 @@ async function handleReset() {
 <template>
   <MobileShell title="服务器地址配置" fallback-path="/auth/login" padded>
     <div class="space-y-4 pb-6">
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="m-panel space-y-3">
         <div class="flex items-center gap-2.5">
           <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
             <Server :size="20" />

@@ -31,7 +31,7 @@ function setAccent(key: keyof typeof accentColors) {
   <MobileShell title="主题与外观" fallback-path="/me" padded>
     <div class="space-y-5">
       <!-- 明暗模式 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="m-panel space-y-3">
         <h2 class="text-sm font-semibold text-foreground">颜色模式</h2>
         <div class="grid grid-cols-3 gap-2.5">
           <button
@@ -54,7 +54,7 @@ function setAccent(key: keyof typeof accentColors) {
       </section>
 
       <!-- 强调色 -->
-      <section class="ios-card rounded-2xl border border-border bg-card p-4 space-y-3">
+      <section class="m-panel space-y-3">
         <h2 class="text-sm font-semibold text-foreground">主题强调色</h2>
         <div class="grid grid-cols-5 gap-2">
           <button

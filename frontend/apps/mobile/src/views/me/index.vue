@@ -123,7 +123,7 @@ async function handleLogout() {
         <!-- 用户资料卡片 -->
         <button
           type="button"
-          class="tap-press w-full flex items-center gap-3.5 ios-card rounded-2xl border border-border bg-card p-4 text-left active:bg-accent/50"
+          class="tap-press w-full flex items-center gap-3.5 m-panel text-left active:bg-accent/50"
           @click="router.push('/settings/profile')"
         >
           <div class="h-14 w-14 rounded-full bg-primary/15 text-primary flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">
@@ -153,7 +153,7 @@ async function handleLogout() {
         </button>
 
         <!-- 存储空间概览 -->
-        <section class="ios-card rounded-2xl border border-border bg-card p-4">
+        <section class="m-panel">
           <div class="flex items-center justify-between text-xs">
             <span class="font-medium text-foreground">存储空间</span>
             <span class="text-muted-foreground">

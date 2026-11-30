@@ -56,3 +56,13 @@
 :is(.mobile-app,.ios-sheet) :is(.m-record,.m-record-row) :where(p).text-sm { font-size:var(--m-font-body); }
 :is(.mobile-app,.ios-sheet) :is(.m-record,.m-record-row) :where(p,span).text-xs { font-size:var(--m-font-meta); }
 @media(max-width:360px) { :root { --m-page-gutter:12px; --m-record-padding-x:10px; } }
+
+.m-file-grid { gap: var(--m-space-2); }
+.mobile-app .file-grid-card { border-radius: var(--m-radius-control); }
+.mobile-app .m-panel :where(h2,h3), .mobile-app .m-section-title { font-size: var(--m-font-section); font-weight:600; }
+.mobile-app .ios-auth-form { border-radius: var(--m-radius-sheet); }
+.mobile-app .ios-auth-form form :where(input) { font-size:var(--m-font-input); }
+.mobile-app .ios-auth-form .ios-button { min-height:var(--m-control-large); }
+.mobile-app .m-record-row .text-\[15px\] { font-size:var(--m-font-body); }
+.m-record-list > .m-record { flex-shrink:0; }
+.ios-sheet > div { border-radius: var(--m-radius-sheet); }
