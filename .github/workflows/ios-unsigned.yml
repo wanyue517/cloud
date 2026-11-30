@@ -1,4 +1,4 @@
-name: Build iOS IPA for local signing
+name: iOS 安装包构建（本地签名）
 
 on:
   workflow_dispatch:
@@ -18,29 +18,32 @@ permissions:
 
 jobs:
   ios:
+    name: 构建未签名 iOS 安装包
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
+      - name: 配置 Node.js 构建环境
+        uses: actions/setup-node@v5
         with:
           node-version: '24'
-      - name: Install workspace dependencies
+      - name: 安装前端工作区依赖
         working-directory: frontend
         run: |
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
-      - name: Build web assets for the native app
+      - name: 构建原生应用 Web 资源
         working-directory: frontend
         env:
           CAPACITOR_BUILD: '1'
         run: pnpm --filter @cloud/mobile build
-      - name: Sync iOS plugins and web assets
+      - name: 同步 iOS 插件与 Web 资源
         working-directory: frontend/apps/mobile
         run: pnpm exec cap sync ios
-      - name: Compile and package unsigned device IPA
+      - name: 编译并打包未签名 IPA
         run: python3 scripts/build-ios-unsigned.py
-      - name: Upload IPA and build log
+      - name: 上传 IPA 与构建日志
         if: always()
         uses: actions/upload-artifact@v6
         with:

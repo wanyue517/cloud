@@ -1,4 +1,4 @@
-name: Quality checks
+name: 代码质量检查
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   frontend:
-    name: Frontend / ${{ matrix.app }} build and types
+    name: 前端 / ${{ matrix.app }} 类型检查与构建
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -25,59 +25,65 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
+      - name: 配置 Node.js 构建环境
+        uses: actions/setup-node@v5
         with:
           node-version: '24'
-      - name: Install pinned pnpm
+      - name: 安装指定版本 pnpm
         run: npm install --global pnpm@11.25.0
-      - name: Install workspace dependencies
+      - name: 安装前端工作区依赖
         run: pnpm install --frozen-lockfile
       # Each app build runs vue-tsc -b before Vite. Do not bypass type errors.
-      - name: Type check and production build
+      - name: 类型检查与生产构建
         run: pnpm build:${{ matrix.app }}
 
   frontend-tests:
-    name: Frontend / regression and API contracts
+    name: 前端 / 回归测试与 API 契约
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
+      - name: 配置 Node.js 构建环境
+        uses: actions/setup-node@v5
         with:
           node-version: '24'
-      - name: Install pinned pnpm
+      - name: 安装指定版本 pnpm
         run: npm install --global pnpm@11.25.0
-      - name: Install workspace dependencies
+      - name: 安装前端工作区依赖
         run: pnpm install --frozen-lockfile
-      - name: Check generated API types
+      - name: 检查生成的 API 类型
         run: pnpm api:check
-      - name: Run regression tests
+      - name: 执行回归测试
         run: pnpm test
 
   backend-build:
-    name: Backend / compile and package
+    name: 后端 / 编译与打包
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
+      - name: 配置 Java 构建环境
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
       # Compile all modules and test sources; test execution is a separate job.
-      - name: Maven package
+      - name: Maven 编译打包
         run: bash ./mvnw -B -ntp -DskipTests package
 
   backend-tests:
-    name: Backend / unit and integration tests
+    name: 后端 / 单元测试与集成测试
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:
@@ -115,28 +121,30 @@ jobs:
       SPRING_DATA_REDIS_PORT: '6379'
       TZ: UTC
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
+      - name: 配置 Java 构建环境
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Generate temporary test credentials
+      - name: 生成临时测试凭据
         run: |
           jwt="$(openssl rand -base64 48)"
           hmac="$(openssl rand -hex 32)"
           echo "::add-mask::$jwt"
           echo "::add-mask::$hmac"
           printf 'JWT_SECRET=%s\nVERIFICATION_HMAC_SECRET=%s\n' "$jwt" "$hmac" >> "$GITHUB_ENV"
-      - name: Install media tools
+      - name: 安装 FFmpeg 与 FFprobe
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
           ffmpeg -version
           ffprobe -version
-      - name: Run Maven tests
+      - name: 执行 Maven 测试
         run: bash ./mvnw -B -ntp test
-      - name: Upload test reports
+      - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@v6
         with:

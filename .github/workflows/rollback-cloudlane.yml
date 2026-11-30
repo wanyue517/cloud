@@ -1,4 +1,4 @@
-name: Rollback Cloudlane
+name: 生产环境版本回滚
 
 on:
   push:
@@ -8,26 +8,26 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'List available snapshots or restore a version'
+        description: '查询可用备份或回滚版本'
         type: choice
         options: [list, rollback]
         default: list
       module:
-        description: 'Component (all requires a complete release snapshot)'
+        description: '选择模块（all 需要完整发布快照）'
         type: choice
         options: [web, admin, mobile, backend, all]
         default: web
       version:
-        description: 'Successful backup rank'
+        description: '选择历史备份顺序'
         type: choice
         options: [latest, second, third]
         default: latest
       confirm:
-        description: 'Type ROLLBACK to confirm a restore'
+        description: '输入 ROLLBACK 确认回滚'
         type: string
         default: ''
       allow_backend:
-        description: 'Acknowledge backend migration compatibility check'
+        description: '确认后端数据库迁移兼容性检查'
         type: boolean
         default: false
 
@@ -40,15 +40,17 @@ concurrency:
 
 jobs:
   rollback:
+    name: 查询备份与版本回滚
     if: github.ref == 'refs/heads/fix/mobile-app-polish'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
-      - name: Read and validate rollback request
+      - name: 读取并校验回滚请求
         id: request
         env:
           EVENT: ${{ github.event_name }}
@@ -90,7 +92,7 @@ jobs:
                   f.write(f"{k}={v}\n")
           PY
 
-      - name: Validate scripts and configure SSH
+      - name: 检查脚本并配置 SSH
         if: steps.request.outputs.enabled == 'true'
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -124,7 +126,7 @@ jobs:
             ServerAliveCountMax 5
           EOF
 
-      - name: List or restore selected snapshot
+      - name: 查询或恢复指定版本快照
         if: steps.request.outputs.enabled == 'true'
         env:
           ACTION: ${{ steps.request.outputs.action }}
@@ -140,6 +142,6 @@ jobs:
           rsync -az scripts/deploy/ "cloudlane:$stage/"
           ssh cloudlane "sudo -n bash '$stage/manual-rollback.sh' '$ACTION' '$MODULE' '$VERSION' '$REQUEST' '$ALLOW_BACKEND'"
 
-      - name: Remove SSH credentials
+      - name: 清理 SSH 临时凭据
         if: always()
         run: rm -f ~/.ssh/id_deploy ~/.ssh/known_hosts ~/.ssh/config

@@ -1,4 +1,4 @@
-name: Deploy Cloudlane
+name: 生产环境自动部署
 
 on:
   push:
@@ -21,21 +21,23 @@ concurrency:
 
 jobs:
   deploy:
+    name: 增量构建与发布
     if: github.ref == 'refs/heads/fix/mobile-app-polish'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v5
+      - name: 检出项目代码
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate deployment scripts
+      - name: 检查部署脚本语法
         run: |
           set -euo pipefail
           for script in scripts/deploy/*.sh; do bash -n "$script"; done
 
-      - name: Configure pinned SSH host identity
+      - name: 配置 SSH 连接并验证服务器身份
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -67,7 +69,7 @@ jobs:
             ServerAliveCountMax 5
           EOF
 
-      - name: Read last deployed versions
+      - name: 读取线上版本并检测模块变更
         id: changes
         run: |
           set -euo pipefail
@@ -76,7 +78,7 @@ jobs:
           cat "$RUNNER_TEMP/cloudlane-changes" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/cloudlane-changes"
 
-      - name: Wait for existing quality checks for this exact commit
+      - name: 等待当前提交的代码质量检查通过
         if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true' || steps.changes.outputs.backend == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,46 +96,48 @@ jobs:
           echo 'Quality checks did not finish in time' >&2
           exit 1
 
-      - uses: actions/setup-node@v5
+      - name: 配置 Node.js 构建环境
+        uses: actions/setup-node@v5
         if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true'
         with:
           node-version: '24'
 
-      - name: Install workspace dependencies
+      - name: 安装前端工作区依赖
         if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true'
         working-directory: frontend
         run: |
           npm install --global pnpm@11.25.0
           pnpm install --frozen-lockfile
 
-      - name: Build Web
+      - name: 构建 PC 用户端
         if: steps.changes.outputs.web == 'true'
         working-directory: frontend
         run: pnpm build:web
 
-      - name: Build Admin
+      - name: 构建管理后台
         if: steps.changes.outputs.admin == 'true'
         working-directory: frontend
         run: pnpm build:admin
 
-      - name: Build Mobile
+      - name: 构建移动端
         if: steps.changes.outputs.mobile == 'true'
         working-directory: frontend
         run: pnpm build:mobile
 
-      - uses: actions/setup-java@v5
+      - name: 配置 Java 构建环境
+        uses: actions/setup-java@v5
         if: steps.changes.outputs.backend == 'true'
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
 
-      - name: Build backend JAR
+      - name: 构建后端 JAR
         if: steps.changes.outputs.backend == 'true'
         working-directory: backend
         run: bash ./mvnw -B -ntp -DskipTests package
 
-      - name: Upload artifacts and deploy
+      - name: 上传产物、备份并发布
         if: steps.changes.outputs.web == 'true' || steps.changes.outputs.admin == 'true' || steps.changes.outputs.mobile == 'true' || steps.changes.outputs.backend == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -183,7 +187,7 @@ jobs:
           rsync -az "$bundle/" "cloudlane:$stage/"
           ssh cloudlane "sudo -n bash '$stage/scripts/deploy.sh' '$stage' '$GITHUB_SHA' '$BACKEND_ROLLBACK' ${modules[*]}"
 
-      - name: Remove SSH credentials
+      - name: 清理 SSH 临时凭据
         if: always()
         run: rm -f ~/.ssh/id_deploy ~/.ssh/known_hosts ~/.ssh/config
 
