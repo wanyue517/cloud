@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
               </div></slot>
               <button v-if="showClose" type="button" class="ios-close" aria-label="关闭" @click="close"><X :size="18" /></button>
             </div>
-            <div class="ios-sheet-body flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pb-4"><slot /></div>
+            <div class="ios-sheet-body min-h-0 overflow-y-auto overscroll-contain px-5 pb-3" :class="height ? 'flex-1' : 'flex-auto'"><slot /></div>
             <div v-if="$slots.footer" class="px-5 py-3 border-t border-border shrink-0"><slot name="footer" /></div>
           </div>
         </div>

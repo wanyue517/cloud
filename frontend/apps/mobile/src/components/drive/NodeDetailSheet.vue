@@ -53,7 +53,7 @@ const rows = computed(() => {
   <BottomSheet
     :open="props.open"
     title="文件详情"
-    height="72dvh"
+    max-height="86dvh"
     @update:open="emit('update:open', $event)"
   >
     <LoadingSurface :loading="Boolean(loading)">

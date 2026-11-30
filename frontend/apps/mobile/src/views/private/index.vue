@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  Loader2,
   MoreVertical,
   Plus,
   Upload,
@@ -60,6 +61,8 @@ const router = useRouter()
 const expiryOpen = ref(false)
 let stopAppState: (() => void) | undefined
 const unlocked = ref(false)
+const checkingSession = ref(hasVaultToken())
+const sessionError = ref('')
 const password = ref('')
 const idleMinutes = ref(15)
 const unlocking = ref(false)
@@ -269,6 +272,8 @@ function wipeAllPrivateMemory() {
   createSpaceOpen.value = createFolderOpen.value = false
   newSpaceName.value = ''
   unlocked.value = false
+  checkingSession.value = false
+  sessionError.value = ''
   menuOpen.value = renameOpen.value = pickerOpen.value = privacyOpen.value = versionsOpen.value = detailOpen.value = false
   operationNode.value = null
   pendingTarget.value = null
@@ -297,6 +302,8 @@ async function loadOverview() {
   }
   const seq = ++privateLoadSeq
   loadingOverview.value = true
+  if (!unlocked.value) checkingSession.value = true
+  sessionError.value = ''
   try {
     const res = await mobileDriveApi.privateOverview()
     if (seq !== privateLoadSeq || !hasVaultToken()) return
@@ -306,10 +313,12 @@ async function loadOverview() {
     unlocked.value = true
     expiryOpen.value = false
   } catch (err) {
+    if (seq !== privateLoadSeq || !vaultViewAlive) return
     if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
-    showToast(normalizeErrorMessage(err, '加载私密空间失败'))
+    if (!unlocked.value && hasVaultToken()) sessionError.value = normalizeErrorMessage(err, '加载私密空间失败')
+    else showToast(normalizeErrorMessage(err, '加载私密空间失败'))
   } finally {
-    loadingOverview.value = false
+    if (seq === privateLoadSeq) { loadingOverview.value = false; checkingSession.value = false }
   }
 }
 
@@ -541,7 +550,15 @@ function previewHiddenItem(item: PrivateNodeItem) {
     </template>
 
     <!-- 未解锁：独立密码验证锁屏 -->
-    <div v-if="!unlocked" class="flex-1 flex items-center justify-center px-5 py-10">
+    <div v-if="checkingSession || sessionError" class="flex-1 flex flex-col items-center justify-center gap-3 px-5 py-10">
+      <Loader2 v-if="checkingSession" class="animate-spin text-muted-foreground" :size="26" aria-label="验证会话" />
+      <template v-else>
+        <p class="text-sm text-muted-foreground text-center">{{ sessionError }}</p>
+        <IosButton size="small" type="primary" @click="loadOverview">重试</IosButton>
+        <IosButton size="small" plain @click="clearPrivateSpaceToken(); wipeAllPrivateMemory()">重新验证</IosButton>
+      </template>
+    </div>
+    <div v-else-if="!unlocked" class="flex-1 flex items-center justify-center px-5 py-10">
       <form
         class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 shadow-xs space-y-4"
         @submit.prevent="handleUnlock"

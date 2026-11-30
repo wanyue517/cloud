@@ -168,8 +168,8 @@ public class VideoStreamingService {
             var encoding = new ArrayList<>(PreviewAssetService.compatibilityArguments(probe));
             encoding.subList(encoding.size() - 2, encoding.size()).clear(); // faststart applies to complete MP4, not HLS.
             cmd.addAll(encoding);
-            if (probe.videoTranscodeRequired()) cmd.addAll(List.of("-force_key_frames", "expr:gte(t,n_forced*4)", "-sc_threshold", "0"));
-            cmd.addAll(List.of("-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "event",
+            if (!"h264".equals(probe.videoCodec()) || probe.videoTranscodeRequired()) cmd.addAll(List.of("-force_key_frames", "expr:gte(t,n_forced*2)", "-sc_threshold", "0"));
+            cmd.addAll(List.of("-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_playlist_type", "event",
                     "-hls_flags", "independent_segments+temp_file", "-hls_segment_filename", dir.resolve("segment-%06d.ts").toString(),
                     dir.resolve("index.m3u8").toString()));
             process = new ProcessBuilder(cmd).redirectErrorStream(true).start();

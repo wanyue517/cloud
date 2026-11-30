@@ -14,6 +14,8 @@ import {
   createMediaPlaybackSession,
   hasDecodedVideoFrame,
   needsVideoCompatibility,
+  isQuickTimeVideo,
+  monitorPlaybackClock,
 } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
@@ -22,7 +24,6 @@ import {
 } from '@repo/drive-core/video-streaming'
 import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
-import { getNativePlatform } from '@/native/platform'
 import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
 
 const props = defineProps<{
@@ -99,10 +100,10 @@ let probeTimer: ReturnType<typeof setTimeout> | undefined
 let compatibilityStarted = false
 let compatibilityPosition = 0
 let compatibilityPlaying = false
-let originalHasFrame = false
 let originalNetworkFailed = false
 let activeAsset: VideoAssetType = 'ORIGINAL'
 let disposeHls: (() => void) | undefined
+let disposeClock: (() => void) | undefined
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
 let prevRate = 1
 let speedBoosting = false
@@ -130,6 +131,8 @@ function clearLongPress() {
 }
 
 function destroyPlayer() {
+  disposeClock?.()
+  disposeClock = undefined
   disposeHls?.()
   disposeHls = undefined
   progressReporter.flush()
@@ -199,6 +202,18 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     lang: 'zh-cn',
   })
   const instance = player
+  const clockMedia = instance.media as HTMLVideoElement
+  if (clockMedia) disposeClock = monitorPlaybackClock(clockMedia, reason => {
+    if (player !== instance || seq !== runSeq || (compatibilityStarted && activeAsset === 'ORIGINAL')) return
+    if (reason === 'media' && activeAsset === 'ORIGINAL') {
+      compatibilityPlaying = true
+      console.debug('[video] buffered playback clock stalled; preparing compatibility stream')
+      void beginTranscode(seq)
+    } else {
+      console.debug('[video] playback clock stalled:', reason)
+      void playbackSession?.recover(reason)
+    }
+  })
   let savedResumePosition: number | null = null
   let resumePromptEvaluated = false
   const updateResumePrompt = () => {
@@ -214,13 +229,12 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
   if (hls) instance.handleSource = false
   const startedAt = performance.now()
   player.on('loadedmetadata', () => { if (player === instance) console.debug('[video] metadata ms', Math.round(performance.now() - startedAt)) })
-  player.on('waiting', () => { if (player === instance && !player.paused) playbackSession?.waiting() })
+  player.on('play', () => { if (player === instance) compatibilityPlaying = true })
   player.on('playing', () => { if (player === instance) { loading.value = false; playbackSession?.ready(); console.debug('[video] playing ms', Math.round(performance.now() - startedAt)) } })
   const markPlayable = () => {
     if (player !== instance || seq !== runSeq) return
     if (!firstFrame.value) console.debug('[video] first frame ms', Math.round(performance.now() - startedAt))
     firstFrame.value = true
-    if (activeAsset === 'ORIGINAL') originalHasFrame = true
   }
   // loadeddata signals the first decoded sample. Waiting for canplaythrough would
   // cause short/slow videos to buffer much more than is needed for the first frame.
@@ -285,6 +299,7 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     }
   })
   player.on('pause', () => {
+    if (player === instance) compatibilityPlaying = false
     progressReporter.flush()
   })
   void mobileDriveApi
@@ -326,7 +341,7 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
         await mountPlayer(address.streamUrl, seq, position, playing, address.assetType === 'VIDEO_HLS')
     },
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
-    isPlaying: () => (player ? !player.paused : compatibilityPlaying),
+    isPlaying: () => (player ? !player.paused || (compatibilityStarted && compatibilityPlaying) : compatibilityPlaying),
     proxyBeforeStartupFallback: true,
     directStartupMs: 4000,
     onStartupTimeout: () => {
@@ -352,7 +367,7 @@ async function beginTranscode(seq: number) {
   if (seq !== runSeq || compatibilityStarted) return
   compatibilityStarted = true
   compatibilityPosition = Number(player?.currentTime || 0)
-  compatibilityPlaying = player ? (!player.paused || (compatibilityPlaying && !originalHasFrame)) : compatibilityPlaying
+  compatibilityPlaying = player ? (!player.paused || compatibilityPlaying) : compatibilityPlaying
   if (probeTimer) clearTimeout(probeTimer)
   playbackSession?.dispose()
   errorText.value = ''
@@ -373,13 +388,12 @@ async function pollProbe(seq: number) {
       probeTimer = setTimeout(() => {
         void pollProbe(seq)
       }, 2500)
+    } else if (isQuickTimeVideo(props.node.name, props.node.mimeType) &&
+      (result.status === 'READY' || result.strategy !== 'UNKNOWN')) {
+      // MOV can decode single frames but stall its timeline on WebKit. Normalize
+      // the container regardless of the first-frame check, unless already advancing.
+      if (!player || Number(player.currentTime) < 0.5 || player.paused) await beginTranscode(seq)
     } else if (needsVideoCompatibility(result, containerRef.value?.querySelector('video'))) {
-      // iOS can decode HEVC/MOV natively. A desktop-oriented ffprobe recommendation
-      // must not cancel a buffering native player before it has a chance to decode.
-      const nativeCandidate = getNativePlatform() === 'ios' && /mp4|mov/i.test(result.container)
-        && ['h264', 'hevc'].includes(result.videoCodec)
-        && ['', 'aac', 'mp3'].includes(result.audioCodec)
-      if (nativeCandidate) return
       await beginTranscode(seq)
     }
   } catch {
@@ -426,6 +440,11 @@ async function pollTranscode(seq: number) {
     } else if (asset.status === 'PENDING' || asset.status === 'PROCESSING') {
       pollTimer = setTimeout(() => void pollTranscode(seq), 500)
     } else {
+      if (progressiveVideo.value) {
+        progressiveVideo.value = false
+        await pollTranscode(seq)
+        return
+      }
       playbackSession?.dispose()
       destroyPlayer()
       errorText.value = asset.errorMessage || '视频处理失败，请重试'
@@ -445,7 +464,6 @@ async function startVideoFlow(bypassCellular = false) {
   compatibilityStarted = false
   compatibilityPosition = 0
   compatibilityPlaying = true
-  originalHasFrame = false
   firstFrame.value = false
   originalNetworkFailed = false
   progressiveVideo.value = preferProgressiveVideo
@@ -465,7 +483,16 @@ async function startVideoFlow(bypassCellular = false) {
   if (!posterUrl.value) void loadPoster(seq)
   try {
     await startPlayback('ORIGINAL', seq)
-    if (seq === runSeq) void pollProbe(seq)
+    if (seq === runSeq && activeAsset === 'ORIGINAL' && !compatibilityStarted) {
+      if (progressiveVideo.value && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
+        // Start generating compatibility segments while the original buffers.
+        void mobileDriveApi.videoSession(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
+          .then(asset => {
+            if (seq === runSeq && !compatibilityStarted && (asset.status === 'PLAYABLE' || asset.status === 'READY') && (!player || Number(player.currentTime) < 0.5)) void beginTranscode(seq)
+          }).catch(() => undefined)
+      }
+      void pollProbe(seq)
+    }
   } catch (err) {
     if (seq !== runSeq) return
     loading.value = false

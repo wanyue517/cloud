@@ -195,7 +195,7 @@ function handleConfirm() {
     :open="props.open"
     :title="props.title || (props.mode === 'MOVE' ? '移动到' : '复制到')"
     :subtitle="`目标：${targetPathLabel}`"
-    height="76dvh" max-height="86dvh"
+    max-height="86dvh"
     @update:open="emit('update:open', $event)"
   >
     <div class="space-y-3">
@@ -272,7 +272,7 @@ function handleConfirm() {
       </form>
 
       <!-- 目录列表 -->
-      <div class="min-h-[220px]">
+      <div>
         <SkeletonList v-if="loading" :count="4" />
         <div v-else-if="errorText" class="py-8 text-center text-xs text-destructive space-y-2">
           <p>{{ errorText }}</p>

@@ -88,7 +88,7 @@ export const drive = {
   videoProbe: (node: DriveNode, versionId?: string) =>
     request.get<VideoProbe>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/video/probe`, { versionId }),
   videoSession: (node: DriveNode, versionId?: string, retry = false) =>
-    request.post<VideoStreamState>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/video/session`, undefined, { params: { versionId, retry } }),
+    request.post<VideoStreamState>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/video/session`, undefined, { params: { versionId, retry }, silent: true }),
   streamTicket: (node: DriveNode, params: { versionId?: string; assetType?: VideoAssetType; forceProxy?: boolean } = {}) =>
     request.post<StreamTicket>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/stream-ticket`, undefined, { params }),
   archiveEntries: (node: DriveNode, versionId?: string) =>

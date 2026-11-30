@@ -164,6 +164,40 @@ export function createMediaPlaybackSession(deps: {
   }
 }
 
+/** MOV may decode a still frame and seek normally but fail to advance during play. */
+export function isQuickTimeVideo(name: string, mimeType?: string | null): boolean {
+  return /\.mov$/i.test(name) || mimeType?.split(';')[0]?.trim().toLowerCase() === 'video/quicktime'
+}
+
+export function hasBufferedPlayback(media: Pick<HTMLMediaElement, 'currentTime' | 'readyState' | 'buffered'>): boolean {
+  if (media.readyState >= 3) return true
+  for (let i = 0; i < media.buffered.length; i++) {
+    if (media.buffered.start(i) <= media.currentTime + 0.05 && media.buffered.end(i) - media.currentTime >= 0.25) return true
+  }
+  return false
+}
+
+/** A decoded frame or a seek is not evidence of continuous playback. */
+export function monitorPlaybackClock(media: HTMLVideoElement, onStall: (reason: 'media' | 'network') => void): () => void {
+  let lastTime = media.currentTime
+  let lastAdvance = performance.now()
+  let reported = false
+  const reset = () => { lastTime = media.currentTime; lastAdvance = performance.now(); reported = false }
+  const tick = () => {
+    if ((typeof document !== 'undefined' && document.visibilityState !== 'visible') || media.paused || media.ended || media.seeking || (Number.isFinite(media.duration) && media.duration - media.currentTime < 0.1)) { reset(); return }
+    if (Math.abs(media.currentTime - lastTime) >= 0.08) { reset(); return }
+    const buffered = hasBufferedPlayback(media)
+    if (!reported && performance.now() - lastAdvance >= (buffered ? 3500 : 10000)) {
+      reported = true
+      onStall(buffered ? 'media' : 'network')
+    }
+  }
+  media.addEventListener('play', reset)
+  media.addEventListener('seeked', reset)
+  const timer = setInterval(tick, 500)
+  return () => { clearInterval(timer); media.removeEventListener('play', reset); media.removeEventListener('seeked', reset) }
+}
+
 export function hasDecodedVideoFrame(media: HTMLVideoElement): boolean {
   if (media.videoWidth === 0 || media.videoHeight === 0) return false
   if (typeof media.getVideoPlaybackQuality !== 'function') return true

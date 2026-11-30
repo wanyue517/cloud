@@ -51,6 +51,17 @@ test('AUTO route retains direct playback when media is arriving', async () => {
   f.session.dispose()
 })
 
+test('QuickTime detection and buffered playback distinguish a stalled clock from missing bytes', async () => {
+  const { isQuickTimeVideo, hasBufferedPlayback } = await load()
+  assert.equal(isQuickTimeVideo('clip.MOV', 'application/octet-stream'), true)
+  assert.equal(isQuickTimeVideo('clip', 'video/quicktime'), true)
+  assert.equal(isQuickTimeVideo('clip.mp4', 'video/mp4'), false)
+  const media = { currentTime: 0, readyState: 2, buffered: { length: 1, start: () => 0, end: () => 2 } }
+  assert.equal(hasBufferedPlayback(media), true)
+  assert.equal(hasBufferedPlayback({ ...media, currentTime: 3 }), false)
+  assert.equal(hasBufferedPlayback({ ...media, readyState: 3 }), true)
+})
+
 test('startup progress extends idle timeout and metadata clears it', async () => {
   const f = await fixture()
   const before = f.watchdog()[0]

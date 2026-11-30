@@ -98,7 +98,7 @@ async function handleRestore(ver: FileVersion) {
     :open="props.open"
     title="历史版本"
     :subtitle="props.node?.name"
-    height="72dvh" max-height="86dvh"
+    max-height="86dvh"
     @update:open="emit('update:open', $event)"
   >
     <div class="pb-2">

@@ -5,7 +5,7 @@ import 'xgplayer/dist/index.min.css'
 import { AlertCircle, Download, Loader2, RefreshCw } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { createMediaPlaybackSession, hasDecodedVideoFrame, needsVideoCompatibility } from '@repo/drive-core/media-playback'
+import { createMediaPlaybackSession, hasDecodedVideoFrame, needsVideoCompatibility, isQuickTimeVideo, monitorPlaybackClock } from '@repo/drive-core/media-playback'
 import { attachHlsPlayback, type VideoAssetType, type VideoStreamState } from '@repo/drive-core/video-streaming'
 import { drive, type DriveNode, type PreviewAsset, type Version } from '@/api/drive'
 
@@ -58,8 +58,11 @@ let compatibilityPosition = 0
 let compatibilityPlaying = false
 let activeAsset: VideoAssetType = 'ORIGINAL'
 let disposeHls: (() => void) | undefined
+let disposeClock: (() => void) | undefined
 
 function destroyPlayer() {
+  disposeClock?.()
+  disposeClock = undefined
   disposeHls?.()
   disposeHls = undefined
   progressReporter.flush()
@@ -104,6 +107,18 @@ async function mountPlayer(url: string, currentSeq: number, position = 0, playin
     lang: 'zh-cn',
   })
   const instance = player
+  const clockMedia = instance.media as HTMLVideoElement
+  if (clockMedia) disposeClock = monitorPlaybackClock(clockMedia, reason => {
+    if (player !== instance || currentSeq !== seq || (compatibilityStarted && activeAsset === 'ORIGINAL')) return
+    if (reason === 'media' && activeAsset === 'ORIGINAL') {
+      compatibilityPlaying = true
+      console.debug('[video] buffered playback clock stalled; preparing compatibility stream')
+      void beginTranscode(currentSeq)
+    } else {
+      console.debug('[video] playback clock stalled:', reason)
+      void playbackSession?.recover(reason)
+    }
+  })
   let savedResumePosition: number | null = null
   let resumePromptEvaluated = false
   const updateResumePrompt = () => {
@@ -119,7 +134,7 @@ async function mountPlayer(url: string, currentSeq: number, position = 0, playin
   const startedAt = performance.now()
   player.on('loadedmetadata', () => { if (player === instance) console.debug('[video] metadata ms', Math.round(performance.now() - startedAt)) })
   player.on('loadeddata', () => { if (player === instance) { firstFrame.value = true; console.debug('[video] first frame ms', Math.round(performance.now() - startedAt)) } })
-  player.on('waiting', () => { if (player === instance && !player.paused) playbackSession?.waiting() })
+  player.on('play', () => { if (player === instance) compatibilityPlaying = true })
   player.on('playing', () => { if (player === instance) { loading.value = false; playbackSession?.ready(); console.debug('[video] playing ms', Math.round(performance.now() - startedAt)) } })
   player.on('canplay', () => { if (player === instance) { firstFrame.value = true; playbackSession?.ready() } })
   player.on('progress', () => { if (player === instance) playbackSession?.progress() })
@@ -149,7 +164,7 @@ async function mountPlayer(url: string, currentSeq: number, position = 0, playin
       void beginTranscode(currentSeq)
     }
   })
-  player.on('pause', () => { progressReporter.flush() })
+  player.on('pause', () => { if (player === instance) compatibilityPlaying = false; progressReporter.flush() })
   void drive.getProgress(props.node).then((saved) => {
     if (currentSeq !== seq || player !== instance || !saved || saved.progressType !== 'VIDEO') return
     savedResumePosition = saved.positionValue
@@ -180,7 +195,7 @@ async function startPlayback(assetType: VideoAssetType, currentSeq: number) {
       if (currentSeq === seq) await mountPlayer(address.streamUrl, currentSeq, position, playing, address.assetType === 'VIDEO_HLS')
     },
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
-    isPlaying: () => player ? !player.paused : compatibilityPlaying,
+    isPlaying: () => player ? !player.paused || (compatibilityStarted && compatibilityPlaying) : compatibilityPlaying,
     proxyBeforeStartupFallback: true,
     directStartupMs: 4000,
     onStartupTimeout: () => {
@@ -202,7 +217,7 @@ async function beginTranscode(currentSeq: number) {
   if (currentSeq !== seq || compatibilityStarted) return
   compatibilityStarted = true
   compatibilityPosition = Number(player?.currentTime || 0)
-  compatibilityPlaying = Boolean(player && !player.paused)
+  compatibilityPlaying = compatibilityPlaying || Boolean(player && !player.paused)
   clearPoll()
   playbackSession?.dispose()
   error.value = ''
@@ -217,6 +232,11 @@ async function pollProbe(currentSeq: number) {
     if (currentSeq !== seq) return
     if (result.status === 'PENDING' || result.status === 'PROCESSING') {
       probeTimer = window.setTimeout(() => { void pollProbe(currentSeq) }, 2500)
+    } else if (isQuickTimeVideo(props.node.name, props.node.mimeType) &&
+      (result.status === 'READY' || result.strategy !== 'UNKNOWN')) {
+      // MOV can decode single frames but stall its timeline on WebKit. Normalize
+      // the container regardless of the first-frame check, unless already advancing.
+      if (!player || Number(player.currentTime) < 0.5 || player.paused) await beginTranscode(currentSeq)
     } else if (needsVideoCompatibility(result, containerRef.value?.querySelector('video'))) {
       await beginTranscode(currentSeq)
     }
@@ -262,6 +282,11 @@ async function pollTranscode(currentSeq: number) {
     if (asset.status === 'PENDING' || asset.status === 'PROCESSING') {
       pollTimer = window.setTimeout(() => { void pollTranscode(currentSeq) }, 500)
     } else {
+      if (progressiveVideo.value) {
+        progressiveVideo.value = false
+        await pollTranscode(currentSeq)
+        return
+      }
       playbackSession?.dispose()
       destroyPlayer()
       streamUrl.value = ''
@@ -322,7 +347,15 @@ async function loadVideo() {
   transcodeAsset.value = null
   try {
     await startPlayback('ORIGINAL', currentSeq)
-    if (currentSeq === seq) void pollProbe(currentSeq)
+    if (currentSeq === seq && activeAsset === 'ORIGINAL' && !compatibilityStarted) {
+      if (progressiveVideo.value && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
+        void drive.videoSession(props.node, props.version?.id ?? props.node.currentVersionId ?? undefined)
+          .then(asset => {
+            if (currentSeq === seq && !compatibilityStarted && (asset.status === 'PLAYABLE' || asset.status === 'READY') && (!player || Number(player.currentTime) < 0.5)) void beginTranscode(currentSeq)
+          }).catch(() => undefined)
+      }
+      void pollProbe(currentSeq)
+    }
   } catch (e) {
     if (currentSeq !== seq) return
     error.value = e instanceof Error ? e.message : '视频加载失败'

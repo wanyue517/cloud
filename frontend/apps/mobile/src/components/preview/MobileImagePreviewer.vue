@@ -19,6 +19,7 @@ const props = withDefaults(
     chromeVisible?: boolean
     privateMode?: boolean
     neighbors?: DriveNode[]
+    allowCrossSpaceImages?: boolean
   }>(),
   { chromeVisible: true, active: true },
 )
@@ -98,7 +99,7 @@ async function prefetchNeighbors() {
   const generation = imagePreviewCache.generation()
   for (const node of props.neighbors ?? []) {
     if (abort.signal.aborted) break
-    if (node.spaceId !== props.node.spaceId || !isJpeg(node)) continue
+    if (props.privateMode || props.node.hidden || node.hidden || (!props.allowCrossSpaceImages && node.spaceId !== props.node.spaceId) || !isJpeg(node)) continue
     const version = node.currentVersionId ?? undefined
     const key = cacheKey(node, version)
     if (!key || imagePreviewCache.get(key) || originalImageCache.get(cacheKey(node, version, 'original') ?? '')) continue
@@ -177,7 +178,8 @@ function clampOffsets(nextScale: number, rawX: number, rawY: number): [number, n
 
 async function loadImage(original = false) {
   const seq = ++loadSeq
-  loadingActiveImage = props.active
+  const startedActive = props.active
+  loadingActiveImage = startedActive
   imageAbort?.abort()
   prefetchAbort?.abort()
   const abort = new AbortController()
@@ -194,7 +196,7 @@ async function loadImage(original = false) {
   const stale = () => seq !== loadSeq || abort.signal.aborted
   try {
     seedThumbnail()
-    if (!props.active) {
+    if (!startedActive) {
       if (!imageUrl.value && networkStatus.online && !props.privateMode && !node.hidden && !props.versionId) {
         const blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, getMobileThumbWidth(networkPrefs, networkStatus), version, abort.signal)
         if (!stale() && blob.size && await replaceImage(blob, seq, abort.signal)) displayedQuality = 'thumbnail'
@@ -253,7 +255,12 @@ async function loadImage(original = false) {
     }
     if (props.active) errorText.value = normalizeErrorMessage(err, '加载图片失败')
   } finally {
-    if (seq === loadSeq) { loading.value = false; loadingActiveImage = false }
+    if (seq === loadSeq) {
+      loading.value = false
+      loadingActiveImage = false
+      // Do not abort the adjacent thumbnail just as its page becomes visible.
+      if (!startedActive && props.active && !abort.signal.aborted) void loadImage()
+    }
   }
 }
 
@@ -276,7 +283,7 @@ watch(() => props.active, active => {
     prefetchAbort?.abort()
     return
   }
-  if (!loadingActiveImage) void loadImage()
+  if (!loadingActiveImage && !loading.value) void loadImage()
 })
 
 onBeforeUnmount(() => {

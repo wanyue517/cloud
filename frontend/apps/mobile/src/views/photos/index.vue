@@ -343,6 +343,7 @@ onMounted(() => {
       :open="Boolean(previewNode)"
       :node="previewNode"
       :siblings="allPreviewNodes"
+      allow-cross-space-images
       @close="previewNode = null"
       @select="(n: DriveNode) => (previewNode = n)"
     />

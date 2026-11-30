@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   privateMode?: boolean
   allowPublicShare?: boolean
   allowLocate?: boolean
+  allowCrossSpaceImages?: boolean
 }>(), { siblings: () => [], privateMode: false, allowPublicShare: true, allowLocate: true })
 const emit = defineEmits<{ close: []; select: [node: DriveNode] }>()
 const router = useRouter()
@@ -143,7 +144,7 @@ async function selectAction(action: MobileActionItem) {
 </script>
 
 <template>
-  <MobilePreviewShell :open="open" :node="node" :siblings="siblings" :private-mode="privateMode" :favorite="favorite" :favorite-busy="favoriteLoading || favoriteSaving"
+  <MobilePreviewShell :open="open" :node="node" :siblings="siblings" :private-mode="privateMode" :allow-cross-space-images="allowCrossSpaceImages" :favorite="favorite" :favorite-busy="favoriteLoading || favoriteSaving"
     @close="emit('close')" @select="emit('select', $event)" @toggle-favorite="toggleFavorite" @detail="showDetails" @more="showMore" @share="showShare" />
   <ActionSheet v-model:open="moreOpen" :title="actionNode?.name" :actions="actions" @select="selectAction" />
   <NodeDetailSheet v-model:open="detailOpen" :node="actionNode" :space="space" :ancestors="detailAncestors" :favorite="favorite" :loading="detailLoading" :ephemeral="privateMode" />

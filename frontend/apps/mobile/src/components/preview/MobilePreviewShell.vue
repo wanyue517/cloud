@@ -99,6 +99,7 @@ const props = withDefaults(
     favorite?: boolean
     favoriteBusy?: boolean
     privateMode?: boolean
+    allowCrossSpaceImages?: boolean
   }>(),
   {
     siblings: () => [],
@@ -150,13 +151,13 @@ const handoff = shallowRef<SidePreview>()
 const imagePageKey = (node?: DriveNode | null) => JSON.stringify([mediaKey(node), props.versionId ?? '', Boolean(props.privateMode)])
 const imagePreviewer = computed(() => imageViewers.get(imagePageKey(props.node)))
 // Keep the actual image component/DOM node as it moves from neighbor to center.
-// Never mount speculative viewers for protected, cross-space or historical media.
+// Album browsing explicitly permits ordinary cross-space neighbors; protected and historical media remain isolated.
 const imagePages = computed(() => {
   if (previewKind.value !== 'image' || !props.node) return []
   return [{ node: prevMedia.value, offset: -1 }, { node: props.node, offset: 0 }, { node: nextMedia.value, offset: 1 }]
     .flatMap(({ node, offset }) => node ? [{
       node, offset, key: imagePageKey(node),
-      allowed: offset === 0 || (!props.privateMode && !props.versionId && !props.node?.hidden && !node.hidden && node.spaceId === props.node?.spaceId),
+      allowed: offset === 0 || (!props.privateMode && !props.versionId && !props.node?.hidden && !node.hidden && (node.spaceId === props.node?.spaceId || props.allowCrossSpaceImages)),
     }] : [])
     // Stable DOM order avoids moving retained nodes when their visual offsets change.
     .sort((a, b) => a.key.localeCompare(b.key))
@@ -467,6 +468,7 @@ async function handleDownload() {
               :version-id="page.offset === 0 ? props.versionId : undefined"
               :private-mode="privateMode"
               :neighbors="page.offset === 0 ? neighbors : undefined"
+              :allow-cross-space-images="allowCrossSpaceImages"
               :chrome-visible="chromeVisible && page.offset === 0"
               @toggle-chrome="chromeVisible = !chromeVisible"
             />
