@@ -197,11 +197,11 @@ onBeforeUnmount(closeLocalPreview)
         description="在文件列表中点击文件菜单「设为离线可用」，即可在无网环境下随时阅读"
       />
 
-      <div v-else class="space-y-2">
+      <div v-else class="m-record-list">
         <div
           v-for="entry in entries"
           :key="entry.nodeId"
-          class="flex items-center gap-3 ios-card rounded-2xl border border-border bg-card p-3"
+          class="m-record flex items-center gap-3"
         >
           <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
             <FileText :size="18" />
@@ -213,18 +213,18 @@ onBeforeUnmount(closeLocalPreview)
               <span v-if="entry.hasUpdate" class="ml-1 text-amber-600 dark:text-amber-400 font-medium">有云端更新</span>
             </p>
           </button>
-          <div class="flex items-center gap-1 shrink-0">
+          <div class="m-record-actions">
             <button
               v-if="entry.hasUpdate"
               type="button"
-              class="rounded-lg bg-primary/10 px-2 py-1 text-xs font-medium text-primary"
+              class="m-text-action text-primary"
               @click="handleRefreshEntry(entry)"
             >
               更新
             </button>
             <button
               type="button"
-              class="p-2 text-muted-foreground active:text-destructive"
+              class="m-icon-action text-muted-foreground active:text-destructive"
               aria-label="删除离线副本"
               @click="handleRemove(entry)"
             >

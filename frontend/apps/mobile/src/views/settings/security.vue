@@ -249,14 +249,14 @@ function clientBadge(clientType: string): string {
           </button>
         </div>
 
-        <SkeletonList v-if="sessionsLoading && sessions.length === 0" :count="3" />
+        <SkeletonList v-if="sessionsLoading && sessions.length === 0" :count="3" variant="records" />
         <EmptyState v-else-if="sessions.length === 0" title="暂无活跃会话" />
 
         <div v-else class="space-y-2.5">
           <div
             v-for="item in sessions"
             :key="item.id"
-            class="ios-card rounded-2xl border border-border bg-card p-3.5 flex items-start gap-3"
+            class="m-record flex items-center gap-3"
           >
             <div class="h-10 w-10 rounded-xl bg-muted text-foreground flex items-center justify-center shrink-0">
               <Smartphone v-if="isMobileClient(item.clientType)" :size="18" />
@@ -286,7 +286,7 @@ function clientBadge(clientType: string): string {
               v-if="!item.current"
               type="button"
               :disabled="revokingId === item.id"
-              class="inline-flex items-center gap-1 rounded-lg border border-destructive/30 px-2.5 py-1.5 text-xs text-destructive shrink-0 active:bg-destructive/10 disabled:opacity-50"
+              class="m-text-action text-destructive"
               @click="handleRevoke(item)"
             >
               <Trash2 :size="13" />

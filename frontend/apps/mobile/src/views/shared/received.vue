@@ -145,20 +145,20 @@ async function onRefresh() {
       </nav>
 
       <PullRefresh v-model="refreshing" @refresh="onRefresh">
-        <SkeletonList v-if="loading" :count="6" />
+        <SkeletonList v-if="loading" :count="6" variant="records" />
         <ErrorState v-else-if="error" :message="error" @retry="verifyAccessAndLoad(currentFolderId)" />
         <EmptyState v-else-if="nodes.length === 0" title="当前共享目录为空" />
-        <div v-else class="divide-y divide-border px-3.5 pb-16">
+        <div v-else class="m-record-list m-page pb-16">
           <button
             v-for="node in nodes"
             :key="node.id"
             type="button"
-            class="w-full flex items-center gap-3 py-3 text-left active:bg-accent/50"
+            class="m-record flex items-center gap-3 active:bg-accent/50"
             @click="openNode(node)"
           >
             <NodeThumb :node="node" variant="list" />
             <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
+              <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
               <p class="text-xs text-muted-foreground mt-0.5">
                 {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
               </p>

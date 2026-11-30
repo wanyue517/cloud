@@ -288,7 +288,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
     </header>
 
     <main class="flex-1 min-h-0 flex flex-col">
-      <SkeletonList v-if="loading" :count="5" />
+      <SkeletonList v-if="loading" :count="5" variant="records" />
 
       <ErrorState v-else-if="error || !meta" :message="error || '分享链接已失效'" @retry="loadMeta" />
 
@@ -410,13 +410,13 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           </template>
         </nav>
 
-        <SkeletonList v-if="folderLoading" :count="5" />
+        <SkeletonList v-if="folderLoading" :count="5" variant="records" />
         <EmptyState v-else-if="folderNodes.length === 0" title="当前共享目录为空" />
-        <div v-else class="divide-y divide-border px-3.5 pb-12">
+        <div v-else class="m-record-list m-page pb-12">
           <div
             v-for="node in folderNodes"
             :key="node.id"
-            class="flex items-center gap-3 py-3 active:bg-accent/50"
+            class="m-record flex items-center gap-3 active:bg-accent/50"
             @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)"
           >
             <span
@@ -427,7 +427,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               <File v-else :size="20" />
             </span>
             <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
+              <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
               <p class="text-xs text-muted-foreground mt-0.5">
                 {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
               </p>
@@ -435,7 +435,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
             <button
               v-if="node.nodeType === 'FILE' && meta.allowDownload"
               type="button"
-              class="inline-flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground active:bg-accent shrink-0"
+              class="m-icon-action text-muted-foreground active:bg-accent shrink-0"
               aria-label="下载"
               @click.stop="downloadItem(node)"
             >

@@ -283,7 +283,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
       </div>
 
       <!-- 结果区 -->
-      <SkeletonList v-else-if="loading" :count="6" />
+      <SkeletonList v-else-if="loading" :count="6" variant="records" />
       <ErrorState v-else-if="error" :message="error" @retry="executeSearch(true)" />
       <EmptyState
         v-else-if="searchedOnce && hits.length === 0"
@@ -298,11 +298,11 @@ function matchBadge(source: SearchHit['matchSource']): string {
         :finished-text="total > 0 ? `共找到 ${total} 条结果` : ''"
         @load="executeSearch(false)"
       >
-        <div class="divide-y divide-border px-3.5 pb-12">
+        <div class="m-record-list m-page pb-12">
           <div
             v-for="hit in hits"
             :key="`${hit.spaceId}:${hit.id}`"
-            class="py-3 space-y-1.5 active:bg-accent/40 rounded-lg"
+            class="m-record space-y-1.5 active:bg-accent/40"
             @click="openHit(hit)"
           >
             <div class="flex items-start gap-3">
@@ -333,7 +333,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
 
               <button
                 type="button"
-                class="inline-flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground active:bg-accent shrink-0"
+                class="m-icon-action text-muted-foreground active:bg-accent shrink-0"
                 aria-label="定位目录"
                 title="定位所在目录"
                 @click.stop="locateFolder(hit)"

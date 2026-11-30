@@ -105,11 +105,11 @@ async function handleRestore(ver: FileVersion) {
       <SkeletonList v-if="loading" :count="4" />
       <ErrorState v-else-if="error" :message="error" @retry="loadVersions" />
       <EmptyState v-else-if="versions.length === 0" title="暂无历史版本记录" />
-      <div v-else class="ios-compact-list divide-y divide-border overflow-hidden rounded-2xl border border-border bg-background">
+      <div v-else class="ios-compact-list m-record-group divide-y divide-border">
         <div
           v-for="ver in versions"
           :key="ver.id"
-          class="flex items-center justify-between gap-2 px-3 py-2"
+          class="m-record-row flex items-center justify-between gap-2"
         >
           <div class="flex flex-1 min-w-0 items-start gap-2">
             <div class="flex items-center gap-2 min-w-0">
@@ -134,15 +134,15 @@ async function handleRestore(ver: FileVersion) {
             </div>
           </div>
 
-          <div class="flex items-center justify-end gap-1 shrink-0">
-            <button type="button" class="version-preview-button" :aria-label="`预览版本 v${ver.number}`" @click="previewVersion(ver)">
-              <span><Eye :size="18" /></span>
+          <div class="m-record-actions">
+            <button type="button" class="m-icon-action" :aria-label="`预览版本 v${ver.number}`" @click="previewVersion(ver)">
+              <Eye :size="16" />
             </button>
             <IosButton
               v-if="writable && props.node?.currentVersionId !== ver.id"
               size="mini"
               variant="ghost"
-              class="version-restore-button"
+              class="m-text-action"
               type="primary"
               :loading="restoringId === ver.id"
               @click="handleRestore(ver)"

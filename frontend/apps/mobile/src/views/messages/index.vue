@@ -50,7 +50,7 @@ async function openMessage(msg: MessageItem) {
     </template>
 
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <SkeletonList v-if="messagesState.loading && messagesState.items.length === 0" :count="6" />
+      <SkeletonList v-if="messagesState.loading && messagesState.items.length === 0" :count="6" variant="records" />
       <ErrorState
         v-else-if="messagesState.error"
         :message="messagesState.error"
@@ -62,12 +62,12 @@ async function openMessage(msg: MessageItem) {
         description="共享邀请、系统公告与协作提醒会实时推送到这里"
       />
 
-      <div v-else class="divide-y divide-border px-3.5 pb-16">
+      <div v-else class="m-record-list m-page pb-16">
         <button
           v-for="msg in messagesState.items"
           :key="msg.id"
           type="button"
-          class="w-full flex items-start gap-3 py-3.5 text-left active:bg-accent/40"
+          class="m-record flex items-start gap-3 active:bg-accent/40"
           @click="openMessage(msg)"
         >
           <span

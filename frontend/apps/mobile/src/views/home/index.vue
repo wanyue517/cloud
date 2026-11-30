@@ -216,11 +216,11 @@ async function unfavoriteItem(node: DriveNode) {
             <span class="text-xs text-muted-foreground">{{ favoriteItems.length }} 项</span>
           </div>
 
-          <div v-if="favoriteItems.length > 0" class="ios-card rounded-2xl border border-border bg-card divide-y divide-border">
+          <div v-if="favoriteItems.length > 0" class="m-record-group divide-y divide-border">
             <div
               v-for="node in favoriteItems"
               :key="node.id"
-              class="flex items-center gap-3 px-3.5 py-2.5"
+              class="m-record-row flex items-center gap-3"
             >
               <button
                 type="button"
@@ -237,7 +237,7 @@ async function unfavoriteItem(node: DriveNode) {
               </button>
               <button
                 type="button"
-                class="p-1.5 text-amber-500 shrink-0"
+                class="m-icon-action text-amber-500"
                 aria-label="取消收藏"
                 @click="unfavoriteItem(node)"
               >
@@ -264,12 +264,12 @@ async function unfavoriteItem(node: DriveNode) {
             <span class="text-xs text-muted-foreground">{{ recentItems.length }} 项</span>
           </div>
 
-          <div v-if="recentItems.length > 0" class="ios-card rounded-2xl border border-border bg-card divide-y divide-border">
+          <div v-if="recentItems.length > 0" class="m-record-group divide-y divide-border">
             <button
               v-for="item in recentItems"
               :key="item.id"
               type="button"
-              class="w-full flex items-center gap-3 px-3.5 py-2.5 text-left active:bg-accent/50"
+              class="w-full m-record-row flex items-center gap-3 text-left active:bg-accent/50"
               @click="openNode(item.spaceId, item.id, item.nodeType, item.parentId)"
             >
               <NodeThumb :node="item" variant="list" />

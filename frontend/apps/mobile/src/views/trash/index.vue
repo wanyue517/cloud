@@ -318,18 +318,18 @@ async function onRefresh() {
       </div>
 
       <PullRefresh v-model="refreshing" @refresh="onRefresh">
-        <SkeletonList v-if="loading" :count="6" />
+        <SkeletonList v-if="loading" :count="6" variant="records" />
         <ErrorState v-else-if="error" :message="error" @retry="loadTrash" />
         <EmptyState
           v-else-if="entries.length === 0"
           title="回收站为空"
           description="删除的文件和文件夹会暂存在这里，支持随时还原"
         />
-        <div v-else class="divide-y divide-border px-3.5 pb-24">
+        <div v-else class="m-record-list m-page pb-24">
           <div
             v-for="entry in entries"
             :key="entryKey(entry)"
-            class="flex items-center gap-3 py-3"
+            class="m-record flex items-center gap-3"
             @click="selecting ? toggleSelect(entry) : undefined"
           >
             <IosCheckbox
@@ -343,7 +343,7 @@ async function onRefresh() {
             <NodeThumb :node="entry.node" variant="list" />
 
             <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">{{ entry.node.name }}</p>
+              <p class="m-record-title truncate text-foreground">{{ entry.node.name }}</p>
               <p class="text-xs text-muted-foreground mt-0.5 truncate">
                 <span v-if="activeSpaceId === 'ALL'">{{ entry.space.name }} · </span>
                 {{ entry.node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(entry.node.size) }} ·
@@ -353,11 +353,11 @@ async function onRefresh() {
 
             <div
               v-if="!selecting && canWriteInRole(entry.space.role)"
-              class="flex items-center gap-1 shrink-0"
+              class="m-record-actions"
             >
               <button
                 type="button"
-                class="inline-flex h-8 w-8 items-center justify-center rounded-full text-primary active:bg-primary/10"
+                class="m-icon-action text-primary active:bg-primary/10"
                 aria-label="还原"
                 :disabled="busy"
                 @click="restoreOne(entry)"
@@ -366,7 +366,7 @@ async function onRefresh() {
               </button>
               <button
                 type="button"
-                class="inline-flex h-8 w-8 items-center justify-center rounded-full text-destructive active:bg-destructive/10"
+                class="m-icon-action text-destructive active:bg-destructive/10"
                 aria-label="彻底删除"
                 :disabled="busy"
                 @click="purgeOne(entry)"

@@ -614,10 +614,10 @@ function previewHiddenItem(item: PrivateNodeItem) {
           </template>
         </div>
 
-        <div class="flex items-center gap-1 shrink-0">
+        <div class="m-record-actions">
           <button
             type="button"
-            class="tap-press inline-flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground active:bg-accent"
+            class="tap-press m-icon-action text-muted-foreground active:bg-accent"
             :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
             @click="privateViewMode = privateViewMode === 'list' ? 'grid' : 'list'"
           >
@@ -626,7 +626,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
           </button>
           <button
             type="button"
-            class="tap-press inline-flex h-8 w-8 items-center justify-center rounded-full text-foreground active:bg-accent"
+            class="tap-press m-icon-action text-foreground active:bg-accent"
             aria-label="新建文件夹"
             @click="createFolderOpen = true"
           >
@@ -634,7 +634,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
           </button>
           <button
             type="button"
-            class="tap-press inline-flex h-8 w-8 items-center justify-center rounded-full text-primary active:bg-primary/10"
+            class="tap-press m-icon-action text-primary active:bg-primary/10"
             aria-label="上传文件"
             @click="uploadInputRef?.click()"
           >
@@ -661,7 +661,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
             >
               <NodeThumb :node="node" variant="list" ephemeral />
               <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
                 <p class="text-xs text-muted-foreground mt-0.5">
                   {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
                 </p>
@@ -772,7 +772,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
               v-for="sp in privateOnlySpaces"
               :key="sp.id"
               type="button"
-              class="w-full flex items-center justify-between gap-3 ios-card rounded-2xl border border-border bg-card p-3.5 text-left active:bg-accent/50"
+              class="m-record flex items-center justify-between gap-3 active:bg-accent/50"
               @click="openSpace(sp)"
             >
               <div class="flex items-center gap-3 min-w-0">
@@ -783,7 +783,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
                   <Lock :size="18" />
                 </span>
                 <div class="min-w-0">
-                  <p class="text-sm font-medium truncate text-foreground">{{ sp.name }}</p>
+                  <p class="m-record-title truncate text-foreground">{{ sp.name }}</p>
                   <p class="text-xs text-muted-foreground">点击进入浏览与上传</p>
                 </div>
               </div>
@@ -794,11 +794,11 @@ function previewHiddenItem(item: PrivateNodeItem) {
           <!-- 个人空间私密属性开关 -->
           <div v-if="privateSpaces.length > 0" class="space-y-2 pt-2">
             <p class="text-xs font-medium text-muted-foreground">空间私密保护设置</p>
-            <div class="divide-y divide-border ios-card rounded-2xl border border-border bg-card px-3.5">
+            <div class="m-record-group divide-y divide-border">
               <div
                 v-for="sp in privateSpaces"
                 :key="`toggle-${sp.id}`"
-                class="flex items-center justify-between gap-3 py-3"
+                class="m-record-row flex items-center justify-between gap-3"
               >
                 <span class="text-sm text-foreground truncate">{{ sp.name }}</span>
                 <IosSwitch
@@ -817,23 +817,23 @@ function previewHiddenItem(item: PrivateNodeItem) {
             title="暂无隐藏文件或文件夹"
             description="在普通目录更多菜单中可将文件设为隐藏"
           />
-          <div v-else class="divide-y divide-border ios-card rounded-2xl border border-border bg-card px-3.5">
+          <div v-else class="m-record-group divide-y divide-border">
             <div
               v-for="item in hiddenItems"
               :key="item.id"
-              class="tap-press flex items-center gap-3 py-3"
+              class="m-record-row tap-press flex items-center gap-3"
               @click="previewHiddenItem(item)"
             >
               <NodeThumb :node="item" variant="list" ephemeral />
               <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium truncate text-foreground">{{ item.name }}</p>
+                <p class="m-record-title truncate text-foreground">{{ item.name }}</p>
                 <p class="text-xs text-muted-foreground truncate">
                   {{ item.spaceName }} · {{ item.nodeType === 'FOLDER' ? '文件夹' : formatBytes(item.size) }}
                 </p>
               </div>
               <button
                 type="button"
-                class="inline-flex items-center gap-1 rounded-full border border-border px-2.5 py-1 text-xs text-foreground active:bg-accent shrink-0"
+                class="m-text-action text-foreground"
                 @click.stop="unhideItem(item)"
               >
                 <Eye :size="12" />
