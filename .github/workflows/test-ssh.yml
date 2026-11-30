@@ -1,0 +1,67 @@
+name: Test Cloudlane SSH
+
+on:
+  push:
+    branches: [fix/mobile-app-polish]
+    paths:
+      - '.github/workflows/test-ssh.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-ssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${SSH_HOST:?Missing SSH_HOST}"
+          : "${SSH_USER:?Missing SSH_USER}"
+          : "${SSH_KEY:?Missing SSH_KEY}"
+          : "${SSH_KNOWN_HOSTS:?Missing SSH_KNOWN_HOSTS}"
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          ssh-keygen -y -P '' -f ~/.ssh/id_deploy >/dev/null
+          cat > ~/.ssh/config <<EOF
+          Host cloudlane
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port ${SSH_PORT:-22}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 15
+          EOF
+
+      - name: Verify SSH and deployment prerequisites (read only)
+        run: |
+          ssh cloudlane bash -s <<'REMOTE'
+          set -euo pipefail
+          echo 'SSH_OK'
+          whoami
+          sudo -n true
+          echo 'SUDO_OK'
+          command -v rsync
+          df -h /
+          ls -ld /opt/cloudlane /var/www/cloudlane /var/www/cloudlane/admin /var/www/cloudlane/m
+          systemctl is-active cloudlane-api
+          systemctl is-active nginx
+          echo 'SSH_TEST_SUCCESS'
+          REMOTE
+
+      - name: Remove private key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy ~/.ssh/config ~/.ssh/known_hosts
