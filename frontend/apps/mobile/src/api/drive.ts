@@ -477,6 +477,9 @@ export const mobileDriveApi = {
   // Super-admin read-only stats
   adminStats: () => request.get<Record<string, unknown>>('/v1/admin/stats', undefined, { silent: true }),
 
+  saveMediaSource: (payload: import('@/native/media-metadata').MediaSourceInput, signal?: AbortSignal) =>
+    request.post<void>('/v1/media/source', payload, { signal, silent: true }),
+
   // Media timeline (M039 / M041)
   mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; page?: number; pageSize?: number } = {}) =>
     request.get<{
@@ -491,6 +494,10 @@ export const mobileDriveApi = {
         mediaType: 'IMAGE' | 'VIDEO'
         takenAt: string
         dateGroup: string
+        captureTimeSource?: string
+        captureLocalTime?: string | null
+        timezoneOffset?: number | null
+        uploadedAt?: string
         width?: number | null
         height?: number | null
         durationSeconds?: number | null

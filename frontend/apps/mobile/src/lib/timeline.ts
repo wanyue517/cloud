@@ -9,6 +9,10 @@ export interface TimelineMediaItem {
   mediaType: 'IMAGE' | 'VIDEO'
   takenAt: string
   dateGroup: string
+  captureTimeSource?: string
+  captureLocalTime?: string | null
+  timezoneOffset?: number | null
+  uploadedAt?: string
   width?: number | null
   height?: number | null
   durationSeconds?: number | null
@@ -22,17 +26,22 @@ export interface TimelineDateGroup {
   items: TimelineMediaItem[]
 }
 
+function localDay(value: Date) {
+  return `${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`
+}
+
 export function formatTimelineDateLabel(dateStr: string, nowDate?: Date): string {
   const ref = nowDate ?? new Date()
-  const today = ref.toISOString().slice(0, 10)
-  const yesterdayDate = new Date(ref.getTime() - 86_400_000)
-  const yesterday = yesterdayDate.toISOString().slice(0, 10)
+  const today = localDay(ref)
+  const yesterdayDate = new Date(ref)
+  yesterdayDate.setDate(ref.getDate() - 1)
+  const yesterday = localDay(yesterdayDate)
   if (dateStr === today) return '今天'
   if (dateStr === yesterday) return '昨天'
   const parts = dateStr.split('-')
   if (parts.length === 3) {
     const [y, m, d] = parts
-    if (y === String(ref.getUTCFullYear())) {
+    if (y === String(ref.getFullYear())) {
       return `${Number(m)}月${Number(d)}日`
     }
     return `${y}年${Number(m)}月${Number(d)}日`
@@ -43,7 +52,9 @@ export function formatTimelineDateLabel(dateStr: string, nowDate?: Date): string
 export function groupTimelineByDate(items: TimelineMediaItem[], nowDate?: Date): TimelineDateGroup[] {
   const map = new Map<string, TimelineMediaItem[]>()
   for (const item of items) {
-    const key = item.dateGroup || (item.takenAt ? item.takenAt.slice(0, 10) : '未知日期')
+    const date = new Date(item.takenAt)
+    const local = (item.captureTimeSource === 'NATIVE' || item.captureTimeSource === 'UPLOAD') && Number.isFinite(date.getTime()) ? localDay(date) : ''
+    const key = local || item.dateGroup || (item.takenAt ? item.takenAt.slice(0, 10) : '未知日期')
     const list = map.get(key)
     if (list) list.push(item)
     else map.set(key, [item])

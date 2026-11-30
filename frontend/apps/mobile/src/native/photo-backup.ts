@@ -2,6 +2,7 @@ export type BackupOrder = 'NEWEST' | 'OLDEST'
 export type BackupConflict = 'KEEP_BOTH' | 'SKIP' | 'REPLACE'
 
 export interface PhotoBackupConfig {
+  includeLocation: boolean
   order: BackupOrder
   notificationsEnabled: boolean
   conflictPolicy: BackupConflict
@@ -27,6 +28,7 @@ const LEDGER_KEY = 'cloudlane.mobile.photoBackupLedger'
 
 const DEFAULT_CONFIG: PhotoBackupConfig = {
   enabled: false,
+  includeLocation: false,
   order: 'NEWEST',
   notificationsEnabled: false,
   conflictPolicy: 'KEEP_BOTH',
@@ -47,6 +49,7 @@ export function loadPhotoBackupConfig(scope = ''): PhotoBackupConfig {
     return {
       ...DEFAULT_CONFIG,
       ...parsed,
+      includeLocation: parsed.includeLocation === true,
       order: parsed.order === 'OLDEST' ? 'OLDEST' : 'NEWEST',
       notificationsEnabled: parsed.notificationsEnabled === true,
       conflictPolicy: parsed.conflictPolicy === 'SKIP' || parsed.conflictPolicy === 'REPLACE' ? parsed.conflictPolicy : 'KEEP_BOTH',

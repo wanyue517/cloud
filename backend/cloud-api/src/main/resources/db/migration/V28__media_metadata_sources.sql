@@ -1,0 +1,52 @@
+-- File-derived metadata is immutable per version; native library metadata is per account/device/asset.
+ALTER TABLE media_metadata
+    ADD COLUMN taken_local DATETIME(3) NULL,
+    ADD COLUMN timezone_offset SMALLINT NULL,
+    ADD COLUMN time_source VARCHAR(32) NULL,
+    ADD COLUMN latitude DECIMAL(10,7) NULL,
+    ADD COLUMN longitude DECIMAL(10,7) NULL,
+    ADD COLUMN altitude DECIMAL(12,3) NULL,
+    ADD COLUMN location_source VARCHAR(32) NULL,
+    ADD COLUMN orientation TINYINT NULL,
+    ADD COLUMN duration_ms BIGINT NULL,
+    ADD COLUMN camera_make VARCHAR(128) NULL,
+    ADD COLUMN camera_model VARCHAR(128) NULL,
+    ADD COLUMN lens_model VARCHAR(128) NULL,
+    ADD COLUMN aperture DOUBLE NULL,
+    ADD COLUMN iso INT NULL,
+    ADD COLUMN exposure_time DOUBLE NULL,
+    ADD COLUMN focal_length DOUBLE NULL,
+    ADD COLUMN metadata_status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    ADD COLUMN attempts INT NOT NULL DEFAULT 0,
+    ADD COLUMN next_retry_at DATETIME(3) NULL,
+    ADD KEY idx_media_extract (metadata_status, next_retry_at),
+    ADD KEY idx_media_location (space_id, latitude, longitude);
+CREATE TABLE media_asset_source (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    version_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    platform VARCHAR(16) NOT NULL,
+    device_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    asset_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    original_filename VARCHAR(255) NULL,
+    taken_at DATETIME(3) NULL,
+    modified_at DATETIME(3) NULL,
+    width INT NULL,
+    height INT NULL,
+    duration_ms BIGINT NULL,
+    latitude DECIMAL(10,7) NULL,
+    longitude DECIMAL(10,7) NULL,
+    altitude DECIMAL(12,3) NULL,
+    favorite BOOLEAN NULL,
+    media_subtype VARCHAR(32) NULL,
+    native_flags BIGINT NULL,
+    albums JSON NULL,
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY uk_media_source (version_id,user_id,platform,device_id,asset_id),
+    KEY idx_media_source_user_version (user_id,version_id,updated_at,id),
+    KEY idx_media_source_user_location (user_id,latitude,longitude),
+    CONSTRAINT fk_media_source_version FOREIGN KEY (version_id) REFERENCES file_version(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+DELETE m FROM media_metadata m LEFT JOIN file_version v ON v.id=m.version_id WHERE v.id IS NULL;
+ALTER TABLE media_metadata ADD CONSTRAINT fk_media_metadata_version FOREIGN KEY (version_id) REFERENCES file_version(id) ON DELETE CASCADE;

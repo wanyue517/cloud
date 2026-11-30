@@ -13,8 +13,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class MediaTimelineController {
     private final MediaTimelineService timelineService;
 
-    public MediaTimelineController(MediaTimelineService timelineService) {
+    private final MediaSourceMetadataService sources;
+    public MediaTimelineController(MediaTimelineService timelineService, MediaSourceMetadataService sources) {
         this.timelineService = timelineService;
+        this.sources = sources;
+    }
+
+    @org.springframework.web.bind.annotation.PostMapping("/source")
+    public R<Void> saveSource(Authentication auth, @jakarta.validation.Valid @org.springframework.web.bind.annotation.RequestBody MediaSourceMetadataService.SourceInput input) {
+        sources.save(((UserIdPrincipal) auth.getPrincipal()).userId(), input);
+        return R.ok();
     }
 
     @GetMapping("/timeline")

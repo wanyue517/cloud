@@ -215,4 +215,42 @@ class InstantUploadAndTimelineTest {
                 .andExpect(jsonPath("$.data.total").value(1))
                 .andExpect(jsonPath("$.data.items[0].name").value("vacation.jpg"));
     }
+
+    @Test
+    void timelineIncludesAllPagesAndKeepsNativeSourceScopedToUserAndVersion() throws Exception {
+        byte[] bytes = new byte[]{(byte)255,(byte)216,(byte)255,(byte)217};
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        var photo = drive.upload(aliceId, aliceSpaceId, 0, "source.jpg", "image/jpeg", new java.io.ByteArrayInputStream(bytes), bytes.length, null, null, hash);
+        var payload = new java.util.LinkedHashMap<String,Object>();
+        payload.put("spaceId",Long.toString(aliceSpaceId)); payload.put("nodeId",photo.id()); payload.put("versionId",photo.currentVersionId());
+        payload.put("sha256",hash); payload.put("platform","IOS"); payload.put("deviceId","test-phone"); payload.put("assetId","asset-one");
+        payload.put("takenAtMs",java.time.Instant.parse("2005-05-18T07:30:00Z").toEpochMilli());
+        payload.put("latitude",37.5); payload.put("longitude",-122.25); payload.put("favorite",true);
+        payload.put("albums",java.util.List.of(java.util.Map.of("id","album-one","title","Travel")));
+        var mapper = new tools.jackson.databind.json.JsonMapper();
+        String body=mapper.writeValueAsString(payload);
+        mvc.perform(post("/api/v1/media/source").header("Authorization","Bearer "+aliceToken).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/media/source").header("Authorization","Bearer "+aliceToken).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());
+        org.junit.jupiter.api.Assertions.assertEquals(1L,db.queryForObject("SELECT COUNT(*) FROM media_asset_source WHERE version_id=?",Long.class,Long.parseLong(photo.currentVersionId())));
+        mvc.perform(post("/api/v1/media/source").header("Authorization","Bearer "+bobToken).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().is4xxClientError());
+        mvc.perform(post("/api/v1/media/source").header("Authorization","Bearer "+aliceToken).contentType(MediaType.APPLICATION_JSON).content(body.replace(hash,"0".repeat(64)))).andExpect(status().isConflict());
+        long blob=db.queryForObject("SELECT blob_id FROM file_version WHERE id=?",Long.class,Long.parseLong(photo.currentVersionId()));
+        var nodes=new java.util.ArrayList<Object[]>();
+        var versions=new java.util.ArrayList<Object[]>();
+        for(int i=0;i<2005;i++) {
+            long node=IdWorker.getId(),version=IdWorker.getId();
+            nodes.add(new Object[]{node,aliceSpaceId,"photo-"+i+".jpg",version,aliceId});
+            versions.add(new Object[]{version,node,blob,aliceId});
+        }
+        db.batchUpdate("INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,created_by) VALUES (?,?,0,'FILE',?,?,?)",nodes);
+        db.batchUpdate("INSERT INTO file_version(id,file_id,blob_id,version_number,mime_type,created_by) VALUES (?,?,?,1,'image/jpeg',?)",versions);
+        mvc.perform(get("/api/v1/media/timeline").param("spaceId",Long.toString(aliceSpaceId)).param("page","11").param("pageSize","200")
+                        .header("Authorization","Bearer "+aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2006))
+                .andExpect(jsonPath("$.data.items.length()").value(6))
+                .andExpect(jsonPath("$.data.items[5].id").value(photo.id()))
+                .andExpect(jsonPath("$.data.items[5].takenAt").value("2005-05-18T07:30:00Z"))
+                .andExpect(jsonPath("$.data.items[5].captureTimeSource").value("NATIVE"))
+                .andExpect(jsonPath("$.data.items[5].uploadedAt").isNotEmpty());
+    }
 }

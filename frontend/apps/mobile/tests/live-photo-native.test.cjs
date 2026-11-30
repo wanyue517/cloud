@@ -15,7 +15,7 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     ['file:///poster', Buffer.from('poster-original')],
   ])
   const bridge = {
-    backupExport: async () => ({ kind: 'file', sessionId: 'backup-video', file: { path: 'file:///video', name: 'ordinary.mov', mimeType: 'video/quicktime' } }),
+    backupExport: async () => ({ kind: 'file', sessionId: 'backup-video', metadata: { platform: 'IOS', deviceId: 'device', assetId: 'asset', takenAtMs: 1700000000000, latitude: 12.5, longitude: 30.5 }, file: { path: 'file:///video', name: 'ordinary.mov', mimeType: 'video/quicktime' } }),
     backupDigest: async () => ({ sha256: 'a'.repeat(64) }),
     pickMedia: async () => ({ items: [
       { kind: 'file', sessionId: 'ordinary', file: { path: 'file:///photo', name: 'ordinary.heic', mimeType: 'image/heic' } },
@@ -84,6 +84,7 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
         return id
       },
       versions: async () => [{ id: '9007199254741009' }],
+      saveMediaSource: async (input) => { calls.push(['metadata', input]) },
       pairLivePhoto: async (...args) => { calls.push(['pair', ...args]) },
       livePhotoPart: async (node, kind, version) => {
         calls.push(['download', node.id, kind, version])
@@ -244,4 +245,17 @@ test('same-name backup skip is not reported as a successful upload or paired res
   assert.equal(created[1], 'a'.repeat(64))
   assert.equal(created[2], 'SKIP')
   assert.equal(f.journal.openBackupJournal('account', 'fp').tracks.file.fileId, undefined)
+})
+
+test('automatic backup saves native source metadata against verified content, without optional location by default', async () => {
+  const f = fixture({})
+  await f.api.uploadBackupAsset({ id: 'native-video', key: 'fp-meta' }, '10', '20', new AbortController().signal, 'meta-account', true)
+  const payload = f.calls.find(call => call[0] === 'metadata')[1]
+  assert.equal(payload.sha256, 'a'.repeat(64))
+  assert.equal(payload.takenAtMs, 1700000000000)
+  assert.equal(payload.latitude, undefined)
+  assert.equal(payload.nodeId, '11')
+  const g = fixture({})
+  await g.api.uploadBackupAsset({ id: 'native-video', key: 'fp-location' }, '10', '20', new AbortController().signal, 'meta-account', true, 'KEEP_BOTH', true)
+  assert.equal(g.calls.find(call => call[0] === 'metadata')[1].latitude, 12.5)
 })

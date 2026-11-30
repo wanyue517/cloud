@@ -367,10 +367,52 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         }
     }
 
+    private func backupMetadata(_ asset: PHAsset, filename: String, includeLocation: Bool) -> [String: Any] {
+        let deviceKey = "cloudlane.native.mediaSourceDevice"
+        let deviceId = UserDefaults.standard.string(forKey: deviceKey) ?? UUID().uuidString.lowercased()
+        UserDefaults.standard.set(deviceId, forKey: deviceKey)
+        func hashed(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        var subtype = asset.mediaType == .video ? "VIDEO" : "PHOTO"
+        if asset.mediaSubtypes.contains(.photoLive) { subtype = "LIVE" }
+        else if asset.mediaSubtypes.contains(.photoScreenshot) { subtype = "SCREENSHOT" }
+        else if asset.mediaSubtypes.contains(.photoPanorama) { subtype = "PANORAMA" }
+        var metadata: [String: Any] = [
+            "platform": "IOS", "deviceId": deviceId, "assetId": hashed(asset.localIdentifier),
+            "originalFilename": String(filename.prefix(200)), "favorite": asset.isFavorite,
+            "mediaSubtype": subtype, "nativeFlags": Int64(asset.mediaSubtypes.rawValue)
+        ]
+        if asset.pixelWidth > 0 { metadata["width"] = asset.pixelWidth }
+        if asset.pixelHeight > 0 { metadata["height"] = asset.pixelHeight }
+        if let date = asset.creationDate { metadata["takenAtMs"] = Int64(date.timeIntervalSince1970 * 1000) }
+        if let date = asset.modificationDate { metadata["modifiedAtMs"] = Int64(date.timeIntervalSince1970 * 1000) }
+        if asset.duration.isFinite && asset.duration >= 0 { metadata["durationMs"] = Int64(asset.duration * 1000) }
+        if includeLocation, let location = asset.location, location.coordinate.latitude.isFinite, location.coordinate.longitude.isFinite,
+           abs(location.coordinate.latitude) <= 90, abs(location.coordinate.longitude) <= 180 {
+            metadata["latitude"] = location.coordinate.latitude
+            metadata["longitude"] = location.coordinate.longitude
+            if location.verticalAccuracy >= 0 && location.altitude.isFinite && abs(location.altitude) <= 100000 {
+                metadata["altitude"] = location.altitude
+            }
+        }
+        let collections = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+        var albums: [[String: String]] = []
+        for i in 0..<min(collections.count, 200) {
+            let collection = collections.object(at: i)
+            if let title = collection.localizedTitle, !title.isEmpty {
+                albums.append(["id": hashed(collection.localIdentifier), "title": String(title.prefix(120))])
+            }
+        }
+        metadata["albums"] = albums
+        return metadata
+    }
+
     @objc func backupExport(_ call: CAPPluginCall) {
         guard backupAuthorized(), let id = call.getString("id"), let key = call.getString("key"),
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
               backupKey(asset) == key else { call.reject("照片已变更或无访问权限，请重新扫描"); return }
+        let includeLocation = call.getBool("includeLocation") ?? false
         Task {
             let session = UUID().uuidString
             do {
@@ -391,6 +433,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                     _ = try Self.checkedFile(directory, videoURL.lastPathComponent)
                     try LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
                     call.resolve(["kind": "live", "sessionId": session,
+                                  "metadata": self.backupMetadata(asset, filename: photo.originalFilename, includeLocation: includeLocation),
                                   "photo": resource(photoURL, type?.preferredMIMEType ?? "image/heic"),
                                   "video": resource(videoURL, "video/quicktime"), "poster": resource(posterURL, "image/jpeg")])
                 } else {
@@ -404,7 +447,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                     try await export(original, to: url)
                     var file = resource(url, type?.preferredMIMEType ?? "application/octet-stream")
                     file["name"] = (original.originalFilename as NSString).lastPathComponent
-                    call.resolve(["kind": "file", "sessionId": session, "file": file])
+                    call.resolve(["kind": "file", "sessionId": session, "file": file,
+                                  "metadata": self.backupMetadata(asset, filename: original.originalFilename, includeLocation: includeLocation)])
                 }
             } catch {
                 if let directory = try? Self.directory(session) { try? FileManager.default.removeItem(at: directory) }

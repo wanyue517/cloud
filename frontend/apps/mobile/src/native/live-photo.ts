@@ -5,9 +5,11 @@ import { backupTrack, openBackupJournal, stableBackupIdentity, writeBackupJourna
 import type { BackupConflict, BackupOrder } from './photo-backup'
 import type { UploadBackupConflict } from '@/api/drive'
 
+import type { NativeMediaMetadata } from './media-metadata'
+
 interface Resource { path: string; name: string; mimeType: string }
 interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
-type MediaSelection = (Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }
+type MediaSelection = ((Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }) & { metadata?: NativeMediaMetadata }
 export interface BackupAsset { id: string; key: string; time?: number | null }
 export interface BackupCursor { id: string; time: number | null }
 export interface BackupAlbum { id: string; title: string; count: number; legacy?: string }
@@ -296,13 +298,13 @@ export function setBackupNotifications(enabled: boolean) { return bridge.backupS
 export function beginNativeBackup(notificationsEnabled: boolean) { return bridge.backupBegin({ notificationsEnabled }) }
 export function endNativeBackup(state: string) { return bridge.backupEnd({ state }) }
 export function cancelNativeBackupTransfers() { return bridge.backupCancelTransfers() }
-export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH'): Promise<'backed-up' | 'skipped'> {
+export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH', includeLocation = false): Promise<'backed-up' | 'skipped'> {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true
   let item: MediaSelection | undefined
   try {
     signal.throwIfAborted()
-    item = await bridge.backupExport(asset)
+    item = await bridge.backupExport({ ...asset, includeLocation })
     signal.throwIfAborted()
     const stable = item.kind === 'live' ? await stableBackupIdentity(scope, asset.key, 'stem') : undefined
     const journal = openBackupJournal(scope, asset.key, stable?.stem)
@@ -314,6 +316,15 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
       save()
       return uploadResource(resource, spaceId, parentId, () => {}, signal, { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' })
     }
+    const saveSource = async (nodeId: string, role: string, versionId?: string) => {
+      if (!item?.metadata) return
+      const sha256 = journal.tracks[role]?.digest
+      if (!sha256) throw new Error('缺少媒体校验信息，无法保存相册元数据')
+      signal.throwIfAborted()
+      const { latitude, longitude, altitude, ...rest } = item.metadata
+      // Defense in depth: optional system location is not submitted when disabled.
+      await mobileDriveApi.saveMediaSource({ ...rest, ...(includeLocation ? { latitude, longitude, altitude } : {}), spaceId, nodeId, versionId, sha256 }, signal)
+    }
     if (item.kind === 'live') {
       const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo')
       const version = journal.photoVersionId || (await mobileDriveApi.versions(spaceId, photo))[0]?.id
@@ -323,8 +334,14 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
       const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video')
       const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster')
       signal.throwIfAborted()
+      // Save on the exact still-photo version, never on the poster or paired MOV.
+      await saveSource(photo, 'photo', version)
       await mobileDriveApi.pairLivePhoto(spaceId, photo, version, video, poster)
-    } else if (!await upload(item.file, 'file')) return 'skipped'
+    } else {
+      const id = await upload(item.file, 'file')
+      if (!id) return 'skipped'
+      await saveSource(id, 'file')
+    }
     return 'backed-up'
   } finally {
     if (item) await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})

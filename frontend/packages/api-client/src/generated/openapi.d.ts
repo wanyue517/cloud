@@ -246,6 +246,31 @@ export interface components {
       clientType?: string
       occurredAt?: string
     }
+    MediaSourceMetadataService_SourceInput: {
+      spaceId: string
+      nodeId: string
+      versionId?: string
+      sha256: string
+      platform: "IOS" | "ANDROID" | "WEB" | "DESKTOP"
+      deviceId: string
+      assetId: string
+      originalFilename?: string
+      takenAtMs?: number
+      modifiedAtMs?: number
+      width?: number
+      height?: number
+      durationMs?: number
+      latitude?: number
+      longitude?: number
+      altitude?: number
+      favorite?: boolean
+      mediaSubtype?: "PHOTO" | "VIDEO" | "LIVE" | "SCREENSHOT" | "PANORAMA" | "OTHER"
+      nativeFlags?: number
+      albums?: Array<{
+        id: string
+        title: string
+      }>
+    }
     MediaTimelineService_TimelineItem: {
       id?: string
       spaceId?: string
@@ -262,6 +287,10 @@ export interface components {
       durationSeconds?: number
       currentVersionId?: string
       revision: number
+      captureTimeSource?: string
+      captureLocalTime?: string | null
+      timezoneOffset?: number | null
+      uploadedAt?: string
     }
     MediaTimelineService_TimelinePage: {
       items?: Array<components['schemas']["MediaTimelineService_TimelineItem"]>
@@ -3191,6 +3220,17 @@ export interface paths {
         }
       }
       response: null
+    }
+  }
+  "/api/v1/media/source": {
+    post: {
+      requestBody: components['schemas']["MediaSourceMetadataService_SourceInput"]
+      response: {
+        code: number
+        msg: string
+        data?: null
+        traceId?: string | null
+      }
     }
   }
   "/api/v1/media/stream": {

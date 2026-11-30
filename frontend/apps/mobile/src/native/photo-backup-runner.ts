@@ -54,7 +54,7 @@ export async function runPhotoBackup() {
       if (!sameSession() || backgroundExpired) return false
       const latest = loadPhotoBackupConfig(scope)
       if (!latest.enabled || latest.targetSpaceId !== config.targetSpaceId || latest.targetParentId !== config.targetParentId ||
-          latest.order !== config.order || latest.conflictPolicy !== config.conflictPolicy ||
+          latest.order !== config.order || latest.conflictPolicy !== config.conflictPolicy || latest.includeLocation !== config.includeLocation ||
           JSON.stringify(latest.selectedAlbums) !== JSON.stringify(config.selectedAlbums)) return false
       const [net, battery] = await Promise.all([Network.getStatus(), readBackupStatus()])
       const state = shouldRunAutoBackup(latest, { online: net.connected, isWifi: net.connectionType === 'wifi', isCharging: battery.charging })
@@ -94,7 +94,7 @@ export async function runPhotoBackup() {
       attempts++
       backupRun.message = `正在增量备份 · 已完成 ${uploaded} 项`
       try {
-        const result = await uploadBackupAsset(item, config.targetSpaceId, config.targetParentId || '0', abort.signal, ledgerScope, loadPhotoBackupConfig(scope).wifiOnly, config.conflictPolicy)
+        const result = await uploadBackupAsset(item, config.targetSpaceId, config.targetParentId || '0', abort.signal, ledgerScope, loadPhotoBackupConfig(scope).wifiOnly, config.conflictPolicy, config.includeLocation)
         const key = result === 'skipped' ? skippedBackupKey(item.key) : item.key
         markBackedUpFingerprints([key], ledgerScope)
         ledger.add(key)

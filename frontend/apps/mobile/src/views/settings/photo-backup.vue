@@ -105,7 +105,7 @@ function updateConfig(patch: Partial<typeof config.value>) {
   updateBackupSettings(patch, scope.value)
   refreshLedger()
   if (patch.enabled === false) stopPhotoBackup()
-  if (patch.conflictPolicy !== undefined || patch.order !== undefined || patch.selectedAlbums !== undefined || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined) restartPhotoBackup()
+  if (patch.includeLocation !== undefined || patch.conflictPolicy !== undefined || patch.order !== undefined || patch.selectedAlbums !== undefined || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined) restartPhotoBackup()
 }
 
 async function toggleAutomatic(value: boolean) {
@@ -268,6 +268,16 @@ async function handleResetLedger() {
             <p class="text-xs text-muted-foreground">后台进行、暂停或中断时发送系统通知</p>
           </div>
           <IosSwitch :model-value="config.notificationsEnabled" size="20px" :disabled="!scope || notificationBusy" @update:model-value="v => toggleNotifications(Boolean(v))" />
+        </div>
+      </section>
+
+      <section v-if="autoSupported" class="m-panel space-y-3">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-medium text-foreground">备份相册地点信息</p>
+            <p class="text-xs text-muted-foreground">同步系统相册中的拍摄地点（含手动调整的位置）。关闭不删除原件内已有 GPS，也不会清除此前已保存的位置。</p>
+          </div>
+          <IosSwitch :model-value="config.includeLocation" size="20px" :disabled="!scope" @update:model-value="v => updateConfig({ includeLocation: Boolean(v) })" />
         </div>
       </section>
 
