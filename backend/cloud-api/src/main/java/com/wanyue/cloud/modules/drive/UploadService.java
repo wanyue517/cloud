@@ -53,9 +53,16 @@ public class UploadService {
 
     @Transactional(rollbackFor = Exception.class)
     public Upload create(long user, UploadInput input, String requestId) throws IOException {
-        drive.access(user, input.spaceId(), true);
+        return create(user, input, requestId, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Upload create(long user, UploadInput input, String requestId, String backupConflict) throws IOException {
+        validateBackupConflict(backupConflict);
+        drive.access(user, input.spaceId(), false, true);
         DriveService.validName(input.name());
         drive.ancestors(input.spaceId(), input.parentId());
+        drive.resolveNodeAccess(user, input.spaceId(), input.parentId(), true, false);
         drive.checkUploadPolicy(input.name(), input.size());
         // Serialize creation per owner; a lost response can safely replay the same request ID.
         if (requestId != null && !requestId.matches("[0-9a-fA-F-]{36}"))
@@ -66,12 +73,17 @@ public class UploadService {
             if (!existing.isEmpty()) {
                 var row = existing.get(0);
                 if (number(row, "space_id") != input.spaceId() || number(row, "parent_id") != input.parentId()
-                        || number(row, "size_bytes") != input.size() || !input.name().equals(row.get("name")))
+                        || !input.name().equals(row.get("name")) || (number(row, "size_bytes") != input.size()
+                        && !("LIVE".equals(backupConflict) && "LIVE".equals(row.get("backup_conflict")) && row.get("file_id") != null)))
                     throw BizException.conflict("上传请求标识与文件不匹配");
+                if (DirectUploadService.enabled(row.get("backup_skipped"))) {
+                    return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), (int) number(row, "chunk_count"), List.of(), List.of(), "SKIPPED", null, false);
+                }
                 // A successful upload may have expired while the phone was offline or
                 // before it durably recorded the response. Keep the replay idempotent.
                 if (("COMPLETED".equals(row.get("status")) || "EXPIRED".equals(row.get("status"))) && row.get("file_id") != null) {
                     drive.resolveNodeAccess(user, input.spaceId(), ((Number) row.get("file_id")).longValue(), false, false);
+                    drive.getNode(input.spaceId(), ((Number) row.get("file_id")).longValue(), false);
                     int parts = (int) number(row, "chunk_count");
                     return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), parts,
                             java.util.stream.IntStream.range(0, parts).boxed().toList(), List.of(), "COMPLETED", row.get("file_id").toString(), false);
@@ -80,12 +92,27 @@ public class UploadService {
                 return status(user, number(row, "id"), true);
             }
         }
-        drive.checkQuota(user, input.size());
         int maxConcurrent = policy.uploadMaxConcurrentSessions();
         // Locking read observes concurrent creates even under MySQL REPEATABLE READ.
         long active = db.queryForList(
                 "SELECT id FROM upload_session WHERE user_id=? AND status IN ('UPLOADING','QUEUED','PROCESSING') AND (expires_at>UTC_TIMESTAMP(3) OR status IN ('QUEUED','PROCESSING')) FOR UPDATE",
                 user).size();
+        drive.resolveNodeAccess(user, input.spaceId(), input.parentId(), true, true);
+        // A confirmed duplicate or explicit skip does not consume a transfer slot.
+        DriveService.BackupChoice choice = backupConflict == null ? null :
+                drive.backupChoice(user, input.spaceId(), input.parentId(), input.name(), input.size(), input.expectedSha256(), backupConflict);
+        if (choice != null && (choice.skip() || choice.existingId() != null)) {
+            long id = IdWorker.getId();
+            int chunkSize = policy.uploadChunkSizeBytes();
+            int count = (int) Math.max(1, (input.size() + chunkSize - 1) / chunkSize);
+            long profileId = storageRouter.resolveProfileIdForUsage(StorageRouterService.USAGE_USER_FILES);
+            db.update("INSERT INTO upload_session(id,user_id,space_id,storage_profile_id,parent_id,name,size_bytes,chunk_size,chunk_count,mime_type,status,file_id,expires_at,request_id,backup_conflict,backup_skipped,completion_sha256,last_activity_at) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,'COMPLETED',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR),?,?,?, ?,UTC_TIMESTAMP(3))",
+                    id,user,input.spaceId(),profileId,input.parentId(),input.name(),input.size(),chunkSize,count,DriveService.safeMime(input.name()),
+                    choice.existingId(),policy.uploadSessionTtlHours(),requestId,backupConflict,choice.skip(),input.expectedSha256());
+            return status(user, id, false);
+        }
+        drive.checkQuota(user, input.size());
         if (active >= maxConcurrent) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, "同时上传任务不能超过 " + maxConcurrent + " 个");
         }
@@ -101,17 +128,17 @@ public class UploadService {
         int count = (int) Math.max(1, (input.size() + chunkSize - 1) / chunkSize);
 
         // M039: 用户作用域 SHA-256 秒传去重（仅复用当前用户自身可读物理对象）
-        if (input.expectedSha256() != null && !input.expectedSha256().isBlank()) {
+        if (input.expectedSha256() != null && !input.expectedSha256().isBlank() && (choice == null || choice.replaceId() == null)) {
             var existingBlob = drive.findUserReadableBlobBySha256(user, input.expectedSha256(), input.size());
             if (existingBlob.isPresent()) {
                 Node instantNode = drive.instantCreateFromBlob(
-                        user, input.spaceId(), input.parentId(), input.name(), existingBlob.get(), input.size());
+                        user, input.spaceId(), input.parentId(), choice == null ? input.name() : choice.name(), existingBlob.get(), input.size());
                 db.update(
                         "INSERT INTO upload_session(id,user_id,space_id,storage_profile_id,parent_id,name,size_bytes,chunk_size,chunk_count,mime_type,status,file_id,expires_at) "
                                 + "VALUES (?,?,?,?,?,?,?,?,?,?,'COMPLETED',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR))",
                         id, user, input.spaceId(), profileId, input.parentId(), input.name(), input.size(), chunkSize, count,
                         DriveService.safeMime(input.name()), Long.parseLong(instantNode.id()), ttlHours);
-                if (requestId != null) db.update("UPDATE upload_session SET request_id=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, id);
+                if (requestId != null || backupConflict != null) db.update("UPDATE upload_session SET request_id=?,backup_conflict=?,completion_sha256=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, backupConflict, input.expectedSha256(), id);
                 List<Integer> allParts = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) allParts.add(i);
                 return new Upload(String.valueOf(id), chunkSize, count, allParts, List.of(), "COMPLETED", instantNode.id(), true);
@@ -125,8 +152,13 @@ public class UploadService {
                 DriveService.safeMime(input.name()), ttlHours);
         db.update("UPDATE upload_session SET upload_mode=?,direct_concurrency=?,direct_url_ttl=?,direct_fallback=? WHERE id=?",
                 isDirect ? "DIRECT" : "PROXY", number(uploadConfig, "direct_concurrency"), number(uploadConfig, "direct_url_ttl"), uploadConfig.get("direct_fallback"), id);
-        if (requestId != null) db.update("UPDATE upload_session SET request_id=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, id);
+        if (requestId != null || backupConflict != null) db.update("UPDATE upload_session SET request_id=?,backup_conflict=?,completion_sha256=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, backupConflict, input.expectedSha256(), id);
         return status(user, id, false);
+    }
+
+    private static void validateBackupConflict(String value) {
+        if (value != null && !Set.of("KEEP_BOTH", "SKIP", "REPLACE", "LIVE").contains(value))
+            throw new BizException(HttpStatus.BAD_REQUEST, 400, "备份同名处理方式无效");
     }
 
     private Map<String, Object> session(long user, long id, boolean lock) {
@@ -154,7 +186,7 @@ public class UploadService {
             else missing.add(i);
         }
         return new Upload(String.valueOf(id), chunkSize, count, received, missing,
-                (String) s.get("status"), s.get("file_id") == null ? null : s.get("file_id").toString(), false,
+                DirectUploadService.enabled(s.get("backup_skipped")) ? "SKIPPED" : (String) s.get("status"), s.get("file_id") == null ? null : s.get("file_id").toString(), false,
                 (String) s.get("completion_error"), (String) s.get("upload_mode"));
     }
 
@@ -164,6 +196,12 @@ public class UploadService {
 
     @Transactional(rollbackFor = Exception.class)
     public Upload requestCompletion(long user, long id, String expectedSha256) throws IOException {
+        return requestCompletion(user, id, expectedSha256, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Upload requestCompletion(long user, long id, String expectedSha256, String backupConflict) throws IOException {
+        validateBackupConflict(backupConflict);
         var s = session(user, id, true);
         String state = (String) s.get("status");
         if (Set.of("COMPLETED", "QUEUED", "PROCESSING").contains(state)) return status(user, id, false);
@@ -178,8 +216,8 @@ public class UploadService {
         drive.resolveNodeAccess(user, number(s, "space_id"), number(s, "parent_id"), true, true);
         drive.checkQuota(user, number(s, "size_bytes"));
         String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
-        db.update("UPDATE upload_session SET status='QUEUED',completion_requested_at=UTC_TIMESTAMP(3),completion_sha256=?,completion_error=NULL,completion_private_token=? WHERE id=?",
-                expectedSha256, cipher.encrypt(token), id);
+        db.update("UPDATE upload_session SET status='QUEUED',completion_requested_at=UTC_TIMESTAMP(3),completion_sha256=COALESCE(?,completion_sha256),backup_conflict=COALESCE(?,backup_conflict),completion_error=NULL,completion_private_token=? WHERE id=?",
+                expectedSha256, backupConflict, cipher.encrypt(token), id);
         return status(user, id, false);
     }
 
@@ -207,10 +245,29 @@ public class UploadService {
     public void finishCompletion(long user, long id, DriveService.PreparedUpload prepared) {
         var s = session(user, id, true);
         if (!"PROCESSING".equals(s.get("status"))) throw BizException.conflict("上传处理状态已变更");
-        Node node = drive.commitPreparedUpload(user, number(s, "space_id"), number(s, "parent_id"),
-                (String) s.get("name"), (String) s.get("mime_type"), null, null, prepared);
-        db.update("UPDATE upload_session SET status='COMPLETED',file_id=?,completion_private_token=NULL,expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR) WHERE id=?",
-                Long.parseLong(node.id()), policy.uploadSessionTtlHours(), id);
+        String name = (String) s.get("name");
+        long space = number(s, "space_id"), parent = number(s, "parent_id");
+        String conflict = (String) s.get("backup_conflict");
+        DriveService.BackupChoice choice = conflict == null ? null :
+                drive.backupChoice(user, space, parent, name, prepared.blob().size(), prepared.blob().sha256(), conflict);
+        Long fileId;
+        boolean skipped = choice != null && choice.skip();
+        if (choice != null && (skipped || choice.existingId() != null)) {
+            fileId = choice.existingId();
+            // A second client may have won while we uploaded. Discard only our newly staged object.
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    try { drive.discardPreparedUpload(prepared); }
+                    catch (IOException | RuntimeException e) { org.slf4j.LoggerFactory.getLogger(UploadService.class).warn("Unused backup object cleanup failed: {}", id, e); }
+                }
+            });
+        } else {
+            Node node = drive.commitPreparedUpload(user, space, parent, choice == null ? name : choice.name(),
+                    (String) s.get("mime_type"), choice == null ? null : choice.replaceId(), choice == null ? null : choice.revision(), prepared);
+            fileId = Long.parseLong(node.id());
+        }
+        db.update("UPDATE upload_session SET status='COMPLETED',file_id=?,backup_skipped=?,completion_private_token=NULL,expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR) WHERE id=?",
+                fileId, skipped, policy.uploadSessionTtlHours(), id);
     }
 
     public boolean cleanupCompletion(long id, int count) { return cleanup(id, count); }

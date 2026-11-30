@@ -4,8 +4,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { accountApi } from '@/api/account'
 import { getAccessToken } from '@repo/session/auth'
 import { Network } from '@capacitor/network'
-import { accountBackupScope, backupRun, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
-import { readBackupStatus, requestBackupPermission, requestBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
+import { accountBackupScope, backupRun, resetBackupScan, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
+import { readBackupStatus, requestBackupPermission, requestBackupNotifications, setBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
@@ -18,20 +18,34 @@ import {
   backupLedgerScope,
   buildMediaFingerprint,
   clearBackedUpLedger,
-  filterUnbackedMedia,
+  completedBackupCount,
+  skippedBackupCount,
+  skippedBackupKey,
   loadBackedUpLedger,
   loadPhotoBackupConfig,
   markBackedUpFingerprints,
   savePhotoBackupConfig,
   shouldRunAutoBackup,
 } from '@/native/photo-backup'
-import { enqueueFilesWithGuard, uploadState } from '@/stores/uploads'
+import { enqueueFilesWithGuard } from '@/stores/uploads'
 
 const ALBUM_OPTIONS = ['Camera', 'Screenshots', 'WeChat', 'Download'] as const
 
 const scope = ref('')
 const config = ref(loadPhotoBackupConfig('uninitialized'))
 const ledgerCount = ref(0)
+const skippedCount = ref(0)
+const notificationBusy = ref(false)
+const conflictOptions = [
+  { value: 'KEEP_BOTH', title: '保留两者', description: '不同内容自动添加编号，推荐' },
+  { value: 'SKIP', title: '跳过同名', description: '不覆盖现有文件，跳过项单独记录' },
+  { value: 'REPLACE', title: '替换文件', description: '普通文件新增版本；目录与实况不覆盖' },
+] as const
+function refreshLedger() {
+  const ledger = loadBackedUpLedger(ledgerScope.value)
+  ledgerCount.value = completedBackupCount(ledger)
+  skippedCount.value = skippedBackupCount(ledger)
+}
 const ledgerScope = computed(() => backupLedgerScope(scope.value, config.value.targetSpaceId, config.value.targetParentId))
 const folderPickerOpen = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -56,14 +70,14 @@ onMounted(async () => {
     if (!token || token !== getAccessToken()) return
     scope.value = accountBackupScope(user.id)
     config.value = loadPhotoBackupConfig(scope.value)
-    ledgerCount.value = loadBackedUpLedger(ledgerScope.value).size
+    refreshLedger()
     await refreshStatus()
   } catch { showToast('无法读取备份账号，请重新登录') }
 })
 watch(() => backupRun.revision, () => {
   if (scope.value) {
     config.value = loadPhotoBackupConfig(scope.value)
-    ledgerCount.value = loadBackedUpLedger(ledgerScope.value).size
+    refreshLedger()
   }
   void refreshStatus()
 })
@@ -79,8 +93,9 @@ const statusCheck = computed(() =>
 function updateConfig(patch: Partial<typeof config.value>) {
   if (!scope.value) return
   config.value = savePhotoBackupConfig(patch, scope.value)
-  ledgerCount.value = loadBackedUpLedger(ledgerScope.value).size
-  if (!config.value.enabled || patch.targetSpaceId !== undefined || patch.selectedAlbums !== undefined) stopPhotoBackup()
+  refreshLedger()
+  if (patch.enabled === false || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined || patch.selectedAlbums !== undefined) stopPhotoBackup()
+  if (patch.conflictPolicy !== undefined) { resetBackupScan(); if (config.value.enabled) void runPhotoBackup() }
 }
 
 async function toggleAutomatic(value: boolean) {
@@ -89,11 +104,34 @@ async function toggleAutomatic(value: boolean) {
     try {
       const permission = await requestBackupPermission()
       if (!permission.authorized) { showToast('需要相册访问权限才能自动备份'); return }
-      await requestBackupNotifications().catch(() => undefined)
     } catch { showToast('无法获取相册权限'); return }
   }
   updateConfig({ enabled: value })
   if (value) void runPhotoBackup()
+}
+
+async function toggleNotifications(value: boolean) {
+  if (!scope.value || !autoSupported || notificationBusy.value) return
+  notificationBusy.value = true
+  try {
+    if (value && !(await requestBackupNotifications()).authorized) {
+      showToast('请在系统设置中允许备份状态通知')
+      return
+    }
+    await setBackupNotifications(value)
+    updateConfig({ notificationsEnabled: value })
+  } catch { showToast('无法更新备份通知设置') }
+  finally { notificationBusy.value = false }
+}
+
+async function selectConflict(value: typeof config.value.conflictPolicy) {
+  if (value === config.value.conflictPolicy) return
+  if (value === 'REPLACE') {
+    try {
+      await showConfirmDialog({ title: '替换同名文件？', message: '不同内容的同名普通文件将新增一个版本并成为当前版本，旧版本按系统历史版本策略保留。目录、受保护文件与实况照片不会被覆盖。', confirmButtonText: '启用替换' })
+    } catch { return }
+  }
+  updateConfig({ conflictPolicy: value })
 }
 
 function toggleAlbum(album: string) {
@@ -130,16 +168,10 @@ async function handleBackupFilesSelected(event: Event) {
 
   const accountScope = scope.value
   const destination = ledgerScope.value
-  const ledger = loadBackedUpLedger(destination)
-  for (const item of uploadState.items) {
-    if (item.spaceId === config.value.targetSpaceId && item.parentId === (config.value.targetParentId || '0') && ['queued', 'uploading', 'paused', 'error'].includes(item.status)) ledger.add(buildMediaFingerprint(item.file))
-  }
-  const freshFiles = filterUnbackedMedia(rawFiles, ledger)
-  const skipped = rawFiles.length - freshFiles.length
-  if (freshFiles.length === 0) {
-    showToast(`所选 ${rawFiles.length} 个媒体已备份或存在待处理任务`)
-    return
-  }
+  // File name, byte length and lastModified are not proof of identical content.
+  // Let the server compare verified content and apply the directory conflict policy.
+  const freshFiles = rawFiles
+  const conflict = config.value.conflictPolicy
 
   backingUp.value = true
   try {
@@ -147,22 +179,17 @@ async function handleBackupFilesSelected(event: Event) {
       config.value.targetSpaceId,
       config.value.targetParentId || '0',
       freshFiles,
-      file => {
-        const count = markBackedUpFingerprints([buildMediaFingerprint(file)], destination)
+      (file, skipped) => {
+        markBackedUpFingerprints([skipped ? skippedBackupKey(buildMediaFingerprint(file)) : buildMediaFingerprint(file)], destination)
         savePhotoBackupConfig({ lastRunAt: new Date().toISOString() }, accountScope)
         if (scope.value === accountScope && ledgerScope.value === destination) {
-          ledgerCount.value = count
+          refreshLedger()
           config.value = loadPhotoBackupConfig(accountScope)
         }
       },
+      { conflict, scope: destination },
     )
-    if (enqueued) {
-      showToast(
-        skipped > 0
-          ? `已增量入队 ${freshFiles.length} 项，跳过已备份或已入队 ${skipped} 项`
-          : `已增量入队 ${freshFiles.length} 项媒体备份`,
-      )
-    }
+    if (enqueued) showToast(`已入队 ${freshFiles.length} 项，将在云端校验重复内容`)
   } finally {
     backingUp.value = false
   }
@@ -172,7 +199,7 @@ async function handleResetLedger() {
   try {
     await showConfirmDialog({
       title: '重置增量备份记录',
-      message: '清空本地已备份指纹记录后，下次扫描将重新比对（云端相同文件仍可通过 SHA-256 秒传去重）。',
+      message: '清空本地已备份及跳过记录后，下次扫描将重新比对云端内容。旧版无哈希的文件可能需要按同名策略处理。',
       confirmButtonText: '确认重置',
       confirmButtonColor: 'var(--destructive)',
     })
@@ -181,7 +208,8 @@ async function handleResetLedger() {
   }
   if (!scope.value || backupRun.running) { showToast('请在备份停止后重置'); return }
   clearBackedUpLedger(ledgerScope.value)
-  ledgerCount.value = 0
+  refreshLedger()
+  resetBackupScan()
   showToast('已重置本地增量记录')
 }
 </script>
@@ -210,11 +238,15 @@ async function handleResetLedger() {
 
         <div class="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground flex items-center justify-between gap-2">
           <span>{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
-          <span class="shrink-0 tabular-nums font-medium text-foreground">已记录 {{ ledgerCount }} 项</span>
+          <span class="shrink-0 tabular-nums font-medium text-foreground">已备份 {{ ledgerCount }} 项<span v-if="skippedCount"> · 跳过 {{ skippedCount }}</span></span>
         </div>
-        <button v-if="autoSupported" type="button" class="text-xs text-primary" @click="requestBackupNotifications().then(result => showToast(result.authorized ? '已允许备份状态通知' : '请在系统设置中允许 Cloudlane 通知')).catch(() => showToast('无法读取通知权限'))">
-          开启后台备份状态通知
-        </button>
+        <div v-if="autoSupported" class="flex items-center justify-between gap-3 border-t border-border pt-3">
+          <div>
+            <p class="text-sm font-medium text-foreground">后台备份状态通知</p>
+            <p class="text-xs text-muted-foreground">后台进行、暂停或中断时发送系统通知</p>
+          </div>
+          <IosSwitch :model-value="config.notificationsEnabled" size="20px" :disabled="!scope || notificationBusy" @update:model-value="v => toggleNotifications(Boolean(v))" />
+        </div>
       </section>
 
       <!-- 备份目标与条件 -->
@@ -260,6 +292,25 @@ async function handleResetLedger() {
             @update:model-value="v => updateConfig({ chargingOnly: Boolean(v) })"
           />
         </div>
+      </section>
+
+      <section class="m-panel space-y-3">
+        <div>
+          <h3 class="text-sm font-semibold text-foreground">同名文件处理</h3>
+          <p class="text-xs text-muted-foreground mt-1">内容完全相同的普通文件优先复用；实况照片作为完整一组保留。</p>
+        </div>
+        <button v-for="option in conflictOptions" :key="option.value" type="button"
+          class="w-full flex items-center justify-between gap-3 text-left border-t border-border pt-3"
+          :disabled="!scope" @click="selectConflict(option.value)">
+          <div>
+            <p class="text-sm font-medium text-foreground">{{ option.title }}</p>
+            <p class="text-xs text-muted-foreground">{{ option.description }}</p>
+          </div>
+          <span class="size-5 shrink-0 rounded-full border flex items-center justify-center"
+            :class="config.conflictPolicy === option.value ? 'border-primary' : 'border-muted-foreground/40'">
+            <span v-if="config.conflictPolicy === option.value" class="size-2.5 rounded-full bg-primary" />
+          </span>
+        </button>
       </section>
 
       <!-- 本地相册范围 -->

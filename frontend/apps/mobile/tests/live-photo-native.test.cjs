@@ -5,7 +5,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const ts = require('typescript')
 
-function fixture({ failureAt = 0, approve = true, native = true, readFailure = false, truncated = false, resourceSize, mixed = false } = {}) {
+function fixture({ failureAt = 0, approve = true, native = true, readFailure = false, truncated = false, resourceSize, mixed = false, skipBackup = false } = {}) {
   const calls = []
   const staged = new Map()
   const originalVideo = Buffer.alloc(900_000, 37)
@@ -56,11 +56,13 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
       return String(10 + uploads)
     },
     mobileDriveApi: {
-      createUploadSession: async (input, _signal, requestId) => {
+      createUploadSession: async (input, _signal, requestId, conflict) => {
         uploads++
         calls.push(['upload', input.spaceId, input.parentId, input.mimeType, input.name])
         if (uploads === failureAt) throw new Error('network failure')
         const id = String(10 + uploads)
+        if (conflict) calls.push(['backup-create', input.expectedSha256, conflict, requestId])
+        if (skipBackup && conflict === 'SKIP') return { id, status: 'SKIPPED', chunkCount: 0, chunkSize: 1 }
         const session = { id, status: 'UPLOADING', uploadMode: 'PROXY', chunkSize: 262144, chunkCount: Math.ceil(input.size / 262144), received: [] }
         nativeUploads.set(id, { type: input.mimeType, chunks: [], session, requestId })
         return session
@@ -99,7 +101,7 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
   }
   const journalSource = fs.readFileSync(path.resolve(__dirname, '../src/native/backup-journal.ts'), 'utf8')
   vm.runInNewContext(ts.transpileModule(journalSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
-    module: journal, exports: journal.exports, localStorage, crypto,
+    module: journal, exports: journal.exports, localStorage, crypto, TextEncoder,
   })
   const module = { exports: {} }
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
@@ -231,4 +233,15 @@ test('automatic backup resumes a persisted session without resending accepted ch
   assert.equal(f.calls.filter(call => call[0] === 'upload').length, 1)
   assert.deepEqual(f.calls.filter(call => call[0] === 'resume'), [['resume', '11']])
   assert.deepEqual(f.calls.filter(call => call[0] === 'chunk').map(call => call[2]), [0, 1, 1, 2, 3])
+})
+
+test('same-name backup skip is not reported as a successful upload or paired resource', async () => {
+  const f = fixture({ skipBackup: true })
+  const result = await f.api.uploadBackupAsset({ id: 'native-video', key: 'fp' }, '10', '20', new AbortController().signal, 'account', true, 'SKIP')
+  assert.equal(result, 'skipped')
+  assert.equal(f.calls.some(call => call[0] === 'chunk'), false)
+  const created = f.calls.find(call => call[0] === 'backup-create')
+  assert.equal(created[1], 'a'.repeat(64))
+  assert.equal(created[2], 'SKIP')
+  assert.equal(f.journal.openBackupJournal('account', 'fp').tracks.file.fileId, undefined)
 })

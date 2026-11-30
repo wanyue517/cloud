@@ -143,3 +143,29 @@ test('backup journal persists one upload request identity per asset and resource
     assert.notEqual(api.openBackupJournal('account-a', 'asset').stem, journal.stem)
   } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
 })
+
+test('backup options migrate safely, skip counts are separate and live identities are stable', async () => {
+  const api = await import(pathToFileURL(path.join(mobileRoot, 'src/native/photo-backup.ts')).href)
+  const journal = await import(pathToFileURL(path.join(mobileRoot, 'src/native/backup-journal.ts')).href)
+  const scope = 'conflict-test'
+  const previous = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) }
+  try {
+    assert.equal(api.loadPhotoBackupConfig(scope).notificationsEnabled, false)
+    assert.equal(api.loadPhotoBackupConfig(scope).conflictPolicy, 'KEEP_BOTH')
+    api.savePhotoBackupConfig({ notificationsEnabled: true, conflictPolicy: 'SKIP' }, scope)
+    assert.equal(api.loadPhotoBackupConfig(scope).notificationsEnabled, true)
+    assert.equal(api.loadPhotoBackupConfig(scope).conflictPolicy, 'SKIP')
+    api.markBackedUpFingerprints([api.skippedBackupKey('asset')], scope)
+    assert.equal(api.completedBackupCount(api.loadBackedUpLedger(scope)), 0)
+    assert.equal(api.skippedBackupCount(api.loadBackedUpLedger(scope)), 1)
+    api.markBackedUpFingerprints(['asset'], scope)
+    assert.equal(api.completedBackupCount(api.loadBackedUpLedger(scope)), 1)
+    assert.equal(api.skippedBackupCount(api.loadBackedUpLedger(scope)), 0)
+    const identity = await journal.stableBackupIdentity(scope, 'asset', 'photo')
+    assert.deepEqual(identity, await journal.stableBackupIdentity(scope, 'asset', 'photo'))
+    assert.notEqual(identity.requestId, (await journal.stableBackupIdentity(scope, 'asset', 'video')).requestId)
+    assert.notEqual(identity.requestId, (await journal.stableBackupIdentity('other', 'asset', 'photo')).requestId)
+  } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
+})

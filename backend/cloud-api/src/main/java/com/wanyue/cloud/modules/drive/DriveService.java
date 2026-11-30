@@ -294,6 +294,50 @@ public class DriveService {
         }
         throw BizException.notFound("空间不存在或无权访问");
     }
+    public record BackupChoice(String name, Long existingId, Long replaceId, Long revision, boolean skip) {}
+
+    /** Directory-local decisions are serialized with normal writers by the space/parent access lock.
+     * Never infer equality from a filename, size, or an unverified client hash alone.
+     */
+    public BackupChoice backupChoice(long user, long space, long parentId, String originalName, long size, String sha256, String conflict) {
+        resolveNodeAccess(user, space, parentId, true, true);
+        parent(space, parentId);
+        validName(originalName);
+        String candidate = originalName;
+        int dot = originalName.lastIndexOf('.');
+        String stem = dot > 0 ? originalName.substring(0, dot) : originalName;
+        String ext = dot > 0 ? originalName.substring(dot) : "";
+        for (int i = 0; i < 10000; i++) {
+            var rows = db.queryForList("SELECT n.id,n.node_type,n.hidden,n.revision,n.live_photo_owner_id,n.current_version_id,b.sha256,b.size_bytes "
+                    + "FROM file_node n LEFT JOIN file_version v ON v.id=n.current_version_id LEFT JOIN blob_object b ON b.id=v.blob_id "
+                    + "WHERE n.space_id=? AND n.parent_id=? AND n.active_name=? FOR UPDATE", space, parentId, candidate);
+            if (rows.isEmpty()) return new BackupChoice(candidate, null, null, null, false);
+            var row = rows.get(0);
+            long node = ((Number) row.get("id")).longValue();
+            boolean independent = "FILE".equals(row.get("node_type")) && !DirectUploadService.enabled(row.get("hidden"))
+                    && row.get("live_photo_owner_id") == null && !isProtectedMedia(space, node)
+                    && db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=?", row.get("current_version_id")).isEmpty();
+            if (independent) {
+                resolveNodeAccess(user, space, node, true, false);
+                if (!"LIVE".equals(conflict) && sha256 != null && row.get("sha256") != null
+                        && row.get("size_bytes") instanceof Number n && n.longValue() == size
+                        && sha256.equalsIgnoreCase(row.get("sha256").toString()))
+                    return new BackupChoice(candidate, node, null, null, false);
+            }
+            if (i == 0 && "SKIP".equals(conflict)) return new BackupChoice(candidate, null, null, null, true);
+            if (i == 0 && "REPLACE".equals(conflict) && independent)
+                return new BackupChoice(candidate, null, node, ((Number) row.get("revision")).longValue(), false);
+            // A folder, protected item or live pair is never overwritten. Reserve a distinct name.
+            String suffix = " (" + (i + 1) + ")";
+            int limit = 255 - suffix.length() - ext.length();
+            if (limit < 1) { ext = ""; limit = 255 - suffix.length(); stem = originalName; }
+            int end = Math.min(stem.length(), limit);
+            if (end > 0 && Character.isHighSurrogate(stem.charAt(end - 1))) end--;
+            candidate = stem.substring(0, end) + suffix + ext;
+        }
+        throw BizException.conflict("备份目录同名文件过多");
+    }
+
     private void unique(long space,long parent,String name,long except) {
         if(db.queryForObject("SELECT COUNT(*) FROM file_node WHERE space_id=? AND parent_id=? AND name=? AND deleted_at IS NULL AND id<>?",Long.class,space,parent,name,except)>0)
             throw BizException.conflict("此目录已有同名文件或文件夹");

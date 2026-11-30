@@ -30,6 +30,8 @@ class InstantUploadAndTimelineTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
     @Autowired JwtTokenProvider jwt;
+    @Autowired UploadService uploads;
+    @Autowired DriveService drive;
 
     long aliceId;
     long bobId;
@@ -97,6 +99,45 @@ class InstantUploadAndTimelineTest {
                 .andExpect(jsonPath("$.data.status").value("UPLOADING"))
                 .andExpect(jsonPath("$.data.instantHit").value(false))
                 .andExpect(jsonPath("$.data.fileId").doesNotExist());
+    }
+
+    @Test
+    void backupConflictPoliciesReuseIdenticalContentSkipOrPreserveVersions() throws Exception {
+        byte[] first = "first content".getBytes(StandardCharsets.UTF_8);
+        byte[] second = "other content".getBytes(StandardCharsets.UTF_8);
+        String hash1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(first));
+        String hash2 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(second));
+        var original = drive.upload(aliceId, aliceSpaceId, 0, "photo.jpg", "image/jpeg", new java.io.ByteArrayInputStream(first), first.length, null, null, hash1);
+        drive.upload(aliceId, aliceSpaceId, 0, "source.jpg", "image/jpeg", new java.io.ByteArrayInputStream(second), second.length, null, null, hash2);
+        var same = uploads.create(aliceId, new DriveModels.UploadInput(aliceSpaceId, 0, "photo.jpg", first.length, "image/jpeg", hash1), java.util.UUID.randomUUID().toString(), "KEEP_BOTH");
+        org.junit.jupiter.api.Assertions.assertEquals(original.id(), same.fileId());
+        var input = new DriveModels.UploadInput(aliceSpaceId, 0, "photo.jpg", second.length, "image/jpeg", hash2);
+        String key = java.util.UUID.randomUUID().toString();
+        var skip = uploads.create(aliceId, input, key, "SKIP");
+        org.junit.jupiter.api.Assertions.assertEquals("SKIPPED", skip.status());
+        org.junit.jupiter.api.Assertions.assertNull(skip.fileId());
+        org.junit.jupiter.api.Assertions.assertEquals(skip.id(), uploads.create(aliceId, input, key, "SKIP").id());
+        var kept = uploads.create(aliceId, input, java.util.UUID.randomUUID().toString(), "KEEP_BOTH");
+        org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", kept.status());
+        org.junit.jupiter.api.Assertions.assertEquals("photo (1).jpg", drive.getNode(aliceSpaceId, Long.parseLong(kept.fileId()), false).name());
+        var repeated = uploads.create(aliceId, input, java.util.UUID.randomUUID().toString(), "KEEP_BOTH");
+        org.junit.jupiter.api.Assertions.assertEquals(kept.fileId(), repeated.fileId());
+        var replace = uploads.create(aliceId, input, java.util.UUID.randomUUID().toString(), "REPLACE");
+        long session = Long.parseLong(replace.id());
+        uploads.chunk(aliceId, session, 0, new java.io.ByteArrayInputStream(second), second.length);
+        try {
+            uploads.requestCompletion(aliceId, session, hash2, "REPLACE");
+            var row = uploads.beginCompletion(aliceId, session);
+            var prepared = uploads.prepareCompletion(session, row);
+            uploads.finishCompletion(aliceId, session, prepared);
+            org.junit.jupiter.api.Assertions.assertEquals(original.id(), uploads.status(aliceId, session, false).fileId());
+            org.junit.jupiter.api.Assertions.assertEquals(2L, db.queryForObject("SELECT COUNT(*) FROM file_version WHERE file_id=?", Long.class, Long.parseLong(original.id())));
+        } finally { uploads.cleanupCompletion(session, replace.chunkCount()); }
+        long folderId = IdWorker.getId();
+        db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,created_by) VALUES (?,?,0,'FOLDER','folder.jpg',?)", folderId, aliceSpaceId, aliceId);
+        var folder = uploads.create(aliceId, new DriveModels.UploadInput(aliceSpaceId, 0, "folder.jpg", first.length, "image/jpeg", hash1), java.util.UUID.randomUUID().toString(), "REPLACE");
+        org.junit.jupiter.api.Assertions.assertEquals("folder (1).jpg", drive.getNode(aliceSpaceId, Long.parseLong(folder.fileId()), false).name());
+        org.junit.jupiter.api.Assertions.assertEquals("FOLDER", drive.getNode(aliceSpaceId, folderId, false).nodeType());
     }
 
     @Test

@@ -23,6 +23,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupExport", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupNotificationPermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupSetNotifications", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupDigest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupEnd", returnType: CAPPluginReturnPromise),
@@ -155,8 +156,16 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         }
     }
 
+    @objc func backupSetNotifications(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            BackupBackgroundTransfer.shared.setNotifications(call.getBool("enabled") ?? false)
+            call.resolve()
+        }
+    }
+
     @objc func backupBegin(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
+            BackupBackgroundTransfer.shared.setNotifications(call.getBool("notificationsEnabled") ?? false)
             BackupBackgroundTransfer.shared.begin { [weak self] in
                 self?.bridge?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-backup-expired'))", completionHandler: nil)
             }
@@ -523,7 +532,17 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
         try dir.setResourceValues(values)
         return dir
     }
+    private static let notificationKey = "cloudlane.native.backupNotifications"
+    func setNotifications(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.notificationKey)
+        if !enabled {
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: ["cloudlane-backup-state"])
+            center.removeDeliveredNotifications(withIdentifiers: ["cloudlane-backup-state"])
+        }
+    }
     private func notify(_ title: String, _ body: String) {
+        guard UserDefaults.standard.bool(forKey: Self.notificationKey) else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body

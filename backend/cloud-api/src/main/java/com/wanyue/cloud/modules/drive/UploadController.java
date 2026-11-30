@@ -24,7 +24,7 @@ public class UploadController {
         return R.ok(uploads.fallback(DriveController.user(a),id));
     }
     @GetMapping public R<java.util.List<java.util.Map<String, Object>>> list(Authentication a) { return R.ok(uploads.listByUser(DriveController.user(a))); }
-    @PostMapping public R<Upload> create(Authentication a,@Valid @RequestBody UploadInput input,@RequestParam(required=false) String requestId) throws IOException { return R.ok(uploads.create(DriveController.user(a),input,requestId)); }
+    @PostMapping public R<Upload> create(Authentication a,@Valid @RequestBody UploadInput input,@RequestParam(required=false) String requestId,@RequestParam(required=false) String backupConflict) throws IOException { return R.ok(uploads.create(DriveController.user(a),input,requestId,backupConflict)); }
     @GetMapping("/{id}") public R<Upload> status(Authentication a,@PathVariable long id) throws IOException { return R.ok(uploads.status(DriveController.user(a),id,false)); }
     @GetMapping("/{id}/presign") public R<java.util.Map<String, Object>> presign(Authentication a,@PathVariable long id,@RequestParam(defaultValue="900") int expiresSeconds) throws IOException {
         direct.info(DriveController.user(a),id);
@@ -36,8 +36,8 @@ public class UploadController {
     @PostMapping("/{id}/complete") public R<String> complete(Authentication a,@PathVariable long id,@RequestParam(required=false) String expectedSha256) throws IOException {
         return R.ok(uploads.complete(DriveController.user(a),id,expectedSha256));
     }
-    @PostMapping("/{id}/finalize") public R<Upload> finalizeUpload(Authentication a,@PathVariable long id,@RequestParam(required=false) String expectedSha256) throws IOException {
-        return R.ok(uploads.requestCompletion(DriveController.user(a),id,expectedSha256));
+    @PostMapping("/{id}/finalize") public R<Upload> finalizeUpload(Authentication a,@PathVariable long id,@RequestParam(required=false) String expectedSha256,@RequestParam(required=false) String backupConflict) throws IOException {
+        return R.ok(uploads.requestCompletion(DriveController.user(a),id,expectedSha256,backupConflict));
     }
     @DeleteMapping("/{id}") public R<Void> cancel(Authentication a,@PathVariable long id) { uploads.cancel(DriveController.user(a),id);return R.ok(); }
 }

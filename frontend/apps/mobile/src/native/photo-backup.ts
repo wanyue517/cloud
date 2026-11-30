@@ -1,4 +1,8 @@
+export type BackupConflict = 'KEEP_BOTH' | 'SKIP' | 'REPLACE'
+
 export interface PhotoBackupConfig {
+  notificationsEnabled: boolean
+  conflictPolicy: BackupConflict
   enabled: boolean
   targetSpaceId: string
   targetParentId: string
@@ -21,6 +25,8 @@ const LEDGER_KEY = 'cloudlane.mobile.photoBackupLedger'
 
 const DEFAULT_CONFIG: PhotoBackupConfig = {
   enabled: false,
+  notificationsEnabled: false,
+  conflictPolicy: 'KEEP_BOTH',
   targetSpaceId: '',
   targetParentId: '0',
   targetLabel: '未选择目录',
@@ -38,6 +44,8 @@ export function loadPhotoBackupConfig(scope = ''): PhotoBackupConfig {
     return {
       ...DEFAULT_CONFIG,
       ...parsed,
+      notificationsEnabled: parsed.notificationsEnabled === true,
+      conflictPolicy: parsed.conflictPolicy === 'SKIP' || parsed.conflictPolicy === 'REPLACE' ? parsed.conflictPolicy : 'KEEP_BOTH',
       selectedAlbums: Array.isArray(parsed.selectedAlbums) ? parsed.selectedAlbums : [...DEFAULT_CONFIG.selectedAlbums],
     }
   } catch {
@@ -74,10 +82,21 @@ export function loadBackedUpLedger(scope = ''): Set<string> {
   }
 }
 
+export const skippedBackupKey = (key: string) => 'skip:' + key
+export function completedBackupCount(ledger: Set<string>): number {
+  return [...ledger].filter(key => !key.startsWith('skip:')).length
+}
+export function skippedBackupCount(ledger: Set<string>): number {
+  return [...ledger].filter(key => key.startsWith('skip:')).length
+}
+
 export function markBackedUpFingerprints(keys: string[], scope = ''): number {
   const set = loadBackedUpLedger(scope)
   for (const k of keys) {
-    if (k) set.add(k)
+    if (!k) continue
+    if (k.startsWith('skip:') && set.has(k.slice(5))) continue
+    if (!k.startsWith('skip:')) set.delete(skippedBackupKey(k))
+    set.add(k)
   }
   const capped = Array.from(set)
   try {

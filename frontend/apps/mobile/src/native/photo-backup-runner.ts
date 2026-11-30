@@ -6,9 +6,9 @@ import { accountApi } from '@/api/account'
 import { mobileDriveApi } from '@/api/drive'
 import { getServerOrigin } from './server-config'
 import { onAppStateChange } from './lifecycle'
-import { supportsNativeLivePhoto, listBackupAssets, readBackupStatus, uploadBackupAsset, beginNativeBackup, endNativeBackup, cancelNativeBackupTransfers } from './live-photo'
+import { supportsNativeLivePhoto, listBackupAssets, readBackupStatus, uploadBackupAsset, beginNativeBackup, endNativeBackup, cancelNativeBackupTransfers, setBackupNotifications } from './live-photo'
 import { removeBackupJournal } from './backup-journal'
-import { backupLedgerScope, loadBackedUpLedger, loadPhotoBackupConfig, markBackedUpFingerprints, savePhotoBackupConfig, shouldRunAutoBackup } from './photo-backup'
+import { backupLedgerScope, loadBackedUpLedger, loadPhotoBackupConfig, markBackedUpFingerprints, savePhotoBackupConfig, shouldRunAutoBackup, skippedBackupKey } from './photo-backup'
 
 export const backupRun = reactive({ running: false, message: '', revision: 0 })
 let active = true
@@ -16,6 +16,7 @@ let backgroundExpired = false
 let retryAfter = 0
 let controller: AbortController | undefined
 const scanOffsets = new Map<string, number>()
+export function resetBackupScan() { retryAfter = 0; scanOffsets.clear() }
 export function accountBackupScope(userId: string) { return JSON.stringify([getServerOrigin(), userId]) }
 export function stopPhotoBackup() {
   controller?.abort()
@@ -59,28 +60,32 @@ export async function runPhotoBackup() {
     const ledgerScope = backupLedgerScope(scope, config.targetSpaceId, config.targetParentId)
     const ledger = loadBackedUpLedger(ledgerScope)
     if (!sameSession()) return
-    await beginNativeBackup()
+    await beginNativeBackup(config.notificationsEnabled)
     nativeStarted = true
     if (!sameSession()) return
-    let offset = scanOffsets.get(ledgerScope) ?? 0, uploaded = 0, failed = 0, pages = 0
+    let offset = scanOffsets.get(ledgerScope) ?? 0, uploaded = 0, skipped = 0, failed = 0, pages = 0
     let blocked = false
     // Bound one foreground run; the next scan will skip confirmed assets.
-    while (uploaded < 20 && pages++ < 5 && await allowed()) {
+    while (uploaded + skipped < 20 && pages++ < 5 && await allowed()) {
       const page = await listBackupAssets(config.selectedAlbums, offset)
       if (!page.items.length) { scanOffsets.delete(ledgerScope); break }
       for (const item of page.items) {
-        if (uploaded >= 20 || !await allowed()) break
-        if (ledger.has(item.key)) { scanOffsets.set(ledgerScope, ++offset); continue }
+        if (uploaded + skipped >= 20 || !await allowed()) break
+        const policy = loadPhotoBackupConfig(scope).conflictPolicy
+        if (ledger.has(item.key) || (policy === 'SKIP' && ledger.has(skippedBackupKey(item.key)))) { scanOffsets.set(ledgerScope, ++offset); continue }
         backupRun.message = `正在增量备份 · 已完成 ${uploaded} 项`
         try {
-          await uploadBackupAsset(item, config.targetSpaceId, config.targetParentId || '0', abort.signal, ledgerScope, config.wifiOnly)
-          // Only a completed upload (including Live Photo pairing) is durable.
-          markBackedUpFingerprints([item.key], ledgerScope)
-          ledger.add(item.key)
+          const result = await uploadBackupAsset(item, config.targetSpaceId, config.targetParentId || '0', abort.signal, ledgerScope, loadPhotoBackupConfig(scope).wifiOnly, policy)
+          // Explicit skips are tracked separately, and become eligible again when policy changes.
+          const key = result === 'skipped' ? skippedBackupKey(item.key) : item.key
+          markBackedUpFingerprints([key], ledgerScope)
+          ledger.add(key)
+          if (result !== 'skipped') ledger.delete(skippedBackupKey(item.key))
           removeBackupJournal(ledgerScope, item.key)
           scanOffsets.set(ledgerScope, ++offset)
           savePhotoBackupConfig({ lastRunAt: new Date().toISOString() }, scope)
-          uploaded++
+          if (result === 'skipped') skipped++
+          else uploaded++
           backupRun.revision++
         } catch (error) {
           if (abort.signal.aborted || !sameSession()) break
@@ -93,13 +98,13 @@ export async function runPhotoBackup() {
           break
         }
       }
-      if (blocked || abort.signal.aborted || backgroundExpired || uploaded >= 20) break
+      if (blocked || abort.signal.aborted || backgroundExpired || uploaded + skipped >= 20) break
       if (!await allowed()) break
       if (!page.more) { scanOffsets.delete(ledgerScope); break }
     }
     if (sameSession() && !backgroundExpired && !blocked) {
       outcome = 'finished'
-      backupRun.message = `本轮完成 ${uploaded} 项，失败 ${failed} 项`
+      backupRun.message = `本轮完成 ${uploaded} 项，跳过 ${skipped} 项，失败 ${failed} 项`
     }
   } catch (error) {
     if (!abort.signal.aborted) backupRun.message = error instanceof Error ? error.message : '备份失败'
@@ -119,7 +124,7 @@ export function startPhotoBackupRunner() {
     active = value
     if (value) { retryAfter = 0; void runPhotoBackup() }
   })
-  const reset = () => { retryAfter = 0; scanOffsets.clear(); stopPhotoBackup() }
+  const reset = () => { retryAfter = 0; scanOffsets.clear(); void setBackupNotifications(false).catch(() => {}); stopPhotoBackup() }
   const expired = () => { backgroundExpired = true; controller?.abort(); backupRun.message = '后台执行时间已结束，返回 App 后自动续传' }
   window.addEventListener('cloudlane-session-reset', reset)
   window.addEventListener('cloudlane-backup-expired', expired)

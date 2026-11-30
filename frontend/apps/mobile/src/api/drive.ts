@@ -3,6 +3,8 @@ import type { ApiSchemas, ResourceId } from '@repo/api-client'
 import { waitForUploadCompletion } from '@repo/drive-core/upload-queue'
 import { executeDirectUpload, type DirectSession } from '@repo/drive-core/direct-upload'
 import { resolveServerAssetUrl } from '@/native/server-config'
+import type { BackupConflict } from '@/native/photo-backup'
+export type UploadBackupConflict = BackupConflict | 'LIVE'
 
 export type LivePhotoState = { livePhoto: boolean; status: string; errorMessage?: string | null }
 
@@ -506,10 +508,11 @@ export const mobileDriveApi = {
   getUploadSession: (uploadId: string, signal?: AbortSignal) =>
     request.get<UploadSession>(`/v1/uploads/${uploadId}`, undefined, { signal, silent: true }),
   createUploadSession: (
-    payload: { spaceId: string; parentId: string; name: string; size: number; mimeType: string },
+    payload: { spaceId: string; parentId: string; name: string; size: number; mimeType: string; expectedSha256?: string },
     signal?: AbortSignal,
     requestId?: string,
-  ) => request.post<UploadSession>('/v1/uploads', payload, { signal, params: requestId ? { requestId } : undefined }),
+    backupConflict?: UploadBackupConflict,
+  ) => request.post<UploadSession>('/v1/uploads', payload, { signal, params: { ...(requestId ? { requestId } : {}), ...(backupConflict ? { backupConflict } : {}) } }),
   uploadChunk: (
     uploadId: string,
     chunkIndex: number,
@@ -526,10 +529,11 @@ export const mobileDriveApi = {
       onUploadProgress: evt => onChunkProgress(evt.loaded ?? 0, evt.total || chunkBlob.size || 1),
     })
   },
-  completeUploadSession: (uploadId: string, signal?: AbortSignal) =>
+  completeUploadSession: (uploadId: string, signal?: AbortSignal, expectedSha256?: string, backupConflict?: UploadBackupConflict) =>
     waitForUploadCompletion({
       signal,
-      requestCompletion: () => request.post<UploadSession>(`/v1/uploads/${uploadId}/finalize`, undefined, { signal, silent: true }),
+      allowSkipped: Boolean(backupConflict && backupConflict !== 'LIVE'),
+      requestCompletion: () => request.post<UploadSession>(`/v1/uploads/${uploadId}/finalize`, undefined, { signal, silent: true, params: { ...(expectedSha256 ? { expectedSha256 } : {}), ...(backupConflict ? { backupConflict } : {}) } }),
       getSession: () => request.get<UploadSession>(`/v1/uploads/${uploadId}`, undefined, { signal, silent: true }),
     }),
   cancelUploadSession: (uploadId: string) => request.delete<void>(`/v1/uploads/${uploadId}`),

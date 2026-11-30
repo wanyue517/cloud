@@ -3,6 +3,7 @@ import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { formatBytes } from '@repo/drive-core/format'
 import { createUploadQueue, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { mobileDriveApi } from '@/api/drive'
+import type { BackupConflict } from '@/native/photo-backup'
 import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
 import { executeChunkedUpload } from '@/lib/upload-engine'
 import { setActiveUploadCount } from '@/stores/mobile-ui'
@@ -16,7 +17,8 @@ export interface UploadCompleteEvent {
 type CompleteListener = (event: UploadCompleteEvent) => void
 
 const completeListeners = new Set<CompleteListener>()
-const fileCompletion = new WeakMap<File, (file: File) => void>()
+const fileCompletion = new WeakMap<File, (file: File, skipped: boolean) => void>()
+const backupOptions = new WeakMap<File, { conflict: BackupConflict; scope: string }>()
 
 export const uploadState = reactive<{
   items: UploadQueueItem[]
@@ -31,13 +33,14 @@ const storage =
 
 const queue = createUploadQueue(
   async (item, onProgress, signal) => {
-    await executeChunkedUpload(
+    const backup = backupOptions.get(item.file)
+    const fileId = await executeChunkedUpload(
       {
         getSession: (id, sig) => mobileDriveApi.getUploadSession(id, sig),
-        createSession: (payload, sig) => mobileDriveApi.createUploadSession(payload, sig),
+        createSession: (payload, sig) => mobileDriveApi.createUploadSession(payload, sig, undefined, backup?.conflict),
         uploadChunk: (id, idx, blob, name, onChunk, sig) =>
           mobileDriveApi.uploadChunk(id, idx, blob, name, onChunk, sig),
-        completeSession: (id, sig) => mobileDriveApi.completeUploadSession(id, sig),
+        completeSession: (id, sig) => mobileDriveApi.completeUploadSession(id, sig, undefined, backup?.conflict),
         uploadDirect: (session, file, progress, sig) => mobileDriveApi.uploadDirect(session, file, progress, sig),
         cancelSession: id => mobileDriveApi.cancelUploadSession(id),
         storage,
@@ -47,6 +50,7 @@ const queue = createUploadQueue(
         parentId: item.parentId,
         file: item.file,
         name: item.name,
+        backupScope: backup?.scope,
         onProgress,
         signal,
       },
@@ -54,8 +58,10 @@ const queue = createUploadQueue(
     const completed = fileCompletion.get(item.file)
     if (completed) {
       fileCompletion.delete(item.file)
-      try { completed(item.file) } catch { showToast('文件已上传，但备份记录保存失败') }
+      try { completed(item.file, !fileId) } catch { showToast('文件已上传，但备份记录保存失败') }
     }
+    backupOptions.delete(item.file)
+    if (!fileId && backup) return
     for (const listener of completeListeners) {
       try {
         listener({ spaceId: item.spaceId, parentId: item.parentId, name: item.name })
@@ -92,7 +98,8 @@ export async function enqueueFilesWithGuard(
   spaceId: string,
   parentId: string,
   files: File[],
-  onCompleted?: (file: File) => void,
+  onCompleted?: (file: File, skipped: boolean) => void,
+  backup?: { conflict: BackupConflict; scope: string },
 ): Promise<boolean> {
   if (files.length === 0) return false
   if (!networkStatus.online) {
@@ -113,6 +120,8 @@ export async function enqueueFilesWithGuard(
     }
   }
   if (onCompleted) for (const file of files) fileCompletion.set(file, onCompleted)
+  // Different File instances with identical metadata must never share a resume session.
+  if (backup) for (const file of files) backupOptions.set(file, { ...backup, scope: backup.scope + ':' + crypto.randomUUID() })
   queue.enqueue(files.map(file => ({ file, name: file.name, spaceId, parentId })))
   return true
 }

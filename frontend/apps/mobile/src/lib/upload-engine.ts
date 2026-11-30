@@ -46,6 +46,7 @@ export interface ChunkedUploadParams {
   file: Pick<File, 'name' | 'size' | 'type' | 'lastModified' | 'slice'>
   name?: string
   expectedSha256?: string
+  backupScope?: string
   onProgress?: (percent: number, message?: string) => void
   signal?: AbortSignal
 }
@@ -122,7 +123,7 @@ export async function executeChunkedUpload(
   const { spaceId, parentId, file, onProgress, signal } = params
   const effectiveName = params.name || file.name
   const storage = deps.storage
-  const key = uploadResumeKey(spaceId, parentId, file, effectiveName)
+  const key = (params.backupScope ? 'backup:' + params.backupScope + ':' : '') + uploadResumeKey(spaceId, parentId, file, effectiveName)
 
   let session: UploadSessionLike | undefined
   try {
@@ -160,7 +161,9 @@ export async function executeChunkedUpload(
     }
 
     let fileId = session.fileId || ''
-    if (session.status === 'COMPLETED') {
+    if (session.status === 'SKIPPED' && params.backupScope) {
+      onProgress?.(100, '已按备份策略跳过')
+    } else if (session.status === 'COMPLETED') {
       onProgress?.(100)
     } else {
       if (session.uploadMode === 'DIRECT' && !deps.uploadDirect) throw new Error('此客户端暂不支持对象存储直传')

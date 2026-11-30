@@ -1,7 +1,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { mobileDriveApi, uploadFileDirect, type DriveNode, type UploadSession } from '@/api/drive'
-import { backupTrack, openBackupJournal, writeBackupJournal, type BackupTrack } from './backup-journal'
+import { backupTrack, openBackupJournal, stableBackupIdentity, writeBackupJournal, type BackupTrack } from './backup-journal'
+import type { BackupConflict } from './photo-backup'
+import type { UploadBackupConflict } from '@/api/drive'
 
 interface Resource { path: string; name: string; mimeType: string }
 interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
@@ -11,7 +13,8 @@ interface LivePhotoBridge {
   backupPermission(): Promise<{ authorized: boolean }>
   backupNotificationPermission(): Promise<{ authorized: boolean }>
   backupDigest(options: { path: string }): Promise<{ sha256: string }>
-  backupBegin(): Promise<void>
+  backupSetNotifications(options: { enabled: boolean }): Promise<void>
+  backupBegin(options: { notificationsEnabled: boolean }): Promise<void>
   backupEnd(options: { state: string }): Promise<void>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
@@ -48,7 +51,7 @@ async function resourceFile(resource: Resource, name: string, maxBytes = 64 * 10
 }
 
 /** Ordinary videos can be much larger than live tracks: keep only one upload chunk in memory. */
-async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal, resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean }): Promise<string> {
+async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal, resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean; conflict: UploadBackupConflict }): Promise<string> {
   if (resume?.track.fileId) return resume.track.fileId
   const { size } = await Filesystem.stat({ path: resource.path })
   if (size <= 0 || size > 10 * 1024 ** 3) throw new Error('原件为空或超过上传大小限制')
@@ -73,16 +76,18 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       try {
         previous = track.uploadId
           ? await mobileDriveApi.getUploadSession(track.uploadId, signal)
-          : await mobileDriveApi.createUploadSession({ spaceId, parentId, name: resource.name, size: track.size, mimeType: resource.mimeType }, signal, track.requestId)
+          : await mobileDriveApi.createUploadSession({ spaceId, parentId, name: resource.name, size: track.size, mimeType: resource.mimeType, expectedSha256: track.digest }, signal, track.requestId, resume.conflict)
       } catch (error) {
         if (signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
       }
+      if (previous?.status === 'SKIPPED') return ''
       if (previous?.status === 'COMPLETED' && previous.fileId) {
         track.fileId = previous.fileId; resume.save(); return previous.fileId
       }
       if (previous && ['QUEUED', 'PROCESSING'].includes(previous.status)) {
-        const completed = await mobileDriveApi.completeUploadSession(previous.id, signal)
-        track.fileId = completed; resume.save(); return completed
+        const completed = await mobileDriveApi.completeUploadSession(previous.id, signal, track.digest, resume.conflict)
+        if (completed) { track.fileId = completed; resume.save() }
+        return completed
       }
       if (previous && !['CANCELLED', 'EXPIRED'].includes(previous.status)) await mobileDriveApi.cancelUploadSession(previous.id)
       track.requestId = crypto.randomUUID()
@@ -110,16 +115,17 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
   }
   signal?.throwIfAborted()
   if (!session) {
-    const payload = { spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType }
-    try { session = await mobileDriveApi.createUploadSession(payload, signal, track?.requestId) }
+    const payload = { spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType, expectedSha256: track?.digest }
+    try { session = await mobileDriveApi.createUploadSession(payload, signal, track?.requestId, resume?.conflict) }
     catch (error) {
       if (!track || !resume || signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
       track.requestId = crypto.randomUUID()
       resume.save()
-      session = await mobileDriveApi.createUploadSession(payload, signal, track.requestId)
+      session = await mobileDriveApi.createUploadSession(payload, signal, track.requestId, resume.conflict)
     }
     if (track && resume) { track.uploadId = session.id; resume.save() }
   }
+  if (session.status === 'SKIPPED' && resume && resume.conflict !== 'LIVE') return ''
   let fileId = session.fileId || ''
   if (session.status !== 'COMPLETED') {
     if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, resume ? async (url, index, start, end, partSignal) => {
@@ -136,8 +142,9 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       }
       progress(Math.min(99, Math.round((index + 1) / session.chunkCount * 100)))
     }
-    fileId = await mobileDriveApi.completeUploadSession(session.id, signal)
+    fileId = await mobileDriveApi.completeUploadSession(session.id, signal, track?.digest, resume?.conflict)
   }
+  if (!fileId && resume && resume.conflict !== 'LIVE') return ''
   if (!fileId) throw new Error('服务端未返回已完成文件')
   if (track && resume) { track.fileId = fileId; resume.save() }
   progress(100)
@@ -276,10 +283,11 @@ export function requestBackupPermission() { return bridge.backupPermission() }
 export function readBackupStatus() { return bridge.backupStatus() }
 export function listBackupAssets(albums: string[], offset: number) { return bridge.backupList({ albums, offset, limit: 500 }) }
 export function requestBackupNotifications() { return bridge.backupNotificationPermission() }
-export function beginNativeBackup() { return bridge.backupBegin() }
+export function setBackupNotifications(enabled: boolean) { return bridge.backupSetNotifications({ enabled }) }
+export function beginNativeBackup(notificationsEnabled: boolean) { return bridge.backupBegin({ notificationsEnabled }) }
 export function endNativeBackup(state: string) { return bridge.backupEnd({ state }) }
 export function cancelNativeBackupTransfers() { return bridge.backupCancelTransfers() }
-export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean) {
+export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH'): Promise<'backed-up' | 'skipped'> {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true
   let item: MediaSelection | undefined
@@ -287,22 +295,28 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
     signal.throwIfAborted()
     item = await bridge.backupExport(asset)
     signal.throwIfAborted()
-    const journal = openBackupJournal(scope, asset.key)
+    const stable = item.kind === 'live' ? await stableBackupIdentity(scope, asset.key, 'stem') : undefined
+    const journal = openBackupJournal(scope, asset.key, stable?.stem)
     const save = () => writeBackupJournal(scope, asset.key, journal)
-    const upload = (resource: Resource, role: string) => {
-      const track = backupTrack(journal, role)
+    const upload = async (resource: Resource, role: string) => {
+      // Live resources are an immutable group, never skip/replace individual tracks.
+      const identity = role === 'file' ? undefined : await stableBackupIdentity(scope, asset.key, role)
+      const track = backupTrack(journal, role, identity?.requestId)
       save()
-      return uploadResource(resource, spaceId, parentId, () => {}, signal, { track, save, wifiOnly })
+      return uploadResource(resource, spaceId, parentId, () => {}, signal, { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' })
     }
     if (item.kind === 'live') {
       const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo')
+      const version = journal.photoVersionId || (await mobileDriveApi.versions(spaceId, photo))[0]?.id
+      if (!version) throw new Error('照片版本不存在')
+      journal.photoVersionId = version
+      save()
       const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video')
       const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster')
       signal.throwIfAborted()
-      const version = (await mobileDriveApi.versions(spaceId, photo))[0]?.id
-      if (!version) throw new Error('照片版本不存在')
       await mobileDriveApi.pairLivePhoto(spaceId, photo, version, video, poster)
-    } else await upload(item.file, 'file')
+    } else if (!await upload(item.file, 'file')) return 'skipped'
+    return 'backed-up'
   } finally {
     if (item) await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})
     uploadInProgress = false

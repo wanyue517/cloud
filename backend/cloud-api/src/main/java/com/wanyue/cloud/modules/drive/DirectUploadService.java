@@ -113,8 +113,25 @@ public class DirectUploadService {
             if (e.status != 404) throw e;
         }
         if (s3.headObjectSize(profile, secret, key) != number(row, "size_bytes")) throw BizException.conflict("直传文件大小不匹配");
-        // Multipart ETag and client hashes are not trusted full-file SHA-256 values.
-        return new DriveService.PreparedUpload(profileId, new StorageProvider.StoredObject(key, number(row, "size_bytes"), null), true);
+        // Only backup uploads require verified content hashes. Never treat a client claim or multipart ETag as proof.
+        String sha = null;
+        if (row.get("backup_conflict") != null) {
+            java.security.MessageDigest digest;
+            try { digest = java.security.MessageDigest.getInstance("SHA-256"); }
+            catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+            long size = number(row, "size_bytes"), read = 0;
+            try (var in = s3.openRange(profile, secret, key, 0, size - 1, size)) {
+                byte[] buffer = new byte[256 * 1024];
+                for (int n; (n = in.read(buffer)) != -1; ) {
+                    if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("备份校验已中断");
+                    digest.update(buffer, 0, n); read += n;
+                }
+            }
+            sha = HexFormat.of().formatHex(digest.digest());
+            if (read != size || row.get("completion_sha256") != null && !sha.equalsIgnoreCase(row.get("completion_sha256").toString()))
+                throw BizException.conflict("备份文件 SHA-256 校验失败");
+        }
+        return new DriveService.PreparedUpload(profileId, new StorageProvider.StoredObject(key, number(row, "size_bytes"), sha), true);
     }
 
     public void abort(Map<String, Object> row) throws IOException {

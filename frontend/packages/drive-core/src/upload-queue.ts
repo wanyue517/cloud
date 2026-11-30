@@ -75,6 +75,7 @@ export async function waitForUploadCompletion(deps: {
   requestCompletion: () => Promise<UploadCompletionState>
   getSession: () => Promise<UploadCompletionState>
   initial?: UploadCompletionState
+  allowSkipped?: boolean
   signal?: AbortSignal
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }): Promise<string> {
@@ -97,6 +98,7 @@ export async function waitForUploadCompletion(deps: {
   }
   while (true) {
     if (deps.signal?.aborted) throw new Error('已停止等待上传处理')
+    if (state.status === 'SKIPPED' && deps.allowSkipped) return ''
     if (state.status === 'COMPLETED') {
       if (!state.fileId) throw new Error('上传已完成，但缺少文件标识')
       return state.fileId
