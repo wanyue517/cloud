@@ -32,6 +32,7 @@ const props = withDefaults(
     variant?: 'list' | 'grid'
     /** 仅内存临时缓存模式（私密空间/隐藏项专用，绝不写入持久化 Cache Storage，卸载即销毁） */
     ephemeral?: boolean
+    loadThumbnail?: (width: number) => Promise<Blob>
   }>(),
   {
     variant: 'list',
@@ -44,6 +45,7 @@ const thumbUrl = ref<string | null>(null)
 const visible = ref(false)
 let observer: IntersectionObserver | null = null
 let ephemeralObjectUrl: string | null = null
+let loadSeq = 0
 
 function revokeEphemeralUrl() {
   if (ephemeralObjectUrl) {
@@ -104,15 +106,16 @@ const iconMeta = computed(() => {
 async function loadThumb() {
   if (!canThumb.value || !visible.value) return
   const width = getMobileThumbWidth(networkPrefs, networkStatus)
-  if (props.ephemeral) {
+  const seq = ++loadSeq
+  if (props.ephemeral || props.loadThumbnail) {
     try {
-      const blob = await mobileDriveApi.thumbnail(
+      const blob = props.loadThumbnail ? await props.loadThumbnail(width) : await mobileDriveApi.thumbnail(
         props.node.spaceId,
         props.node.id,
         width,
         props.node.currentVersionId ?? undefined,
       )
-      if (blob && blob.size > 0) {
+      if (seq === loadSeq && blob && blob.size > 0) {
         revokeEphemeralUrl()
         ephemeralObjectUrl = URL.createObjectURL(blob)
         thumbUrl.value = ephemeralObjectUrl
@@ -168,6 +171,7 @@ onMounted(() => {
 watch(
   () => [props.node.id, props.node.revision, props.node.currentVersionId],
   () => {
+    ++loadSeq
     revokeEphemeralUrl()
     thumbUrl.value = null
     if (visible.value && canThumb.value) {
@@ -177,6 +181,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  ++loadSeq
   observer?.disconnect()
   observer = null
   revokeEphemeralUrl()

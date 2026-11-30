@@ -17,7 +17,12 @@ export function handleVaultLockedError(
 export function mapMessageActionUrlToMobile(actionUrl?: string | null): string {
   const raw = (actionUrl || '').trim()
   if (!raw) return ''
-  if (raw.startsWith('/m/')) return raw.slice(2) || '/home'
+  if (/^https?:\/\//i.test(raw)) {
+    try { const url = new URL(raw); return url.username || url.password ? '' : url.href } catch { return '' }
+  }
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return ''
+  if (raw === '/m' || raw === '/m/') return '/home'
+  if (raw.startsWith('/m/')) return raw.slice(2)
   if (raw === '/app' || raw === '/app/' || raw === '/') return '/home'
   if (raw.startsWith('/app/shared/received/')) {
     return raw.replace(/^\/app/, '')
@@ -35,5 +40,5 @@ export function mapMessageActionUrlToMobile(actionUrl?: string | null): string {
   }
   if (raw.startsWith('/s/')) return raw
   if (raw.startsWith('/files') || raw.startsWith('/shared') || raw.startsWith('/home')) return raw
-  return '/home'
+  return raw
 }

@@ -148,6 +148,7 @@ export const mobileShareApi = {
     payload: { password?: string; expireDays?: number; allowDownload?: boolean; maxDownloads?: number },
   ) => request.post<CreatedShareLink>(`/v1/spaces/${spaceId}/nodes/${nodeId}/share-links`, payload),
   listMyShareLinks: () => request.get<ShareLinkItem[]>('/v1/share-links'),
+  recoverShareLink: (id: string) => request.get<CreatedShareLink>(`/v1/share-links/${id}/recover`),
   disableShareLink: (id: string) => request.post<void>(`/v1/share-links/${id}/disable`),
   publicShareMeta: (token: string, password?: string) =>
     request.get<PublicShareMeta>(
@@ -170,6 +171,11 @@ export const mobileShareApi = {
       },
       { skipAuth: true, skipRefresh: true },
     ),
+  publicShareThumbnail: (token: string, nodeId: string, password?: string, width = 240) =>
+    request.download(`/v1/public/shares/${encodeURIComponent(token)}/thumbnail`, { nodeId, width }, {
+      skipAuth: true, skipRefresh: true, silent: true,
+      ...(password ? { headers: { 'X-Share-Password': password } } : {}),
+    }),
   publicShareContent: (token: string, params: { password?: string; nodeId?: string; download?: boolean } = {}) =>
     request.download(
       `/v1/public/shares/${encodeURIComponent(token)}/content`,

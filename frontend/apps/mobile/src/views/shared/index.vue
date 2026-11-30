@@ -13,9 +13,11 @@ import {
   type ResourceShareItem,
   type ShareLinkItem,
 } from '@/api/share'
-import { resolveShareLinkStatus } from '@/lib/share-helpers'
+import QRCode from 'qrcode'
+import { getSavedServerOrigin, isNativeApp } from '@/native'
+import { buildMobileShareUrl, resolveShareLinkStatus } from '@/lib/share-helpers'
 import { fetchSpaces } from '@/stores/spaces'
-import { EmptyState, ErrorState, PullRefresh, SkeletonList } from '@/components/common'
+import { BottomSheet, EmptyState, ErrorState, PullRefresh, SkeletonList } from '@/components/common'
 
 type SharedTab = 'received' | 'sent' | 'links'
 
@@ -30,6 +32,45 @@ const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
 const busyId = ref('')
+const linkOpen = ref(false)
+const linkDetails = ref<ShareLinkItem | null>(null)
+const linkUrl = ref('')
+const linkQr = ref('')
+const linkError = ref('')
+const linkLoading = ref(false)
+let recoverSeq = 0
+
+async function openLink(item: ShareLinkItem) {
+  const seq = ++recoverSeq
+  linkDetails.value = item
+  linkUrl.value = ''
+  linkQr.value = ''
+  linkError.value = ''
+  linkLoading.value = true
+  linkOpen.value = true
+  try {
+    const result = await mobileShareApi.recoverShareLink(item.id)
+    if (seq !== recoverSeq) return
+    linkUrl.value = buildMobileShareUrl((isNativeApp() ? getSavedServerOrigin() : '') || window.location.origin, result.token)
+    const qr = await QRCode.toDataURL(linkUrl.value, { width: 240, margin: 2 }).catch(() => '')
+    if (seq === recoverSeq) linkQr.value = qr
+  } catch (err) {
+    if (seq === recoverSeq) linkError.value = normalizeErrorMessage(err, '无法恢复分享链接')
+  } finally {
+    if (seq === recoverSeq) linkLoading.value = false
+  }
+}
+
+async function copyLink() {
+  if (!linkUrl.value) return
+  try {
+    await navigator.clipboard.writeText(linkUrl.value)
+    showToast('已复制链接')
+  } catch {
+    showToast('请长按链接手动复制')
+  }
+}
+
 
 let stopSse: (() => void) | null = null
 
@@ -320,17 +361,17 @@ function linkStatusMeta(item: ShareLinkItem) {
             class="rounded-2xl border border-border bg-card p-3.5 space-y-2"
           >
             <div class="flex items-start justify-between gap-2">
-              <div class="flex items-center gap-2.5 min-w-0 flex-1">
+              <button type="button" class="flex items-center gap-2.5 min-w-0 flex-1 text-left" @click="openLink(link)">
                 <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
                   <Link2 :size="17" />
                 </span>
                 <div class="min-w-0 flex-1">
                   <p class="text-sm font-medium truncate text-foreground">{{ link.nodeName }}</p>
                   <p class="text-[11px] text-muted-foreground mt-0.5">
-                    前缀 {{ link.tokenPrefix }}… · {{ link.hasPassword ? '需提取码' : '免提取码' }}
+                    {{ link.hasPassword ? '需提取码' : '免提取码' }} · 查看链接与二维码
                   </p>
                 </div>
-              </div>
+              </button>
               <span
                 class="rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0"
                 :class="linkStatusMeta(link).cls"
@@ -358,5 +399,15 @@ function linkStatusMeta(item: ShareLinkItem) {
         </div>
       </div>
     </PullRefresh>
+    <BottomSheet v-model:open="linkOpen" title="分享链接" :subtitle="linkDetails?.nodeName">
+      <div v-if="linkLoading" class="py-8 text-center text-sm text-muted-foreground">正在获取链接…</div>
+      <p v-else-if="linkError" class="py-6 text-center text-sm text-muted-foreground">{{ linkError }}</p>
+      <div v-else class="flex flex-col items-center gap-4 pb-3">
+        <img v-if="linkQr" :src="linkQr" alt="分享二维码" class="w-44 h-44 rounded-xl bg-white p-2" />
+        <p class="w-full select-text break-all rounded-xl bg-muted p-3 text-sm">{{ linkUrl }}</p>
+        <p v-if="linkDetails?.hasPassword" class="text-xs text-muted-foreground">提取码不可恢复，请使用创建时设置的提取码。</p>
+        <VanButton block round type="primary" @click="copyLink">复制链接</VanButton>
+      </div>
+    </BottomSheet>
   </div>
 </template>

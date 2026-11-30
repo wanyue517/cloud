@@ -53,9 +53,8 @@ async function handlePasswordUnlock() {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (!mobileCapabilities.appSecurityShield) return
-  biometricInfo.value = await checkBiometricAvailability()
   const prefs = loadSecurityLockPrefs()
 
   if (prefs.appStartupLockEnabled && getAccessToken()) {
@@ -65,9 +64,7 @@ onMounted(async () => {
   stopStateWatch = onAppStateChange((isActive) => {
     const latest = loadSecurityLockPrefs()
     if (!isActive) {
-      if (latest.backgroundBlurEnabled) {
-        privacyBlurActive.value = true
-      }
+      privacyBlurActive.value = latest.backgroundBlurEnabled
       if (latest.appStartupLockEnabled && getAccessToken()) {
         startupLocked.value = true
       }
@@ -75,6 +72,7 @@ onMounted(async () => {
       privacyBlurActive.value = false
     }
   })
+  void checkBiometricAvailability().then(info => { biometricInfo.value = info }).catch(() => undefined)
 })
 
 onBeforeUnmount(() => {

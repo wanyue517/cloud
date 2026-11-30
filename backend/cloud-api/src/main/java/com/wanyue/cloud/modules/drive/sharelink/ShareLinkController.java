@@ -42,6 +42,23 @@ public class ShareLinkController {
         return R.ok(service.listMyLinks(user(auth)));
     }
 
+    @GetMapping("/share-links/{id}/recover")
+    public ResponseEntity<R<CreatedShareLink>> recover(Authentication auth, @PathVariable long id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(R.ok(service.recoverLink(user(auth), id)));
+    }
+
+    @GetMapping("/public/shares/{token}/thumbnail")
+    public ResponseEntity<FileSystemResource> thumbnail(
+            @PathVariable String token,
+            @RequestHeader(value = "X-Share-Password", required = false) String password,
+            @RequestParam(required = false) Long nodeId,
+            @RequestParam(defaultValue = "240") int width) {
+        return service.publicThumbnail(token, password, nodeId, width)
+                .map(path -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .contentType(MediaType.IMAGE_JPEG).body(new FileSystemResource(path)))
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
     @PostMapping("/share-links/{id}/disable")
     public R<Void> disable(Authentication auth, @PathVariable long id) {
         service.disable(user(auth), id);

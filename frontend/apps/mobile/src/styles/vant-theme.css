@@ -32,6 +32,10 @@
   --van-radius-lg: var(--radius);
 }
 
+/* iOS WebView may retain :active when a routed cell is removed mid-touch. */
+.me-options .van-cell--clickable:active { background-color: var(--van-cell-background); }
+.me-options .van-cell--clickable { -webkit-tap-highlight-color: transparent; }
+
 .van-hairline--top-bottom::after,
 .van-hairline--bottom::after,
 .van-hairline--top::after {

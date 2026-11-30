@@ -6,8 +6,6 @@ import {
   ChevronRight,
   CloudDownload,
   Download,
-  File,
-  Folder,
   FolderPlus,
   Lock,
   Share2,
@@ -19,7 +17,9 @@ import { getAccessToken } from '@repo/session/auth'
 import { mobileShareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
 import { triggerBlobDownload } from '@/lib/file-actions'
 import { fetchSpaces } from '@/stores/spaces'
-import { BottomSheet, EmptyState, ErrorState, SkeletonList } from '@/components/common'
+import { BottomSheet, EmptyState, ErrorState } from '@/components/common'
+import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
+import NodeThumb from '@/components/drive/NodeThumb.vue'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 
 const route = useRoute()
@@ -38,6 +38,15 @@ const verifyError = ref('')
 
 // Folder browsing state
 const folderNodes = ref<PublicNode[]>([])
+let folderSeq = 0
+let previewSeq = 0
+
+function thumbNode(node: { id: string; name: string; nodeType: string; mimeType: string }) {
+  return { ...node, spaceId: '', nodeType: node.nodeType === 'FOLDER' ? 'FOLDER' as const : 'FILE' as const }
+}
+function loadThumb(id: string, width: number) {
+  return mobileShareApi.publicShareThumbnail(token.value, id, unlockedPassword.value || undefined, width)
+}
 const folderLoading = ref(false)
 const breadcrumbs = ref<{ id: string; name: string }[]>([])
 
@@ -58,6 +67,7 @@ const saving = ref(false)
 const saveTargetNodeId = ref<string | undefined>(undefined)
 
 function revokePreviewUrl() {
+  ++previewSeq
   if (previewBlobUrl.value) {
     URL.revokeObjectURL(previewBlobUrl.value)
     previewBlobUrl.value = null
@@ -82,14 +92,15 @@ function storePassword(pwd: string) {
 }
 
 async function loadFolder(parentId?: string) {
+  const seq = ++folderSeq
   folderLoading.value = true
   try {
     const res = await mobileShareApi.publicShareNodes(token.value, unlockedPassword.value || undefined, parentId)
-    folderNodes.value = res.items
+    if (seq === folderSeq) folderNodes.value = res.items
   } catch (err) {
-    showToast(normalizeErrorMessage(err, '加载分享目录失败'))
+    if (seq === folderSeq) { folderNodes.value = []; showToast(normalizeErrorMessage(err, '加载分享目录失败')) }
   } finally {
-    folderLoading.value = false
+    if (seq === folderSeq) folderLoading.value = false
   }
 }
 
@@ -156,6 +167,7 @@ function jumpBreadcrumb(idx: number) {
 
 async function openInlinePreview(item: { id?: string; name: string; size: number; mimeType: string }) {
   revokePreviewUrl()
+  const seq = previewSeq
   previewItem.value = item
   previewError.value = ''
   previewOpen.value = true
@@ -173,15 +185,17 @@ async function openInlinePreview(item: { id?: string; name: string; size: number
       nodeId: item.id,
       download: false,
     })
+    if (seq !== previewSeq) return
     if (kind === 'markdown' || kind === 'code' || kind === 'text') {
-      previewText.value = await blob.text()
+      const content = await blob.text()
+      if (seq === previewSeq) previewText.value = content
     } else {
       previewBlobUrl.value = URL.createObjectURL(blob)
     }
   } catch (err) {
-    previewError.value = normalizeErrorMessage(err, '在线预览加载失败')
+    if (seq === previewSeq) previewError.value = normalizeErrorMessage(err, '在线预览加载失败')
   } finally {
-    previewLoading.value = false
+    if (seq === previewSeq) previewLoading.value = false
   }
 }
 
@@ -239,7 +253,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 </script>
 
 <template>
-  <div class="min-h-dvh flex flex-col bg-background text-foreground">
+  <div class="min-h-dvh flex flex-col bg-background text-foreground safe-bottom">
     <!-- 极简公开页顶栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 py-3 safe-top flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -264,7 +278,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
     </header>
 
     <main class="flex-1 min-h-0 flex flex-col">
-      <SkeletonList v-if="loading" :count="5" />
+      <DirectoryLoading v-if="loading" label="正在加载分享" />
 
       <ErrorState v-else-if="error || !meta" :message="error || '分享链接已失效'" @retry="loadMeta" />
 
@@ -305,11 +319,11 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       </div>
 
       <!-- 已解锁：单文件展示 -->
-      <div v-else-if="meta.nodeType !== 'FOLDER'" class="flex-1 flex flex-col items-center justify-center px-5 py-8">
-        <div class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 space-y-4 shadow-xs text-center">
-          <span class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-            <File :size="28" />
-          </span>
+      <div v-else-if="meta.nodeType !== 'FOLDER'" class="flex-1 flex flex-col items-center px-4 py-6">
+        <div class="w-full max-w-lg rounded-2xl border border-border bg-card p-4 space-y-5 text-center">
+          <div class="mx-auto w-36">
+            <NodeThumb :key="meta.nodeId" :node="thumbNode({ id: meta.nodeId, name: meta.nodeName, mimeType: meta.mimeType, nodeType: meta.nodeType })" variant="grid" ephemeral :load-thumbnail="width => loadThumb(meta!.nodeId, width)" />
+          </div>
 
           <div class="space-y-1">
             <h2 class="text-base font-semibold text-foreground break-all">{{ meta.nodeName }}</h2>
@@ -356,7 +370,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 
       <!-- 已解锁：文件夹层级浏览 -->
       <div v-else class="flex-1 flex flex-col">
-        <div class="border-b border-border bg-card/80 px-4 py-3 flex items-center justify-between gap-2">
+        <div class="mx-4 mt-4 mb-2 rounded-2xl border border-border bg-card p-4 flex items-center justify-between gap-3">
           <div class="min-w-0">
             <p class="text-sm font-semibold truncate text-foreground">{{ meta.nodeName }}</p>
             <p class="text-[11px] text-muted-foreground">
@@ -372,7 +386,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         </div>
 
         <!-- 面包屑 -->
-        <nav class="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground no-scrollbar">
+        <nav class="flex items-center gap-1 overflow-x-auto whitespace-nowrap px-4 py-3 text-xs text-muted-foreground no-scrollbar">
           <template v-for="(crumb, idx) in breadcrumbs" :key="crumb.id">
             <ChevronRight v-if="idx > 0" :size="12" class="shrink-0 opacity-60" />
             <button
@@ -386,22 +400,16 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           </template>
         </nav>
 
-        <SkeletonList v-if="folderLoading" :count="5" />
+        <DirectoryLoading v-if="folderLoading" />
         <EmptyState v-else-if="folderNodes.length === 0" title="当前共享目录为空" />
-        <div v-else class="divide-y divide-border px-3.5 pb-12">
+        <div v-else class="mx-4 mb-8 divide-y divide-border rounded-2xl border border-border bg-card px-3">
           <div
             v-for="node in folderNodes"
             :key="node.id"
             class="flex items-center gap-3 py-3 active:bg-accent/50"
             @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)"
           >
-            <span
-              class="flex h-10 w-10 items-center justify-center rounded-xl shrink-0"
-              :class="node.nodeType === 'FOLDER' ? 'bg-primary/10 text-primary' : 'bg-muted text-foreground'"
-            >
-              <Folder v-if="node.nodeType === 'FOLDER'" :size="20" />
-              <File v-else :size="20" />
-            </span>
+            <NodeThumb :node="thumbNode(node)" ephemeral :load-thumbnail="width => loadThumb(node.id, width)" />
             <div class="flex-1 min-w-0">
               <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
               <p class="text-xs text-muted-foreground mt-0.5">

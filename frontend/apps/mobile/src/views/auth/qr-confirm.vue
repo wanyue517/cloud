@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button as VanButton, showToast } from 'vant'
-import { Camera, CheckCircle2, Monitor, QrCode } from '@lucide/vue'
+import { Camera, CheckCircle2, Monitor } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { request } from '@repo/session/request'
 import { MobileShell } from '@/components/common'
@@ -21,6 +21,8 @@ const scanning = ref(false)
 const videoRef = ref<HTMLVideoElement | null>(null)
 let mediaStream: MediaStream | null = null
 let scanRaf = 0
+let cameraAttempt = 0
+const cameraOpening = ref(false)
 
 function extractQrIdFromText(raw: string): string {
   const trimmed = raw.trim()
@@ -40,6 +42,8 @@ function extractQrIdFromText(raw: string): string {
 }
 
 function stopCamera() {
+  ++cameraAttempt
+  cameraOpening.value = false
   scanning.value = false
   if (scanRaf) {
     cancelAnimationFrame(scanRaf)
@@ -65,6 +69,8 @@ onMounted(() => {
   if (fromQuery) {
     qrId.value = fromQuery
     void markScanned(fromQuery)
+  } else {
+    void startCameraScan()
   }
 })
 
@@ -73,6 +79,8 @@ onBeforeUnmount(() => {
 })
 
 async function startCameraScan() {
+  if (cameraOpening.value || scanning.value) return
+  const attempt = ++cameraAttempt
   const BarcodeDetectorCtor = (
     window as unknown as {
       BarcodeDetector?: new (opts: { formats: string[] }) => {
@@ -86,14 +94,17 @@ async function startCameraScan() {
     return
   }
 
+  cameraOpening.value = true
   try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment' },
     })
+    if (attempt !== cameraAttempt) { stream.getTracks().forEach(track => track.stop()); return }
+    mediaStream = stream
     scanning.value = true
     const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] })
     const tick = async () => {
-      if (!scanning.value) return
+      if (!scanning.value || attempt !== cameraAttempt) return
       const video = videoRef.value
       if (video && video.srcObject !== mediaStream) {
         video.srcObject = mediaStream
@@ -102,6 +113,7 @@ async function startCameraScan() {
       if (video && video.readyState >= 2) {
         try {
           const results = await detector.detect(video)
+          if (attempt !== cameraAttempt || !scanning.value) return
           const raw = results[0]?.rawValue
           if (raw) {
             const parsed = extractQrIdFromText(raw)
@@ -116,12 +128,16 @@ async function startCameraScan() {
           // continue scanning
         }
       }
-      scanRaf = requestAnimationFrame(() => void tick())
+      if (attempt === cameraAttempt && scanning.value) scanRaf = requestAnimationFrame(() => void tick())
     }
     scanRaf = requestAnimationFrame(() => void tick())
   } catch {
-    stopCamera()
-    showToast('无法打开摄像头，请检查权限或直接输入确认码')
+    if (attempt === cameraAttempt) {
+      stopCamera()
+      showToast('无法打开摄像头，请检查权限或直接输入确认码')
+    }
+  } finally {
+    if (attempt === cameraAttempt) cameraOpening.value = false
   }
 }
 
@@ -131,6 +147,7 @@ function applyManualCode() {
     showToast('请输入 PC 端二维码下方的确认码')
     return
   }
+  stopCamera()
   qrId.value = parsed
   void markScanned(parsed)
 }
@@ -209,23 +226,15 @@ async function confirmPcLogin() {
       <!-- 扫一扫 / 输入确认码兜底 -->
       <div
         v-else
-        class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 space-y-5 shadow-xs"
+        class="w-full max-w-sm space-y-5"
       >
-        <div class="text-center space-y-1.5">
-          <span class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-            <QrCode :size="24" />
-          </span>
-          <h2 class="text-base font-semibold text-foreground">扫一扫登录电脑端</h2>
-          <p class="text-xs text-muted-foreground">
-            打开电脑端 Cloudlane 登录页，切换「扫码登录」后扫描二维码或输入确认码
-          </p>
+        <div class="mx-auto relative w-full max-w-[300px] aspect-square rounded-2xl bg-black overflow-hidden grid place-items-center">
+          <video v-if="scanning" ref="videoRef" playsinline muted class="absolute inset-0 h-full w-full object-cover" />
+          <Camera v-else :size="36" class="text-white/60" />
+          <div class="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-white/75" />
         </div>
-
-        <div v-if="scanning" class="space-y-2">
-          <video ref="videoRef" playsinline muted class="w-full rounded-2xl bg-black aspect-square object-cover" />
-          <VanButton block size="small" round plain @click="stopCamera">关闭摄像头</VanButton>
-        </div>
-        <VanButton v-else block round type="primary" @click="startCameraScan">
+        <VanButton v-if="scanning" block size="small" round plain @click="stopCamera">关闭摄像头</VanButton>
+        <VanButton v-else block round type="primary" :loading="cameraOpening" @click="startCameraScan">
           <span class="inline-flex items-center gap-1.5">
             <Camera :size="16" />
             <span>打开相机扫码</span>

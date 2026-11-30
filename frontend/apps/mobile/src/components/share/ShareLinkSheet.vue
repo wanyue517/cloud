@@ -12,6 +12,7 @@ import {
   buildWechatShareText,
   generateExtractCode,
 } from '@/lib/share-helpers'
+import { getSavedServerOrigin, isNativeApp } from '@/native'
 import { BottomSheet } from '@/components/common'
 
 const props = defineProps<{
@@ -43,7 +44,7 @@ const blockedReason = computed(() => {
 
 const fullShareUrl = computed(() => {
   if (!createdLink.value) return ''
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const origin = (isNativeApp() ? getSavedServerOrigin() : '') || (typeof window !== 'undefined' ? window.location.origin : '')
   return buildMobileShareUrl(origin, createdLink.value.token)
 })
 
@@ -112,7 +113,7 @@ async function handleCreate() {
     })
     createdLink.value = res
     createdPassword.value = trimmedPwd
-    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const origin = (isNativeApp() ? getSavedServerOrigin() : '') || (typeof window !== 'undefined' ? window.location.origin : '')
     const url = buildMobileShareUrl(origin, res.token)
     qrDataUrl.value = await QRCode.toDataURL(url, { width: 240, margin: 2 }).catch(() => '')
     emit('created', res)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Bell, CheckCheck } from '@lucide/vue'
+import { ArrowUpRight, Bell, CheckCheck } from '@lucide/vue'
 import { formatRelativeTime } from '@repo/drive-core/format'
 import type { MessageItem } from '@/api/share'
 import { mapMessageActionUrlToMobile } from '@/lib/private-vault'
@@ -11,10 +11,12 @@ import {
   messagesState,
   refreshMessages,
 } from '@/stores/messages'
-import { EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
+import { BottomSheet, EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
 
 const router = useRouter()
 const refreshing = ref(false)
+const selectedMessage = ref<MessageItem | null>(null)
+const messageOpen = ref(false)
 
 onMounted(() => {
   void refreshMessages(false)
@@ -27,11 +29,18 @@ async function onRefresh() {
 }
 
 async function openMessage(msg: MessageItem) {
-  await markMessageAsRead(msg.id)
   const target = mapMessageActionUrlToMobile(msg.actionUrl)
-  if (target) {
-    void router.push(target)
+  void markMessageAsRead(msg.id)
+  if (target && /^https?:\/\//i.test(target)) {
+    window.open(target, '_blank', 'noopener,noreferrer')
+    return
   }
+  if (target && router.resolve(target).name !== 'mobile-catch-all') {
+    void router.push(target)
+    return
+  }
+  selectedMessage.value = msg
+  messageOpen.value = true
 }
 </script>
 
@@ -96,9 +105,17 @@ async function openMessage(msg: MessageItem) {
             <p class="text-xs text-muted-foreground line-clamp-2 break-words">
               {{ msg.content }}
             </p>
+            <span v-if="msg.actionUrl" class="inline-flex items-center gap-1 text-xs text-primary">查看详情 <ArrowUpRight :size="12" /></span>
           </div>
         </button>
       </div>
     </PullRefresh>
+    <BottomSheet v-model:open="messageOpen" title="消息详情">
+      <article v-if="selectedMessage" class="space-y-3 pb-4">
+        <h2 class="text-lg font-semibold break-words">{{ selectedMessage.title }}</h2>
+        <p class="text-xs text-muted-foreground">{{ formatRelativeTime(selectedMessage.createdAt) }}</p>
+        <p class="whitespace-pre-wrap break-words text-sm leading-relaxed">{{ selectedMessage.content }}</p>
+      </article>
+    </BottomSheet>
   </MobileShell>
 </template>

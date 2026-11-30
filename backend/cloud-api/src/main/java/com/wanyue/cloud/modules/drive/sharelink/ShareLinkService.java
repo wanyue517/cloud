@@ -6,6 +6,8 @@ import com.wanyue.cloud.modules.drive.DriveModels;
 import com.wanyue.cloud.modules.drive.DriveService;
 import com.wanyue.cloud.modules.drive.sharelink.ShareLinkModels.*;
 import com.wanyue.cloud.modules.drive.storage.StorageRouterService;
+import com.wanyue.cloud.modules.drive.storage.SecretCipher;
+import com.wanyue.cloud.modules.drive.preview.ThumbnailService;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -30,11 +32,16 @@ public class ShareLinkService {
     private final JdbcTemplate db;
     private final DriveService drive;
     private final StorageRouterService storageRouter;
+    private final SecretCipher secretCipher;
+    private final ThumbnailService thumbnails;
 
-    public ShareLinkService(JdbcTemplate db, DriveService drive, StorageRouterService storageRouter) {
+    public ShareLinkService(JdbcTemplate db, DriveService drive, StorageRouterService storageRouter,
+                            SecretCipher secretCipher, ThumbnailService thumbnails) {
         this.db = db;
         this.drive = drive;
         this.storageRouter = storageRouter;
+        this.secretCipher = secretCipher;
+        this.thumbnails = thumbnails;
     }
 
     public static String sha256Hex(String raw) {
@@ -80,9 +87,9 @@ public class ShareLinkService {
 
         long id = IdWorker.getId();
         db.update(
-                "INSERT INTO share_link(id, space_id, node_id, creator_user_id, token_hash, token_prefix, password_hash, allow_download, max_downloads, expires_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                id, spaceId, nodeId, user, tokenHash, prefix, pwdHash, allowDownload ? 1 : 0, input.maxDownloads(), expiresAt);
+                "INSERT INTO share_link(id, space_id, node_id, creator_user_id, token_hash, token_prefix, token_encrypted, password_hash, allow_download, max_downloads, expires_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                id, spaceId, nodeId, user, tokenHash, prefix, secretCipher.encrypt(token), pwdHash, allowDownload ? 1 : 0, input.maxDownloads(), expiresAt);
         return new CreatedShareLink(
                 String.valueOf(id),
                 token,
@@ -114,6 +121,25 @@ public class ShareLinkService {
                         toIso(r.getObject("disabled_at")),
                         toIso(r.getObject("created_at"))),
                 user);
+    }
+
+    /** Only the creator can recover the original share token; legacy hashes cannot be reversed. */
+    public CreatedShareLink recoverLink(long user, long linkId) {
+        var rows = db.queryForList("SELECT * FROM share_link WHERE id=? AND creator_user_id=?", linkId, user);
+        if (rows.isEmpty()) throw BizException.notFound("分享链接不存在");
+        var row = rows.get(0);
+        String encrypted = (String) row.get("token_encrypted");
+        if (encrypted == null || encrypted.isBlank()) {
+            throw BizException.conflict("旧版分享链接无法恢复，请重新创建分享链接");
+        }
+        String token = secretCipher.decrypt(encrypted);
+        if (!sha256Hex(token).equals(row.get("token_hash"))) {
+            throw BizException.conflict("分享链接无法恢复，请重新创建");
+        }
+        return new CreatedShareLink(String.valueOf(linkId), token, "/s/" + token,
+                row.get("password_hash") != null, Boolean.TRUE.equals(row.get("allow_download")) || Integer.valueOf(1).equals(row.get("allow_download")),
+                row.get("max_downloads") == null ? null : ((Number) row.get("max_downloads")).intValue(),
+                toIso(row.get("expires_at")));
     }
 
     @Transactional
@@ -217,9 +243,20 @@ public class ShareLinkService {
         return new PublicNodeList(items);
     }
 
-    private record SharedBlobMeta(long profileId, String storageKey, long sizeBytes, String name, String mimeType, String sha256) {}
+    private record SharedBlobMeta(long versionId, long profileId, String storageKey, long sizeBytes, String name, String mimeType, String sha256) {}
+
+    private record SharedContent(long versionId, DriveModels.Content content) {}
 
     public DriveModels.Content publicContent(String token, String password, Long fileNodeId, boolean download) {
+        return resolvePublicContent(token, password, fileNodeId, download).content();
+    }
+
+    public Optional<Path> publicThumbnail(String token, String password, Long fileNodeId, int width) {
+        var source = resolvePublicContent(token, password, fileNodeId, false);
+        return thumbnails.getOrGenerate(source.versionId(), source.content(), width);
+    }
+
+    private SharedContent resolvePublicContent(String token, String password, Long fileNodeId, boolean download) {
         var link = loadActiveLink(token);
         checkPasswordIfNeeded(link, password);
         boolean allowDownload = Boolean.TRUE.equals(link.get("allow_download")) || Integer.valueOf(1).equals(link.get("allow_download"));
@@ -244,10 +281,11 @@ public class ShareLinkService {
         }
         // 先查询元数据并释放 JDBC 连接，再执行远程存储读取/物化，避免长时间占用数据库事务连接。
         var rows = db.query(
-                "SELECT n.name, n.node_type, n.hidden, b.storage_key, b.storage_profile_id, b.size_bytes, v.mime_type, b.sha256 "
+                "SELECT v.id version_id, n.name, n.node_type, n.hidden, b.storage_key, b.storage_profile_id, b.size_bytes, v.mime_type, b.sha256 "
                         + "FROM file_node n JOIN file_version v ON v.id=n.current_version_id JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE n.space_id=? AND n.id=? AND n.deleted_at IS NULL AND n.hidden=FALSE",
                 (r, i) -> new SharedBlobMeta(
+                        r.getLong("version_id"),
                         r.getObject("storage_profile_id") == null ? 1L : r.getLong("storage_profile_id"),
                         r.getString("storage_key"),
                         r.getLong("size_bytes"),
@@ -266,7 +304,7 @@ public class ShareLinkService {
         if (download) {
             db.update("UPDATE share_link SET download_count=download_count+1 WHERE id=?", ((Number) link.get("id")).longValue());
         }
-        return new DriveModels.Content(path, meta.sizeBytes(), meta.name(), meta.mimeType(), meta.sha256());
+        return new SharedContent(meta.versionId(), new DriveModels.Content(path, meta.sizeBytes(), meta.name(), meta.mimeType(), meta.sha256()));
     }
 
     @Transactional

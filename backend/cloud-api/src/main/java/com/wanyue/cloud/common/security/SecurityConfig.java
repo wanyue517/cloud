@@ -28,7 +28,7 @@ public class SecurityConfig {
         configuration.setAllowedHeaders(List.of(
                 "Authorization", "Content-Type", "Accept", "Range",
                 "X-CSRF-TOKEN", "X-XSRF-TOKEN", "X-Requested-With",
-                "X-Client-Type", "X-Device-Name", "X-Refresh-Token", "X-Private-Token"));
+                "X-Client-Type", "X-Device-Name", "X-Refresh-Token", "X-Private-Token", "X-Share-Password"));
         configuration.setExposedHeaders(List.of("Accept-Ranges", "Content-Range", "Content-Length"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
