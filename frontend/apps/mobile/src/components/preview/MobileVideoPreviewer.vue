@@ -1,383 +1,648 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { cachedNodeThumbnail } from '@/lib/thumb-cache'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
-import { smoothScrollTo } from '@/lib/motion'
-import { Loader2, Lock, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
-import Player from 'xgplayer'
-import 'xgplayer/dist/index.min.css'
+import { cachedNodeThumbnail } from '@/lib/thumb-cache'
+import { Loader2, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/vue'
 import { isConflictError } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import {
-  createMediaPlaybackSession,
-  hasDecodedVideoFrame,
-  needsVideoCompatibility,
-  isQuickTimeVideo,
-  monitorPlaybackClock,
-} from '@repo/drive-core/media-playback'
+import { isQuickTimeVideo, needsVideoCompatibility } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
   supportsNativeHls,
   type VideoAssetType,
   type VideoStreamState,
 } from '@repo/drive-core/video-streaming'
-import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
+import { mobileDriveApi, type DriveNode, type PreviewAsset, type VideoProbe } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
-import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
+import { getMobileThumbWidth, networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
 import { getNativePlatform } from '@/native/platform'
 import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 
-const props = defineProps<{
-  node: DriveNode
-  versionId?: string
-  privateMode?: boolean
-  initialPreview?: Blob
-}>()
+type PlaybackPhase = 'idle' | 'loading' | 'ready' | 'playing' | 'buffering' | 'paused' | 'error'
+
+const props = withDefaults(
+  defineProps<{
+    node: DriveNode
+    versionId?: string
+    privateMode?: boolean
+    active?: boolean
+    initialPreview?: Blob
+  }>(),
+  { active: true },
+)
 
 defineEmits<{
   'toggle-chrome': []
   download: []
 }>()
 
-const containerRef = ref<HTMLElement | null>(null)
-// All clients negotiate progressive playback; older servers retain MP4 fallback.
+const VIDEO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
+const IOS_UNSUPPORTED_CONTAINERS = new Set(['matroska', 'webm', 'avi', 'flv', 'asf', 'wmv', 'ogg', 'rm'])
+const IOS_UNSUPPORTED_VIDEO_CODECS = new Set(['vp8', 'vp9', 'av1', 'theora', 'wmv1', 'wmv2', 'wmv3', 'mpeg2video', 'mpeg4', 'msmpeg4v3'])
+const IOS_UNSUPPORTED_AUDIO_CODECS = new Set(['ac3', 'eac3', 'dts', 'truehd', 'vorbis', 'opus', 'wmav2'])
+
 const preferProgressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false'
-const progressiveVideo = ref(preferProgressiveVideo)
-const needsCellularConfirm = ref(false)
-const loading = ref(true)
-const transcodeAsset = ref<VideoStreamState | PreviewAsset | null>(null)
-const errorText = ref('')
-const retrying = ref(false)
-const streamReady = ref(false)
-const posterUrl = ref('')
-const firstFrame = ref(false)
 const nativePlayerAvailable = supportsNativeVideoPlayer()
 const isIosWebKit =
   getNativePlatform() === 'ios' ||
   (typeof navigator !== 'undefined' && /iP(hone|ad|od)/i.test(navigator.userAgent))
+
+const videoRef = ref<HTMLVideoElement | null>(null)
+const scrubTrackRef = ref<HTMLElement | null>(null)
+
+const phase = ref<PlaybackPhase>('idle')
+const videoMounted = ref(false)
+const firstFrame = ref(false)
+const needsCellularConfirm = ref(false)
+const retrying = ref(false)
+const posterUrl = ref('')
+const controlsVisible = ref(true)
+const currentTime = ref(0)
+const duration = ref(0)
+const bufferedEnd = ref(0)
+const scrubbing = ref(false)
+const scrubPreviewTime = ref(0)
+const currentRate = ref(1)
+const rateMenuOpen = ref(false)
+const gestureBadge = ref('')
+const resumePromptSec = ref<number | null>(null)
 const launchingNative = ref(false)
+
+let runSeq = 0
+let posterSeq = 0
+let posterAbort: AbortController | undefined
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+let controlsHideTimer: ReturnType<typeof setTimeout> | undefined
+let longPressTimer: ReturnType<typeof setTimeout> | undefined
+let disposeHls: (() => void) | undefined
+let activeAsset: VideoAssetType = 'ORIGINAL'
 let activeStreamUrl = ''
 let activeStreamMode: 'DIRECT' | 'PROXY' | undefined
 let activeProxyFallbackAllowed = false
-let nativeSavedPosition = 0
-async function loadPoster(seq: number) {
-  for (let attempt = 0; attempt < 8 && seq === runSeq && !firstFrame.value && !posterUrl.value; attempt++) {
-    try {
-      const blob = await mobileDriveApi.thumbnail(props.node.spaceId, props.node.id, 480, props.versionId ?? props.node.currentVersionId ?? undefined)
-      if (seq !== runSeq || firstFrame.value || posterUrl.value) return
-      if (blob.size && blob.type.startsWith('image/')) {
-        posterUrl.value = URL.createObjectURL(blob)
-        const media = containerRef.value?.querySelector('video')
-        if (media) media.poster = posterUrl.value
-        return
-      }
-    } catch { /* thumbnail is independent of video startup */ }
-    await new Promise(resolve => setTimeout(resolve, 700))
-  }
-}
-function clearPoster() {
-  if (posterUrl.value) URL.revokeObjectURL(posterUrl.value)
-  posterUrl.value = ''
-}
-
-// Gesture, speed & lock states
-const VIDEO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const currentRate = ref(1)
-const rateMenuOpen = ref(false)
-const rateMenuRef = ref<HTMLElement | null>(null)
-watch(rateMenuOpen, async opened => {
-  if (!opened) return
-  await nextTick()
-  const menu = rateMenuRef.value
-  const selected = menu?.querySelector<HTMLElement>('[aria-pressed="true"]')
-  if (menu && selected) smoothScrollTo(menu, selected.offsetTop - menu.clientHeight / 2 + selected.offsetHeight / 2)
-})
-const locked = ref(false)
-const dimOpacity = ref(0) // 0..0.65 brightness mask
-const gestureBadge = ref('')
-const resumePromptSec = ref<number | null>(null)
+let progressiveVideo = preferProgressiveVideo
+let midPlaybackRecovered = false
+let savedResumePosition: number | null = null
+let resumePromptEvaluated = false
+let speedBoosting = false
+let prevRate = 1
+let pressTracking = false
+let pressStartX = 0
+let pressStartY = 0
+let suppressNextTap = false
 let progressNode = { spaceId: props.node.spaceId, id: props.node.id }
+
 const progressReporter = createProgressReporter(
   (sec) => mobileDriveApi.saveProgress(progressNode.spaceId, progressNode.id, 'VIDEO', sec),
   { intervalMs: 10_000 },
 )
 
-let player: Player | null = null
-let pollTimer: ReturnType<typeof setTimeout> | null = null
-let runSeq = 0
-let playbackSession: ReturnType<typeof createMediaPlaybackSession> | undefined
-let probeTimer: ReturnType<typeof setTimeout> | undefined
-let compatibilityStarted = false
-let compatibilityPosition = 0
-let compatibilityPlaying = false
-let originalNetworkFailed = false
-let activeAsset: VideoAssetType = 'ORIGINAL'
-let disposeHls: (() => void) | undefined
-let disposeClock: (() => void) | undefined
-let longPressTimer: ReturnType<typeof setTimeout> | null = null
-let prevRate = 1
-let speedBoosting = false
-let touchStartX = 0
-let touchStartY = 0
-let gestureMode: '' | 'seek' | 'brightness' | 'volume' = ''
-let gestureTracking = false
-let gestureStartValue = 0
-let seekTargetSec = 0
+const displayedTime = computed(() => (scrubbing.value ? scrubPreviewTime.value : currentTime.value))
+const progressPercent = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (displayedTime.value / duration.value) * 100)) : 0))
+const bufferedPercent = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (bufferedEnd.value / duration.value) * 100)) : 0))
+const showSingleSpinner = computed(() => props.active && !needsCellularConfirm.value && (phase.value === 'loading' || phase.value === 'buffering'))
+const showCenterAction = computed(() => {
+  if (!props.active || needsCellularConfirm.value || showSingleSpinner.value || phase.value === 'error' || phase.value === 'idle') return false
+  if (phase.value === 'ready' || phase.value === 'paused') return true
+  return phase.value === 'playing' && controlsVisible.value
+})
+const showBottomControls = computed(
+  () => props.active && videoMounted.value && !needsCellularConfirm.value && phase.value !== 'loading' && phase.value !== 'error' && (controlsVisible.value || phase.value === 'paused' || phase.value === 'ready'),
+)
 
-function clearPoll() {
-  if (pollTimer) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
+function clearTimers() {
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined }
+  if (controlsHideTimer) { clearTimeout(controlsHideTimer); controlsHideTimer = undefined }
+  clearLongPress()
 }
 
 function clearLongPress() {
-  if (longPressTimer) {
-    clearTimeout(longPressTimer)
-    longPressTimer = null
-  }
-  window.removeEventListener('touchend', onGestureTouchEnd, true)
-  window.removeEventListener('touchcancel', onGestureTouchEnd, true)
+  if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = undefined }
+  pressTracking = false
+  window.removeEventListener('touchend', onStageTouchEnd, true)
+  window.removeEventListener('touchcancel', onStageTouchEnd, true)
 }
 
-function destroyPlayer() {
-  disposeClock?.()
-  disposeClock = undefined
+function scheduleHideControls() {
+  if (controlsHideTimer) clearTimeout(controlsHideTimer)
+  if (phase.value !== 'playing' || scrubbing.value || rateMenuOpen.value) return
+  controlsHideTimer = setTimeout(() => {
+    if (phase.value === 'playing' && !scrubbing.value && !rateMenuOpen.value) {
+      controlsVisible.value = false
+    }
+  }, 3000)
+}
+
+function clearPoster() {
+  posterAbort?.abort()
+  posterAbort = undefined
+  if (posterUrl.value) {
+    URL.revokeObjectURL(posterUrl.value)
+    posterUrl.value = ''
+  }
+}
+
+async function ensurePoster() {
+  const seq = ++posterSeq
+  clearPoster()
+  if (props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
+  const immediate = props.initialPreview ?? cachedNodeThumbnail(props.node)
+  if (immediate && immediate.size > 0) {
+    posterUrl.value = URL.createObjectURL(immediate)
+    return
+  }
+  if (!networkStatus.online) return
+  const abort = new AbortController()
+  posterAbort = abort
+  const width = getMobileThumbWidth(networkPrefs, networkStatus)
+  try {
+    const blob = await mobileDriveApi.thumbnail(
+      props.node.spaceId,
+      props.node.id,
+      width,
+      props.versionId ?? props.node.currentVersionId ?? undefined,
+      abort.signal,
+    )
+    if (seq !== posterSeq || abort.signal.aborted || !blob.size || !blob.type.startsWith('image/')) return
+    posterUrl.value = URL.createObjectURL(blob)
+  } catch {
+    // Poster fetch is independent of playback.
+  }
+}
+
+function teardownVideo() {
+  clearTimers()
   disposeHls?.()
   disposeHls = undefined
   progressReporter.flush()
   progressReporter.reset()
-  resumePromptSec.value = null
-  clearPoll()
-  clearLongPress()
-  gestureTracking = false
-  gestureMode = ''
-  speedBoosting = false
-  if (player) {
+  const el = videoRef.value
+  if (el) {
+    try { el.pause() } catch { /* ignore */ }
     try {
-      player.destroy()
-    } catch {
-      // ignore destroy errors
-    }
-    player = null
+      el.removeAttribute('src')
+      el.load()
+    } catch { /* ignore */ }
   }
-  streamReady.value = false
+  videoMounted.value = false
+  firstFrame.value = false
+  currentTime.value = 0
+  duration.value = 0
+  bufferedEnd.value = 0
+  scrubbing.value = false
+  rateMenuOpen.value = false
   gestureBadge.value = ''
+  resumePromptSec.value = null
+  savedResumePosition = null
+  resumePromptEvaluated = false
+  speedBoosting = false
+}
+
+function shouldPreRouteCompatibility(probe: VideoProbe | null): boolean {
+  if (isIosWebKit) {
+    if (!probe || (probe.status && probe.status !== 'READY')) return false
+    const container = (probe.container || '').toLowerCase()
+    const vCodec = (probe.videoCodec || '').toLowerCase()
+    const aCodec = (probe.audioCodec || '').toLowerCase()
+    if (IOS_UNSUPPORTED_CONTAINERS.has(container)) return true
+    if (vCodec && IOS_UNSUPPORTED_VIDEO_CODECS.has(vCodec)) return true
+    if (aCodec && IOS_UNSUPPORTED_AUDIO_CODECS.has(aCodec)) return true
+    return false
+  }
+  if (isQuickTimeVideo(props.node.name, props.node.mimeType)) return true
+  if (probe && (!probe.status || probe.status === 'READY') && needsVideoCompatibility(probe, videoRef.value)) return true
+  return false
+}
+
+async function quickProbe(seq: number) {
+  try {
+    const probePromise = mobileDriveApi.videoProbe(
+      props.node.spaceId,
+      props.node.id,
+      props.versionId ?? props.node.currentVersionId ?? undefined,
+    )
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 350))
+    const result = await Promise.race([probePromise, timeout])
+    return seq === runSeq ? result : null
+  } catch {
+    return null
+  }
+}
+
+async function waitForPlayable(
+  el: HTMLVideoElement,
+  seq: number,
+  startPos: number,
+  timeoutMs: number,
+): Promise<'playing' | 'ready' | 'failed'> {
+  return new Promise((resolve) => {
+    let settled = false
+    let autoplayAttempted = false
+    let blockedByAutoplay = false
+    let autoplayReadyTimer: ReturnType<typeof setTimeout> | undefined
+
+    const done = (result: 'playing' | 'ready' | 'failed') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (autoplayReadyTimer) clearTimeout(autoplayReadyTimer)
+      el.removeEventListener('loadedmetadata', onMetadata)
+      el.removeEventListener('loadeddata', onFrameReady)
+      el.removeEventListener('canplay', onFrameReady)
+      el.removeEventListener('playing', onPlaying)
+      el.removeEventListener('error', onError)
+      resolve(result)
+    }
+
+    const tryAutoplay = () => {
+      if (autoplayAttempted || settled || seq !== runSeq) return
+      autoplayAttempted = true
+      try {
+        el.playbackRate = currentRate.value
+        const promise = el.play()
+        if (promise && typeof promise.then === 'function') {
+          promise.then(() => {
+            if (!settled && seq === runSeq && !el.paused && el.readyState >= 2) {
+              done('playing')
+            }
+          }).catch((err: unknown) => {
+            if (settled || seq !== runSeq) return
+            const name = (err as { name?: string } | null)?.name
+            if (name === 'NotAllowedError') {
+              blockedByAutoplay = true
+              if (el.readyState >= 2 && (el.videoWidth > 0 || el.readyState >= 3)) {
+                done('ready')
+              } else {
+                autoplayReadyTimer = setTimeout(() => {
+                  if (!settled && seq === runSeq && el.readyState >= 1) done('ready')
+                }, 1500)
+              }
+            }
+          })
+        }
+      } catch {
+        // Ignore synchronous play errors; error/timeout handlers cover real failures.
+      }
+    }
+
+    const onMetadata = () => {
+      if (settled || seq !== runSeq) return
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        duration.value = el.duration
+        evaluateResumePrompt()
+      }
+      if (startPos > 0 && Number.isFinite(el.duration) && startPos < el.duration - 1) {
+        try { el.currentTime = startPos } catch { /* ignore */ }
+      }
+      tryAutoplay()
+    }
+
+    const onFrameReady = () => {
+      if (settled || seq !== runSeq) return
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        duration.value = el.duration
+        evaluateResumePrompt()
+      }
+      if (!autoplayAttempted) {
+        tryAutoplay()
+      }
+      if (blockedByAutoplay && el.readyState >= 2) {
+        done('ready')
+      } else if (!el.paused && el.readyState >= 2) {
+        done('playing')
+      }
+    }
+
+    const onPlaying = () => {
+      if (settled || seq !== runSeq) return
+      done('playing')
+    }
+
+    const onError = () => {
+      if (settled || seq !== runSeq) return
+      done('failed')
+    }
+
+    const timer = setTimeout(() => {
+      if (settled || seq !== runSeq) return
+      if (el.readyState >= 2 && (el.videoWidth > 0 || el.readyState >= 3)) {
+        done(el.paused ? 'ready' : 'playing')
+      } else {
+        done('failed')
+      }
+    }, timeoutMs)
+
+    el.addEventListener('loadedmetadata', onMetadata)
+    el.addEventListener('loadeddata', onFrameReady)
+    el.addEventListener('canplay', onFrameReady)
+    el.addEventListener('playing', onPlaying)
+    el.addEventListener('error', onError)
+
+    if (el.readyState >= 1) onMetadata()
+    if (el.readyState >= 2) onFrameReady()
+  })
+}
+
+async function attachAndVerify(
+  streamUrl: string,
+  assetType: VideoAssetType,
+  seq: number,
+  startPos = 0,
+  timeoutMs = 10_000,
+): Promise<'playing' | 'ready' | 'failed'> {
+  if (seq !== runSeq) return 'failed'
+  disposeHls?.()
+  disposeHls = undefined
+  activeAsset = assetType
+  activeStreamUrl = streamUrl
+  videoMounted.value = true
+  await nextTick()
+  const el = videoRef.value
+  if (!el || seq !== runSeq) return 'failed'
+
+  const isHls = assetType === 'VIDEO_HLS'
+  const useNativeHls = isHls && supportsNativeHls()
+
+  try { el.pause() } catch { /* ignore */ }
+  el.playbackRate = currentRate.value
+
+  if (isHls && !useNativeHls) {
+    el.removeAttribute('src')
+    let hlsFatal = false
+    const dispose = await attachHlsPlayback(el, streamUrl, () => {
+      hlsFatal = true
+    })
+    if (seq !== runSeq || videoRef.value !== el) {
+      dispose()
+      return 'failed'
+    }
+    disposeHls = dispose
+    if (hlsFatal) return 'failed'
+  } else {
+    el.src = streamUrl
+    el.load()
+  }
+
+  return waitForPlayable(el, seq, startPos, timeoutMs)
+}
+
+async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<VideoAssetType | null> {
+  const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+  const maxWaitUntil = Date.now() + 90_000
+  let triggeredRetry = forceRetry
+
+  while (seq === runSeq && Date.now() < maxWaitUntil) {
+    let asset: VideoStreamState | PreviewAsset
+    try {
+      if (progressiveVideo) {
+        try {
+          asset = await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, triggeredRetry)
+          triggeredRetry = false
+        } catch (err) {
+          const status = (err as { httpStatus?: number })?.httpStatus
+          if (!isConflictError(err) && status !== 404) throw err
+          if (seq !== runSeq) return null
+          progressiveVideo = false
+          if (triggeredRetry) {
+            await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+            triggeredRetry = false
+          }
+          asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+        }
+      } else {
+        if (triggeredRetry) {
+          await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+          triggeredRetry = false
+        }
+        asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+      }
+    } catch {
+      return null
+    }
+    if (seq !== runSeq) return null
+    if (asset.status === 'PLAYABLE' || asset.status === 'READY') {
+      return progressiveVideo ? 'VIDEO_HLS' : 'VIDEO_MP4'
+    }
+    if (asset.status === 'FAILED') {
+      if (progressiveVideo) {
+        progressiveVideo = false
+        continue
+      }
+      return null
+    }
+    await new Promise<void>((resolve) => {
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined
+        resolve()
+      }, 600)
+    })
+  }
+  return null
+}
+
+async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<'playing' | 'ready' | 'failed'> {
+  const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+  let ticket
+  try {
+    ticket = await mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
+      versionId,
+      assetType,
+      forceProxy,
+    })
+  } catch {
+    return 'failed'
+  }
+  if (seq !== runSeq) return 'failed'
+  activeStreamMode = ticket.mode
+  activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
+  const resolvedAsset = ticket.assetType ?? assetType
+  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 8_000 : 18_000
+  const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
+  if (seq !== runSeq) return 'failed'
+  if (outcome === 'failed' && ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy) {
+    return tryAssetStream(resolvedAsset, seq, startPos, true)
+  }
+  return outcome
+}
+
+function evaluateResumePrompt() {
+  if (savedResumePosition === null || resumePromptEvaluated) return
+  if (!Number.isFinite(duration.value) || duration.value <= 0) return
+  resumePromptEvaluated = true
+  if (shouldPromptResume('VIDEO', savedResumePosition, duration.value)) {
+    resumePromptSec.value = savedResumePosition
+  }
+}
+
+async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTranscodeRetry = false) {
+  const seq = ++runSeq
+  teardownVideo()
+  progressNode = { spaceId: props.node.spaceId, id: props.node.id }
+  progressiveVideo = preferProgressiveVideo
+  midPlaybackRecovered = false
+  activeAsset = 'ORIGINAL'
+  activeStreamUrl = ''
+  activeStreamMode = undefined
+  activeProxyFallbackAllowed = false
+
+  if (!props.active) {
+    phase.value = 'idle'
+    return
+  }
+
+  if (!bypassCellular && shouldWarnVideoOnNetwork(networkPrefs, networkStatus)) {
+    needsCellularConfirm.value = true
+    phase.value = 'idle'
+    return
+  }
+
+  needsCellularConfirm.value = false
+  phase.value = 'loading'
+  controlsVisible.value = true
+
+  void mobileDriveApi
+    .getProgress(props.node.spaceId, props.node.id)
+    .then((saved) => {
+      if (seq !== runSeq || !saved || saved.progressType !== 'VIDEO') return
+      savedResumePosition = saved.positionValue
+      evaluateResumePrompt()
+    })
+    .catch(() => undefined)
+
+  const probe = forceTranscodeRetry ? null : await quickProbe(seq)
+  if (seq !== runSeq) return
+
+  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
+
+  if (!forceTranscodeRetry && !shouldPreRouteCompatibility(probe)) {
+    outcome = await tryAssetStream('ORIGINAL', seq, startPos, false)
+    if (seq !== runSeq) return
+  }
+
+  if (outcome === 'failed') {
+    const compatAsset = await waitForCompatibleAsset(seq, forceTranscodeRetry)
+    if (seq !== runSeq) return
+    if (compatAsset) {
+      outcome = await tryAssetStream(compatAsset, seq, startPos, false)
+      if (seq !== runSeq) return
+      if (outcome === 'failed' && compatAsset === 'VIDEO_HLS') {
+        progressiveVideo = false
+        const mp4Asset = await waitForCompatibleAsset(seq, false)
+        if (seq !== runSeq) return
+        if (mp4Asset) outcome = await tryAssetStream(mp4Asset, seq, startPos, false)
+      }
+    }
+  }
+
+  if (seq !== runSeq) return
+
+  if (outcome === 'playing' || outcome === 'ready') {
+    firstFrame.value = true
+    phase.value = outcome
+    if (outcome === 'playing') {
+      scheduleHideControls()
+    } else {
+      controlsVisible.value = true
+    }
+  } else {
+    teardownVideo()
+    phase.value = 'error'
+  }
+}
+
+async function handleRetryPlayback() {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    await startPlaybackFlow(true, currentTime.value, true)
+  } finally {
+    retrying.value = false
+  }
+}
+
+function playVideoNow() {
+  const el = videoRef.value
+  if (!el) return
+  el.playbackRate = currentRate.value
+  const promise = el.play()
+  if (promise && typeof promise.then === 'function') {
+    promise.then(() => {
+      firstFrame.value = true
+      phase.value = 'playing'
+      scheduleHideControls()
+    }).catch(() => {
+      if (el.error) void recoverMidPlaybackError()
+      else phase.value = 'paused'
+    })
+  } else {
+    firstFrame.value = true
+    phase.value = 'playing'
+    scheduleHideControls()
+  }
+}
+
+function togglePlayPause() {
+  const el = videoRef.value
+  if (!el || phase.value === 'loading' || phase.value === 'error') return
+  rateMenuOpen.value = false
+  if (el.paused || el.ended) {
+    if (el.ended) el.currentTime = 0
+    playVideoNow()
+  } else {
+    el.pause()
+    phase.value = 'paused'
+    controlsVisible.value = true
+    if (controlsHideTimer) clearTimeout(controlsHideTimer)
+  }
+}
+
+function onStageClick() {
+  if (suppressNextTap) {
+    suppressNextTap = false
+    return
+  }
+  if (rateMenuOpen.value) {
+    rateMenuOpen.value = false
+    return
+  }
+  if (phase.value === 'ready' || phase.value === 'paused') {
+    playVideoNow()
+    return
+  }
+  if (phase.value === 'playing' || phase.value === 'buffering') {
+    controlsVisible.value = !controlsVisible.value
+    if (controlsVisible.value) scheduleHideControls()
+  }
 }
 
 function applyPlaybackRate(rate: number) {
   currentRate.value = rate
   rateMenuOpen.value = false
-  if (!player) return
-  player.playbackRate = rate
-  const media = (player as unknown as { media?: HTMLMediaElement }).media
-  if (media) {
-    media.defaultPlaybackRate = rate
-    media.playbackRate = rate
+  const el = videoRef.value
+  if (el) {
+    el.defaultPlaybackRate = rate
+    el.playbackRate = rate
   }
+  scheduleHideControls()
 }
 
-async function mountPlayer(streamUrl: string, seq: number, position = 0, playing = false, hls = false) {
-  if (seq !== runSeq) return
-  destroyPlayer()
-  activeStreamUrl = streamUrl
-  firstFrame.value = false
-  streamReady.value = true
-  errorText.value = ''
-  currentRate.value = 1
-  rateMenuOpen.value = false
-  await nextTick()
-  if (seq !== runSeq || !containerRef.value) return
-  const useNativeHls = hls && supportsNativeHls()
-  const shouldAutoplay = playing && position <= 0 && !isIosWebKit
-  player = new Player({
-    el: containerRef.value,
-    url: hls && !useNativeHls ? '' : streamUrl,
-    playsinline: true,
-    preload: isIosWebKit ? 'metadata' : 'auto',
-    // The preview shell supplies the viewport; fluid mode forces a 16:9 box.
-    fluid: false,
-    width: '100%',
-    height: '100%',
-    videoFillMode: 'contain',
-    ...(posterUrl.value ? { poster: posterUrl.value } : {}),
-    autoplay: shouldAutoplay,
-    defaultPlaybackRate: 1,
-    // 关闭 xgplayer 内置倍速与内置长按倍速，统一由移动端触控倍速胶囊和手势层控制，彻底避免默认 2x 与冲突
-    playbackRate: false,
-    mobile: {
-      disablePress: true,
-      gestureX: false,
-      gestureY: false,
-    },
-    download: false,
-    lang: 'zh-cn',
-  })
-  const instance = player
-  const clockMedia = instance.media as HTMLVideoElement
-  if (clockMedia) disposeClock = monitorPlaybackClock(clockMedia, reason => {
-    if (player !== instance || seq !== runSeq || (compatibilityStarted && activeAsset === 'ORIGINAL')) return
-    if (reason === 'media' && activeAsset === 'ORIGINAL') {
-      compatibilityPlaying = true
-      console.debug('[video] buffered playback clock stalled; preparing compatibility stream')
-      void beginTranscode(seq)
-    } else {
-      console.debug('[video] playback clock stalled:', reason)
-      void playbackSession?.recover(reason)
-    }
-  })
-  let savedResumePosition: number | null = null
-  let resumePromptEvaluated = false
-  const updateResumePrompt = () => {
-    if (player !== instance || seq !== runSeq || savedResumePosition === null || resumePromptEvaluated) return
-    const duration = Number(instance.duration)
-    if (!Number.isFinite(duration) || duration <= 0) return
-    resumePromptEvaluated = true
-    if (shouldPromptResume('VIDEO', savedResumePosition, duration))
-      resumePromptSec.value = savedResumePosition
-  }
-  player.on('loadedmetadata', updateResumePrompt)
-  player.on('durationchange', updateResumePrompt)
-  if (hls && !useNativeHls) instance.handleSource = false
-  const startedAt = performance.now()
-  const markReady = () => {
-    if (player !== instance || seq !== runSeq) return
-    loading.value = false
-    playbackSession?.ready()
-  }
-  player.on('loadedmetadata', () => {
-    if (player !== instance || seq !== runSeq) return
-    console.debug('[video] metadata ms', Math.round(performance.now() - startedAt))
-    // On iOS WKWebView, preload="auto" is throttled while paused, so canplay may not fire
-    // until user interaction. Valid metadata proves the stream is reachable and decodable.
-    if (isIosWebKit && !shouldAutoplay) {
-      markReady()
-    }
-  })
-  player.on('play', () => { if (player === instance) compatibilityPlaying = true })
-  player.on('playing', () => {
-    if (player === instance) {
-      firstFrame.value = true
-      markReady()
-      console.debug('[video] playing ms', Math.round(performance.now() - startedAt))
-    }
-  })
-  const markPlayable = () => {
-    if (player !== instance || seq !== runSeq) return
-    if (!firstFrame.value) console.debug('[video] first frame ms', Math.round(performance.now() - startedAt))
-    firstFrame.value = true
-    markReady()
-  }
-  // loadeddata signals the first decoded sample. Waiting for canplaythrough would
-  // cause short/slow videos to buffer much more than is needed for the first frame.
-  player.on('loadeddata', markPlayable)
-  player.on('canplay', markPlayable)
-  player.on('progress', () => {
-    if (player === instance) playbackSession?.progress()
-  })
-  player.on('error', () => {
-    if (player !== instance) return
-    const media = (instance as unknown as { media?: HTMLMediaElement }).media
-    // HTMLMediaElement error 2 is a transport failure, not an unsupported codec.
-    originalNetworkFailed = media?.error?.code === 2
-    void playbackSession?.recover(originalNetworkFailed ? 'network' : 'media')
-  })
-  player.once('loadedmetadata', () => {
-    if (player !== instance) return
-    if (position > 0) instance.currentTime = position
-    if (playing && !isIosWebKit) void instance.play()?.catch(() => undefined)
-  })
-  const enforceInitialRate = () => {
-    if (!player || speedBoosting) return
-    const media = (player as unknown as { media?: HTMLMediaElement }).media
-    if (media) {
-      media.defaultPlaybackRate = currentRate.value
-      if (media.playbackRate !== currentRate.value) {
-        media.playbackRate = currentRate.value
-      }
-    }
-    if (player.playbackRate !== currentRate.value) {
-      player.playbackRate = currentRate.value
-    }
-  }
-  player.on('ready', enforceInitialRate)
-  player.on('loadedmetadata', enforceInitialRate)
-  player.on('canplay', enforceInitialRate)
-  player.on('play', enforceInitialRate)
-  player.on('ratechange', () => {
-    if (!player || speedBoosting) return
-    const media = (player as unknown as { media?: HTMLMediaElement }).media
-    const actual = Number(media?.playbackRate ?? player.playbackRate)
-    if (Number.isFinite(actual) && actual > 0) {
-      currentRate.value = actual
-    }
-  })
-  player.on('timeupdate', () => {
-    if (!player) return
-    const sec = Number(player.currentTime)
-    const media = containerRef.value?.querySelector('video')
-    if (
-      activeAsset === 'ORIGINAL' &&
-      sec >= 2 &&
-      media &&
-      media.readyState >= 2 &&
-      !hasDecodedVideoFrame(media)
-    ) {
-      void beginTranscode(seq)
-      return
-    }
-    if (Number.isFinite(sec) && sec >= 1) {
-      progressReporter.report(sec)
-    }
-  })
-  player.on('pause', () => {
-    if (player === instance) compatibilityPlaying = false
-    progressReporter.flush()
-  })
-  void mobileDriveApi
-    .getProgress(props.node.spaceId, props.node.id)
-    .then((saved) => {
-      if (seq !== runSeq || player !== instance || !saved || saved.progressType !== 'VIDEO') return
-      savedResumePosition = saved.positionValue
-      updateResumePrompt()
-    })
-    .catch(() => undefined)
-  if (nativePlayerAvailable) {
-    player.on('fullscreen_change', (isFull: boolean) => {
-      if (isFull && player === instance) {
-        try { instance.exitFullscreen() } catch { /* ignore */ }
-        void launchNativePlayback(seq)
-      }
-    })
-  }
-  if (hls && !useNativeHls) {
-    const media = instance.media as HTMLVideoElement
-    const dispose = await attachHlsPlayback(media, streamUrl, (reason) => {
-      if (player === instance) void playbackSession?.recover(reason)
-    })
-    if (seq !== runSeq || player !== instance) dispose()
-    else disposeHls = dispose
-  }
-}
-
-function onPlayerFullscreenTrigger(e: Event) {
-  if (!nativePlayerAvailable) return
-  const target = e.target as HTMLElement | null
-  if (target?.closest('.xgplayer-fullscreen, xg-fullscreen, .xgplayer-cssfullscreen')) {
-    if (e.cancelable) e.preventDefault()
-    e.stopPropagation()
-    void launchNativePlayback()
-  }
+function resumeVideoFromSaved() {
+  const el = videoRef.value
+  if (!el || resumePromptSec.value === null) return
+  el.currentTime = resumePromptSec.value
+  currentTime.value = resumePromptSec.value
+  resumePromptSec.value = null
+  playVideoNow()
 }
 
 async function launchNativePlayback(seq = runSeq, forceProxy = false) {
   if (!nativePlayerAvailable || launchingNative.value || seq !== runSeq) return
   launchingNative.value = true
-  const startPos = player ? Number(player.currentTime || 0) : nativeSavedPosition
+  const el = videoRef.value
+  const startPos = el ? Number(el.currentTime || 0) : currentTime.value
   const rate = currentRate.value || 1
-  if (player && !player.paused) {
-    try { player.pause() } catch { /* ignore */ }
+  if (el && !el.paused) {
+    try { el.pause() } catch { /* ignore */ }
   }
   try {
     const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
@@ -405,9 +670,12 @@ async function launchNativePlayback(seq = runSeq, forceProxy = false) {
     })
     if (seq !== runSeq) return
     if (result.currentTime >= 1) {
-      nativeSavedPosition = result.ended ? 0 : result.currentTime
-      if (player && !result.ended) player.currentTime = result.currentTime
-      void mobileDriveApi.saveProgress(props.node.spaceId, props.node.id, 'VIDEO', nativeSavedPosition).catch(() => undefined)
+      const nextPos = result.ended ? 0 : result.currentTime
+      currentTime.value = nextPos
+      if (el && !result.ended) {
+        try { el.currentTime = nextPos } catch { /* ignore */ }
+      }
+      void mobileDriveApi.saveProgress(props.node.spaceId, props.node.id, 'VIDEO', nextPos).catch(() => undefined)
     }
     if (result.failed) {
       if (mode === 'DIRECT' && fallbackAllowed && !forceProxy) {
@@ -417,459 +685,390 @@ async function launchNativePlayback(seq = runSeq, forceProxy = false) {
         return
       }
       if (activeAsset === 'ORIGINAL') {
-        await beginTranscode(seq)
+        await startPlaybackFlow(true, startPos, true)
         return
       }
     }
+    if (phase.value === 'playing') phase.value = 'paused'
+    controlsVisible.value = true
   } catch {
-    // Silent: inline player remains available if native presentation cannot open.
+    // Keep inline player usable if native player cannot present.
   } finally {
     launchingNative.value = false
   }
 }
 
-async function startPlayback(assetType: VideoAssetType, seq: number) {
-  playbackSession?.dispose()
-  activeAsset = assetType
-  const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-  playbackSession = createMediaPlaybackSession({
-    requestAddress: (forceProxy) =>
-      mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
-        versionId,
-        assetType,
-        forceProxy,
-      }),
-    applyAddress: async (address, position, playing) => {
-      if (seq === runSeq) {
-        activeStreamUrl = address.streamUrl
-        activeStreamMode = address.mode
-        activeProxyFallbackAllowed = Boolean(address.proxyFallbackAllowed)
-      }
-      if (seq === runSeq && address.assetType && address.assetType !== 'ORIGINAL') {
-        activeAsset = address.assetType
-        compatibilityStarted = true
-        if (probeTimer) clearTimeout(probeTimer)
-      }
-      if (seq === runSeq)
-        await mountPlayer(address.streamUrl, seq, position, playing, address.assetType === 'VIDEO_HLS')
-    },
-    getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
-    isPlaying: () => (player ? !player.paused || (compatibilityStarted && compatibilityPlaying) : compatibilityPlaying),
-    proxyBeforeStartupFallback: true,
-    directStartupMs: 8000,
-    onStartupTimeout: () => {
-      if (seq !== runSeq) return
-      if (activeAsset === 'ORIGINAL' && !originalNetworkFailed) void beginTranscode(seq)
-      else void playbackSession?.recover('timeout')
-    },
-    onFailure: (_message, reason) => {
-      if (seq !== runSeq) return
-      if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL' && reason === 'media') {
-        void beginTranscode(seq)
-      } else {
-        destroyPlayer()
-        errorText.value = '暂时无法播放'
-        loading.value = false
-      }
-    },
-  })
-  await playbackSession.start()
-}
-
-async function beginTranscode(seq: number) {
-  if (seq !== runSeq || compatibilityStarted) return
-  compatibilityStarted = true
-  compatibilityPosition = Number(player?.currentTime || 0)
-  compatibilityPlaying = player ? (!player.paused || compatibilityPlaying) : compatibilityPlaying
-  if (probeTimer) clearTimeout(probeTimer)
-  playbackSession?.dispose()
-  errorText.value = ''
-  loading.value = true
-  await pollTranscode(seq)
-}
-
-async function pollProbe(seq: number) {
-  if (compatibilityStarted || seq !== runSeq) return
-  try {
-    const result = await mobileDriveApi.videoProbe(
-      props.node.spaceId,
-      props.node.id,
-      props.versionId ?? props.node.currentVersionId ?? undefined,
-    )
-    if (seq !== runSeq) return
-    if (result.status === 'PENDING' || result.status === 'PROCESSING') {
-      probeTimer = setTimeout(() => {
-        void pollProbe(seq)
-      }, 2500)
-    } else if (!nativePlayerAvailable && isQuickTimeVideo(props.node.name, props.node.mimeType) &&
-      (result.status === 'READY' || result.strategy !== 'UNKNOWN')) {
-      // Non-iOS WebViews often cannot decode QuickTime/HEVC MOV directly; normalize the container.
-      if (!player || Number(player.currentTime) < 0.5 || player.paused) await beginTranscode(seq)
-    } else if (needsVideoCompatibility(result, containerRef.value?.querySelector('video'))) {
-      await beginTranscode(seq)
-    }
-  } catch {
-    /* The original video can play even when probing is unavailable. */
-  }
-}
-
-function resumeVideoFromSaved() {
-  if (!player || resumePromptSec.value === null) return
-  player.currentTime = resumePromptSec.value
-  resumePromptSec.value = null
-  void player.play()
-}
-
-async function pollTranscode(seq: number) {
-  clearPoll()
-  try {
-    const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    let asset: VideoStreamState | PreviewAsset
-    if (progressiveVideo.value) {
-      try {
-        asset = await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId)
-      } catch (err) {
-        const status = (err as { httpStatus?: number; code?: number })?.httpStatus
-        if (!isConflictError(err) && status !== 404) throw err
-        if (seq !== runSeq) return
-        progressiveVideo.value = false
-        asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-      }
-    } else {
-      asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-    }
-    if (seq !== runSeq) return
-    transcodeAsset.value = asset
-    if (asset.status === 'READY' || asset.status === 'PLAYABLE') {
-      const target = progressiveVideo.value ? 'VIDEO_HLS' : 'VIDEO_MP4'
-      if (activeAsset !== target) {
-        compatibilityPosition = Number(player?.currentTime ?? compatibilityPosition)
-        compatibilityPlaying = player ? !player.paused || compatibilityPlaying : compatibilityPlaying
-        await startPlayback(target, seq)
-      }
-      loading.value = false
-      if (asset.status === 'PLAYABLE') pollTimer = setTimeout(() => void pollTranscode(seq), 3000)
-    } else if (asset.status === 'PENDING' || asset.status === 'PROCESSING') {
-      pollTimer = setTimeout(() => void pollTranscode(seq), 500)
-    } else {
-      if (progressiveVideo.value) {
-        progressiveVideo.value = false
-        await pollTranscode(seq)
-        return
-      }
-      playbackSession?.dispose()
-      destroyPlayer()
-      errorText.value = '暂时无法播放'
-      loading.value = false
-    }
-  } catch {
-    if (seq !== runSeq) return
-    loading.value = false
-    errorText.value = '暂时无法播放'
-  }
-}
-
-async function startVideoFlow(bypassCellular = false) {
-  const seq = ++runSeq
-  playbackSession?.dispose()
-  if (probeTimer) clearTimeout(probeTimer)
-  compatibilityStarted = false
-  compatibilityPosition = 0
-  compatibilityPlaying = !isIosWebKit
-  firstFrame.value = false
-  originalNetworkFailed = false
-  activeStreamUrl = ''
-  activeStreamMode = undefined
-  activeProxyFallbackAllowed = false
-  nativeSavedPosition = 0
-  progressiveVideo.value = preferProgressiveVideo
-  destroyPlayer()
-  progressNode = { spaceId: props.node.spaceId, id: props.node.id }
-  errorText.value = ''
-  transcodeAsset.value = null
-
-  if (!bypassCellular && shouldWarnVideoOnNetwork(networkPrefs, networkStatus)) {
-    needsCellularConfirm.value = true
-    loading.value = false
+function handleFullscreen() {
+  rateMenuOpen.value = false
+  if (nativePlayerAvailable) {
+    void launchNativePlayback()
     return
   }
+  const el = videoRef.value as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+  if (!el) return
+  if (typeof el.requestFullscreen === 'function') {
+    void el.requestFullscreen().catch(() => undefined)
+  } else if (typeof el.webkitEnterFullscreen === 'function') {
+    el.webkitEnterFullscreen()
+  }
+}
 
-  needsCellularConfirm.value = false
-  loading.value = true
-  if (!posterUrl.value) void loadPoster(seq)
+// Mid-playback HTMLVideoElement event handlers
+function onVideoPlaying() {
+  if (phase.value === 'loading') return
+  firstFrame.value = true
+  phase.value = 'playing'
+  scheduleHideControls()
+}
 
-  try {
-    await startPlayback('ORIGINAL', seq)
-    if (seq === runSeq && activeAsset === 'ORIGINAL' && !compatibilityStarted) {
-      if (!nativePlayerAvailable && progressiveVideo.value && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
-        // Start generating compatibility segments silently on non-iOS clients.
-        void mobileDriveApi.videoSession(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
-          .then(asset => {
-            if (seq === runSeq && !compatibilityStarted && (asset.status === 'PLAYABLE' || asset.status === 'READY') && (!player || Number(player.currentTime) < 0.5)) void beginTranscode(seq)
-          }).catch(() => undefined)
-      }
-      void pollProbe(seq)
+function onVideoWaiting() {
+  if (phase.value === 'playing') {
+    phase.value = 'buffering'
+  }
+}
+
+function onVideoCanPlay() {
+  if (phase.value === 'buffering' && videoRef.value && !videoRef.value.paused) {
+    phase.value = 'playing'
+    scheduleHideControls()
+  }
+}
+
+function onVideoPause() {
+  progressReporter.flush()
+  if (phase.value === 'playing' || phase.value === 'buffering') {
+    phase.value = 'paused'
+    controlsVisible.value = true
+    if (controlsHideTimer) clearTimeout(controlsHideTimer)
+  }
+}
+
+function onVideoEnded() {
+  progressReporter.flush()
+  phase.value = 'paused'
+  controlsVisible.value = true
+  if (controlsHideTimer) clearTimeout(controlsHideTimer)
+}
+
+function onVideoTimeUpdate() {
+  const el = videoRef.value
+  if (!el || scrubbing.value) return
+  const sec = Number(el.currentTime)
+  if (Number.isFinite(sec)) {
+    currentTime.value = sec
+    if (sec >= 1) progressReporter.report(sec)
+  }
+  if (Number.isFinite(el.duration) && el.duration > 0) {
+    duration.value = el.duration
+  }
+  updateBuffered(el)
+}
+
+function onVideoProgress() {
+  if (videoRef.value) updateBuffered(videoRef.value)
+}
+
+function updateBuffered(el: HTMLVideoElement) {
+  if (!el.buffered.length) return
+  const now = el.currentTime
+  for (let i = 0; i < el.buffered.length; i++) {
+    if (el.buffered.start(i) <= now + 0.5 && el.buffered.end(i) >= now) {
+      bufferedEnd.value = el.buffered.end(i)
+      return
     }
-  } catch {
+  }
+  bufferedEnd.value = el.buffered.end(el.buffered.length - 1)
+}
+
+async function recoverMidPlaybackError() {
+  if (phase.value === 'loading' || phase.value === 'error' || phase.value === 'idle') return
+  const seq = runSeq
+  const resumePos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
+  const mediaErrCode = videoRef.value?.error?.code
+  if (midPlaybackRecovered) {
+    teardownVideo()
+    phase.value = 'error'
+    return
+  }
+  midPlaybackRecovered = true
+  phase.value = 'buffering'
+
+  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
+  if (activeAsset === 'ORIGINAL' && mediaErrCode !== 3 && mediaErrCode !== 4) {
+    outcome = await tryAssetStream('ORIGINAL', seq, resumePos, activeStreamMode === 'DIRECT' && activeProxyFallbackAllowed)
+  }
+  if (seq !== runSeq) return
+  if (outcome === 'failed') {
+    const compatAsset = await waitForCompatibleAsset(seq, false)
     if (seq !== runSeq) return
-    loading.value = false
-    errorText.value = '暂时无法播放'
+    if (compatAsset) outcome = await tryAssetStream(compatAsset, seq, resumePos, false)
+  }
+  if (seq !== runSeq) return
+  if (outcome === 'playing' || outcome === 'ready') {
+    firstFrame.value = true
+    phase.value = outcome
+    if (outcome === 'playing') scheduleHideControls()
+  } else {
+    teardownVideo()
+    phase.value = 'error'
   }
 }
 
-async function handleRetryPlayback() {
-  if (retrying.value) return
-  retrying.value = true
-  const seq = ++runSeq
-  playbackSession?.dispose()
-  if (probeTimer) clearTimeout(probeTimer)
-  destroyPlayer()
-  errorText.value = ''
-  loading.value = true
-  try {
-    if (compatibilityStarted || transcodeAsset.value?.status === 'FAILED') {
-      activeAsset = 'ORIGINAL'
-      const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-      if (progressiveVideo.value) {
-        try { await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true) }
-        catch (err) {
-          if (!isConflictError(err) && (err as { httpStatus?: number })?.httpStatus !== 404) throw err
-          progressiveVideo.value = false
-          await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-        }
-      } else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-      await pollTranscode(seq)
-    } else {
-      await startVideoFlow(true)
-    }
-  } catch {
-    if (seq === runSeq) {
-      loading.value = false
-      errorText.value = '暂时无法播放'
-    }
-  } finally {
-    retrying.value = false
-  }
+function onVideoError() {
+  if (phase.value === 'loading') return
+  void recoverMidPlaybackError()
 }
 
-watch(
-  () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId, props.node.hidden, props.privateMode] as const,
-  () => {
-    clearPoster()
-    if (!props.privateMode && !props.node.hidden && (!props.versionId || props.versionId === props.node.currentVersionId)) {
-      const poster = props.initialPreview ?? cachedNodeThumbnail(props.node)
-      if (poster) posterUrl.value = URL.createObjectURL(poster)
-    }
-    locked.value = false
-    dimOpacity.value = 0
-    void startVideoFlow(false)
-  },
-  { immediate: true },
-)
+// Progress bar touch/pointer scrubbing
+function seekRatioFromClientX(clientX: number): number {
+  const track = scrubTrackRef.value
+  if (!track) return 0
+  const rect = track.getBoundingClientRect()
+  if (rect.width <= 0) return 0
+  return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+}
 
-onBeforeUnmount(() => {
-  clearPoster()
-  playbackSession?.dispose()
-  if (probeTimer) clearTimeout(probeTimer)
-  runSeq += 1
-  destroyPlayer()
-})
+function onScrubStart(e: TouchEvent | MouseEvent) {
+  if (duration.value <= 0) return
+  scrubbing.value = true
+  if (controlsHideTimer) clearTimeout(controlsHideTimer)
+  const clientX = 'touches' in e ? e.touches[0]!.clientX : e.clientX
+  scrubPreviewTime.value = seekRatioFromClientX(clientX) * duration.value
+}
 
-// Touch gesture overlay handlers
-function onGestureTouchStart(e: TouchEvent) {
-  gestureTracking = false
-  if (locked.value || !player || e.touches.length !== 1) return
-  // 忽略点击在 xgplayer 任意控件（含中央播放键 xg-start、底部控制栏、图标、按钮）上的触控
+function onScrubMove(e: TouchEvent | MouseEvent) {
+  if (!scrubbing.value || duration.value <= 0) return
+  if ('touches' in e && e.cancelable) e.preventDefault()
+  const clientX = 'touches' in e ? e.touches[0]!.clientX : e.clientX
+  scrubPreviewTime.value = seekRatioFromClientX(clientX) * duration.value
+}
+
+function onScrubEnd() {
+  if (!scrubbing.value) return
+  scrubbing.value = false
+  const target = scrubPreviewTime.value
+  currentTime.value = target
+  if (videoRef.value && Number.isFinite(target)) {
+    try { videoRef.value.currentTime = target } catch { /* ignore */ }
+  }
+  scheduleHideControls()
+}
+
+// Long-press 2.0x boost gesture (non-interfering with horizontal swipe paging)
+function onStageTouchStart(e: TouchEvent) {
+  if (phase.value !== 'playing' || e.touches.length !== 1) return
   const target = e.target as HTMLElement | null
-  if (
-    target?.closest(
-      '.xgplayer-controls, .xgplayer-start, xg-controls, xg-start, xg-icon, .xg-options-list, .viewer-rate-menu, button',
-    )
-  ) {
-    return
-  }
-
+  if (target?.closest('button,[data-media-no-swipe]')) return
   const t = e.touches[0]!
-  gestureTracking = true
-  touchStartX = t.clientX
-  touchStartY = t.clientY
-  gestureMode = ''
-  speedBoosting = false
-
-  clearLongPress()
-  // 在 window 捕获阶段监听抬起/取消，防止子元素隐藏或 stopPropagation 导致长按定时器泄漏
-  window.addEventListener('touchend', onGestureTouchEnd, true)
-  window.addEventListener('touchcancel', onGestureTouchEnd, true)
-
+  pressTracking = true
+  pressStartX = t.clientX
+  pressStartY = t.clientY
+  window.addEventListener('touchend', onStageTouchEnd, true)
+  window.addEventListener('touchcancel', onStageTouchEnd, true)
   longPressTimer = setTimeout(() => {
-    if (!player || player.paused || gestureMode) return
+    if (!pressTracking || phase.value !== 'playing' || !videoRef.value) return
     speedBoosting = true
+    suppressNextTap = true
     prevRate = currentRate.value || 1
-    player.playbackRate = 2
-    const media = (player as unknown as { media?: HTMLMediaElement }).media
-    if (media) media.playbackRate = 2
+    videoRef.value.playbackRate = 2
     gestureBadge.value = '2.0x 倍速播放中'
   }, 450)
 }
 
-function onGestureTouchMove(e: TouchEvent) {
-  if (!gestureTracking || locked.value || !player || e.touches.length !== 1 || speedBoosting) return
+function onStageTouchMove(e: TouchEvent) {
+  if (!pressTracking || e.touches.length !== 1) return
   const t = e.touches[0]!
-  const dx = t.clientX - touchStartX
-  const dy = t.clientY - touchStartY
-  if (!gestureMode) {
-    if (Math.hypot(dx, dy) < 12) return
+  if (Math.hypot(t.clientX - pressStartX, t.clientY - pressStartY) > 10) {
     clearLongPress()
-    if (Math.abs(dx) > Math.abs(dy)) {
-      gestureMode = 'seek'
-      gestureStartValue = Number(player.currentTime || 0)
-      seekTargetSec = gestureStartValue
-    } else if (touchStartX < window.innerWidth / 2) {
-      gestureMode = 'brightness'
-      gestureStartValue = dimOpacity.value
-    } else {
-      gestureMode = 'volume'
-      gestureStartValue = Number(player.volume ?? 1)
-    }
-  }
-
-  if (gestureMode === 'seek') {
-    const dur = Number(player.duration || 0)
-    const delta = Math.round((dx / window.innerWidth) * 90)
-    seekTargetSec = Math.min(dur || gestureStartValue + delta, Math.max(0, gestureStartValue + delta))
-    gestureBadge.value = `${formatMediaTime(seekTargetSec)} / ${formatMediaTime(dur)}`
-  } else if (gestureMode === 'brightness') {
-    // Drag up -> brighter (lower dimOpacity), drag down -> darker
-    const nextDim = Math.min(0.65, Math.max(0, gestureStartValue + dy / 280))
-    dimOpacity.value = nextDim
-    const pct = Math.round((1 - nextDim / 0.65) * 100)
-    gestureBadge.value = `亮度 ${pct}%`
-  } else if (gestureMode === 'volume') {
-    const nextVol = Math.min(1, Math.max(0, gestureStartValue - dy / 220))
-    player.volume = nextVol
-    gestureBadge.value = `音量 ${Math.round(nextVol * 100)}%`
   }
 }
 
-// Horizontal drags page the gallery directly (both paused and playing),
-// while vertical drags and the control bar remain owned by the player.
-function canPage() {
-  return !locked.value && !rateMenuOpen.value && !speedBoosting && (!gestureMode || gestureMode === 'seek')
-}
-function cancelPagingGesture() {
-  gestureTracking = false
+function onStageTouchEnd() {
   clearLongPress()
-  gestureMode = ''
-  gestureBadge.value = ''
-}
-defineExpose({ canPage, cancelPagingGesture })
-
-function onGestureTouchEnd(e?: TouchEvent) {
-  gestureTracking = false
-  clearLongPress()
-  if (speedBoosting && player) {
+  if (speedBoosting && videoRef.value) {
     speedBoosting = false
     const restore = prevRate || 1
-    player.playbackRate = restore
-    const media = (player as unknown as { media?: HTMLMediaElement }).media
-    if (media) media.playbackRate = restore
-    currentRate.value = restore
+    videoRef.value.playbackRate = restore
+    gestureBadge.value = ''
   }
-  if (gestureMode === 'seek' && player && e?.type !== 'touchcancel') {
-    player.currentTime = seekTargetSec
-  }
-  gestureMode = ''
-  gestureBadge.value = ''
 }
+
+function canPage() {
+  return !scrubbing.value && !rateMenuOpen.value && !speedBoosting
+}
+
+function cancelPagingGesture() {
+  clearLongPress()
+  if (speedBoosting && videoRef.value) {
+    speedBoosting = false
+    videoRef.value.playbackRate = prevRate || 1
+    gestureBadge.value = ''
+  }
+}
+
+defineExpose({ canPage, cancelPagingGesture })
+
+watch(
+  () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? props.node.revision, props.node.hidden, props.privateMode] as const,
+  () => {
+    void ensurePoster()
+    if (props.active) {
+      void startPlaybackFlow(false)
+    } else {
+      runSeq += 1
+      teardownVideo()
+      phase.value = 'idle'
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.active,
+  (active) => {
+    if (active) {
+      void startPlaybackFlow(false)
+    } else {
+      runSeq += 1
+      teardownVideo()
+      phase.value = 'idle'
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  runSeq += 1
+  posterSeq += 1
+  teardownVideo()
+  clearPoster()
+})
 </script>
 
 <template>
   <div
-    class="viewer-video-stage relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden"
+    class="viewer-video-stage relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black text-white overflow-hidden select-none"
+    @touchstart.passive="onStageTouchStart"
+    @touchmove.passive="onStageTouchMove"
+    @click="onStageClick"
   >
-    <img v-if="posterUrl && !firstFrame" :src="posterUrl" alt="" aria-hidden="true"
-      class="pointer-events-none absolute inset-0 z-[1] h-full w-full object-contain" />
-    <!-- 蜂窝流量提醒 -->
-    <div
-      v-if="needsCellularConfirm"
-      class="mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3 backdrop-blur"
-    >
+    <!-- 内部画布：位于顶部/底部栏安全区域内，确保封面与视频画面像素级对齐 -->
+    <div class="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+      <!-- 封面图：邻页预展与起播首帧解码前无缝承接，彻底避免黑屏闪烁 -->
+      <img
+        v-if="posterUrl"
+        :src="posterUrl"
+        alt=""
+        aria-hidden="true"
+        draggable="false"
+        class="viewer-video-poster pointer-events-none absolute inset-0 z-[1] h-full w-full object-contain transition-opacity duration-150"
+        :class="firstFrame ? 'opacity-0' : 'opacity-100'"
+      />
+
+      <!-- 非当前页（邻页滑动预览）仅显示轻量化封面 + 播放图标，绝不创建多余视频流 -->
+      <span
+        v-if="!active"
+        class="pointer-events-none relative z-[2] inline-flex h-14 w-14 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm"
+        aria-hidden="true"
+      >
+        <Play :size="26" class="translate-x-0.5 fill-white" />
+      </span>
+
+      <!-- 原生 HTML5 视频画面 -->
+      <video
+        v-if="active && videoMounted"
+        ref="videoRef"
+        playsinline
+        webkit-playsinline="true"
+        preload="auto"
+        disablepictureinpicture
+        controlslist="nodownload noplaybackrate noremoteplayback"
+        class="viewer-video-element relative z-[2] h-full w-full object-contain transition-opacity duration-150"
+        :class="firstFrame ? 'opacity-100' : 'opacity-0'"
+        @playing="onVideoPlaying"
+        @waiting="onVideoWaiting"
+        @canplay="onVideoCanPlay"
+        @pause="onVideoPause"
+        @ended="onVideoEnded"
+        @timeupdate="onVideoTimeUpdate"
+        @progress="onVideoProgress"
+        @error="onVideoError"
+      />
+
+      <!-- 蜂窝流量提醒 -->
       <div
-        class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300"
+        v-if="active && needsCellularConfirm"
+        class="relative z-20 mx-6 rounded-2xl border border-white/15 bg-black/75 p-5 text-center max-w-xs space-y-3 backdrop-blur"
+        @click.stop
       >
-        <WifiOff :size="20" />
+        <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
+          <WifiOff :size="20" />
+        </div>
+        <p class="text-sm font-semibold">当前处于移动网络</p>
+        <p class="text-xs text-white/75">
+          该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
+        </p>
+        <div class="flex gap-2 pt-1">
+          <IosButton block size="small" round type="primary" @click="startPlaybackFlow(true)">继续播放</IosButton>
+        </div>
       </div>
-      <p class="text-sm font-semibold">当前处于移动网络</p>
-      <p class="text-xs text-white/75">
-        该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
-      </p>
-      <div class="flex gap-2 pt-1">
-        <IosButton block size="small" round type="primary" @click="startVideoFlow(true)">继续播放</IosButton>
-      </div>
-    </div>
 
-    <!-- 加载中 -->
-    <div v-else-if="loading" class="absolute inset-0 z-10 pointer-events-none flex items-center justify-center">
-      <Loader2 :size="28" class="animate-spin text-white/80" role="status" aria-label="正在加载视频" />
-    </div>
-
-    <div
-      v-else-if="errorText || transcodeAsset?.status === 'FAILED'"
-      class="relative z-10 mx-6 rounded-2xl border border-white/15 bg-black/65 p-5 text-center max-w-xs space-y-3 backdrop-blur"
-    >
-      <p class="text-sm font-medium text-white/90">暂时无法播放</p>
-      <IosButton
-        block
-        size="small"
-        round
-        plain
-        type="primary"
-        :loading="retrying"
-        @click="handleRetryPlayback"
+      <!-- 唯一统一的加载/缓冲动效 -->
+      <div
+        v-else-if="showSingleSpinner"
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
       >
-        <span class="inline-flex items-center gap-1">
-          <RefreshCw :size="13" />
-          <span>重试</span>
+        <span class="inline-flex h-12 w-12 items-center justify-center rounded-full bg-black/50 backdrop-blur-sm">
+          <Loader2 :size="26" class="animate-spin text-white/90" role="status" aria-label="正在加载视频" />
         </span>
-      </IosButton>
-    </div>
+      </div>
 
-    <!-- xgplayer 挂载容器 + 手势控制层 -->
-    <div
-      v-show="streamReady"
-      class="viewer-video-player relative w-full flex-1 min-h-0 flex items-center justify-center transition-opacity duration-150"
-      :class="{ 'opacity-0 pointer-events-none': loading }"
-      @touchstart.passive="onGestureTouchStart"
-      @touchmove.passive="onGestureTouchMove"
-      @touchend.passive="onGestureTouchEnd"
-      @touchcancel.passive="onGestureTouchEnd"
-    >
+      <!-- 极简不可播重试卡片（仅在全部播放路径失败时出现） -->
       <div
-        ref="containerRef"
-        class="absolute inset-0 h-full w-full"
-        @touchend.capture="onPlayerFullscreenTrigger"
-        @click.capture="onPlayerFullscreenTrigger"
-      />
+        v-else-if="active && phase === 'error'"
+        class="relative z-20 mx-6 rounded-2xl border border-white/15 bg-black/70 p-5 text-center max-w-xs space-y-3 backdrop-blur"
+        @click.stop
+      >
+        <p class="text-sm font-medium text-white/90">暂时无法播放</p>
+        <IosButton
+          block
+          size="small"
+          round
+          plain
+          type="primary"
+          :loading="retrying"
+          @click="handleRetryPlayback"
+        >
+          <span class="inline-flex items-center gap-1">
+            <RefreshCw :size="13" />
+            <span>重试</span>
+          </span>
+        </IosButton>
+      </div>
 
-      <!-- 亮度调节遮罩 -->
-      <div
-        v-if="dimOpacity > 0"
-        class="pointer-events-none absolute inset-0 bg-black"
-        :style="{ opacity: dimOpacity }"
-      />
+      <!-- 中央播放/暂停键（仅在视频已就绪可播或已暂停/展示控件时出现，加载中绝不出现） -->
+      <button
+        v-if="showCenterAction"
+        type="button"
+        class="absolute z-20 inline-flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md border border-white/15 active:scale-95 transition-transform"
+        :aria-label="phase === 'playing' ? '暂停' : '播放'"
+        @click.stop="togglePlayPause"
+      >
+        <Pause v-if="phase === 'playing'" :size="28" class="fill-white" />
+        <Play v-else :size="28" class="translate-x-0.5 fill-white" />
+      </button>
 
-      <!-- 手势实时提示胶囊 -->
+      <!-- 长按倍速提示胶囊 -->
       <div
-        v-if="gestureBadge"
-        class="pointer-events-none absolute top-1/4 left-1/2 -translate-x-1/2 rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur"
+        v-if="active && gestureBadge"
+        class="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur"
       >
         {{ gestureBadge }}
       </div>
 
       <!-- 跨端播放进度接力提示 -->
       <div
-        v-if="resumePromptSec !== null"
-        class="viewer-resume-prompt absolute top-3 right-3 z-20 flex h-9 max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-xl bg-black/60 pl-3 pr-1 text-xs text-white backdrop-blur border border-white/10"
+        v-if="active && resumePromptSec !== null"
+        class="viewer-resume-prompt absolute top-3 right-3 z-20 flex h-9 max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-xl bg-black/65 pl-3 pr-1 text-xs text-white backdrop-blur border border-white/10"
         role="status"
         @click.stop
       >
@@ -891,23 +1090,57 @@ function onGestureTouchEnd(e?: TouchEvent) {
         </button>
       </div>
 
-      <!-- 防误触锁屏按钮 -->
+      <!-- 底部内嵌播放控制栏 -->
+      <div
+        v-if="showBottomControls"
+        data-media-no-swipe
+        class="viewer-video-bar absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 px-3 py-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent"
+        @click.stop
+      >
       <button
         type="button"
-        class="viewer-video-lock viewer-icon-button absolute left-4 bottom-20 z-10 bg-black/55 text-white backdrop-blur"
-        :aria-label="locked ? '解锁手势' : '锁定手势防误触'"
-        :aria-pressed="locked"
-        @click.stop="locked = !locked"
+        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15"
+        :aria-label="phase === 'playing' ? '暂停' : '播放'"
+        @click="togglePlayPause"
       >
-        <Lock v-if="locked" :size="22" />
-        <Unlock v-else :size="22" />
+        <Pause v-if="phase === 'playing'" :size="20" class="fill-white" />
+        <Play v-else :size="20" class="translate-x-0.5 fill-white" />
       </button>
 
-      <!-- 移动端触控友好倍速切换按钮与弹层 -->
-      <div class="viewer-speed-control absolute right-4 bottom-20 z-10 flex flex-col items-end gap-1.5" @click.stop>
+      <span class="shrink-0 text-[11px] font-medium text-white/85 tabular-nums w-10 text-right">
+        {{ formatMediaTime(displayedTime) }}
+      </span>
+
+      <div
+        ref="scrubTrackRef"
+        data-media-no-swipe
+        class="relative flex h-10 flex-1 items-center touch-none cursor-pointer"
+        @touchstart.stop="onScrubStart"
+        @touchmove.stop="onScrubMove"
+        @touchend.stop="onScrubEnd"
+        @touchcancel.stop="onScrubEnd"
+        @mousedown.stop="onScrubStart"
+        @mousemove.stop="onScrubMove"
+        @mouseup.stop="onScrubEnd"
+      >
+        <div class="relative h-1 w-full overflow-hidden rounded-full bg-white/25">
+          <div class="absolute inset-y-0 left-0 bg-white/40" :style="{ width: `${bufferedPercent}%` }" />
+          <div class="absolute inset-y-0 left-0 bg-white" :style="{ width: `${progressPercent}%` }" />
+        </div>
+        <span
+          class="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
+          :style="{ left: `${progressPercent}%` }"
+        />
+      </div>
+
+      <span class="shrink-0 text-[11px] font-medium text-white/70 tabular-nums w-10">
+        {{ formatMediaTime(duration) }}
+      </span>
+
+      <div class="relative shrink-0">
         <button
           type="button"
-          class="viewer-speed-button min-h-12 min-w-16 rounded-full bg-black/60 px-4 text-sm font-medium text-white backdrop-blur active:bg-black/80 tabular-nums"
+          class="inline-flex h-9 min-w-11 items-center justify-center rounded-full bg-white/10 px-2.5 text-xs font-medium text-white tabular-nums active:bg-white/20"
           aria-label="切换播放倍速"
           :aria-expanded="rateMenuOpen"
           @click="rateMenuOpen = !rateMenuOpen"
@@ -918,17 +1151,14 @@ function onGestureTouchEnd(e?: TouchEvent) {
         <Transition name="m-slide-up">
           <div
             v-if="rateMenuOpen"
-            ref="rateMenuRef"
             class="viewer-rate-menu flex flex-col rounded-2xl bg-black/90 p-1.5 text-sm text-white shadow-lg backdrop-blur border border-white/10"
           >
             <button
               v-for="r in VIDEO_RATES"
               :key="r"
               type="button"
-              class="min-h-11 min-w-20 rounded-xl px-5 py-2 text-center tabular-nums"
-              :class="
-                currentRate === r ? 'bg-primary text-primary-foreground font-semibold' : 'active:bg-white/15'
-              "
+              class="min-h-10 min-w-16 rounded-xl px-4 py-1.5 text-center tabular-nums"
+              :class="currentRate === r ? 'bg-primary text-primary-foreground font-semibold' : 'active:bg-white/15'"
               :aria-pressed="currentRate === r"
               @click="applyPlaybackRate(r)"
             >
@@ -937,6 +1167,16 @@ function onGestureTouchEnd(e?: TouchEvent) {
           </div>
         </Transition>
       </div>
+
+      <button
+        type="button"
+        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15"
+        aria-label="全屏播放"
+        @click="handleFullscreen"
+      >
+        <Maximize2 :size="19" />
+      </button>
+    </div>
     </div>
   </div>
 </template>

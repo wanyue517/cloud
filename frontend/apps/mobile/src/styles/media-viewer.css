@@ -78,6 +78,10 @@
   padding: calc(76px + var(--safe-top)) max(12px, var(--safe-right)) calc(144px + var(--safe-bottom))
     max(12px, var(--safe-left));
 }
+.viewer-video-stage {
+  padding: calc(68px + var(--safe-top)) max(0px, var(--safe-right)) calc(76px + var(--safe-bottom))
+    max(0px, var(--safe-left));
+}
 .viewer-image-canvas {
   height: 100%;
 }
@@ -104,15 +108,9 @@
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
-.viewer-video-lock { left: max(16px, var(--safe-left)); }
-.viewer-speed-control { right: max(16px, var(--safe-right)); }
-.viewer-video-lock, .viewer-speed-button { border: 1px solid #ffffff26; background: #232323b8; }
-.viewer-video-stage .xgplayer-controls {
-  min-height: 56px;
-}
-.viewer-video-stage :is(.xgplayer-play, .xgplayer-fullscreen, .xgplayer-cssfullscreen, .xgplayer-volume) {
-  min-width: 44px;
-  min-height: 44px;
+.viewer-video-bar {
+  padding-left: max(12px, var(--safe-left));
+  padding-right: max(12px, var(--safe-right));
 }
 .media-preview :focus-visible {
   outline: 2px solid var(--primary);
@@ -189,30 +187,16 @@
   }
 }
 
-/* Swipe pages: one GPU-transformed track, with one inert preview on either side. */
+/* Swipe pages: decoupled dismiss layer + monotonic GPU track with 3 live media slides. */
 .media-preview-image .media-pager,
 .media-preview-video .media-pager {
   touch-action: none;
 }
+.media-dismiss-layer { will-change: transform; transform-origin: 50% 50%; backface-visibility: hidden; }
 .media-page-track-active { will-change: transform; backface-visibility: hidden; }
-.media-page-track-dismissing .media-adjacent-page { visibility: hidden; }
-.media-adjacent-page {
-  position: absolute; inset-block: 0; left: 0; width: 100%;
-  display: flex; align-items: center; justify-content: center;
-  overflow: hidden; background: #000; pointer-events: none;
-  backface-visibility: hidden;
-}
-.media-adjacent-prev { transform: translate3d(calc(-100% - 12px), 0, 0); }
-.media-adjacent-next { transform: translate3d(calc(100% + 12px), 0, 0); }
-.media-adjacent-page img { width: 100%; height: 100%; object-fit: contain; }
-.media-adjacent-image {
-  padding: calc(76px + var(--safe-top)) max(12px, var(--safe-right)) calc(144px + var(--safe-bottom)) max(12px, var(--safe-left));
-}
 .media-adjacent-placeholder { display:flex; flex-direction:column; align-items:center; gap:12px; max-width:80%; color:#ffffff80; font-size:13px; overflow-wrap:anywhere; }
-.media-adjacent-play { position:absolute; display:grid; place-items:center; width:60px; height:60px; border-radius:50%; background:#0008; color:white; }
-@media (orientation:landscape) and (max-height:500px) { .media-adjacent-image { padding-bottom:calc(84px + var(--safe-bottom)); } }
 
-/* The three real image windows retain their identity across selection. */
+/* The unified 3-slide window retains component identity and monotonic offsets across swipes. */
 .media-image-page { position:absolute; inset-block:0; left:0; width:100%; display:flex; flex-direction:column; min-height:0; backface-visibility:hidden; }
 .media-image-page-neighbor { pointer-events:none; }
 .media-page-track-dismissing .media-image-page-neighbor { visibility:hidden; }

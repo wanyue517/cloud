@@ -36,6 +36,15 @@ const busyAction = ref(false)
 const dateGroups = computed(() => groupTimelineByDate(items.value))
 
 const allPreviewNodes = computed<DriveNode[]>(() => items.value.map(toDriveNode))
+const driveNodeById = computed(() => {
+  const map = new Map<string, DriveNode>()
+  for (const node of allPreviewNodes.value) map.set(`${node.spaceId}:${node.id}`, node)
+  return map
+})
+
+function nodeForItem(item: TimelineMediaItem): DriveNode {
+  return driveNodeById.value.get(`${item.spaceId}:${item.id}`) ?? toDriveNode(item)
+}
 
 function toDriveNode(item: TimelineMediaItem): DriveNode {
   return {
@@ -123,7 +132,7 @@ function handleItemClick(item: TimelineMediaItem) {
     toggleSelect(item.id)
     return
   }
-  previewNode.value = toDriveNode(item)
+  previewNode.value = nodeForItem(item)
 }
 
 async function handleBatchDownload() {
@@ -269,7 +278,7 @@ onMounted(() => {
               class="relative aspect-square overflow-hidden rounded-lg bg-muted active:opacity-85"
               @click="handleItemClick(item)"
             >
-              <NodeThumb :node="toDriveNode(item)" variant="grid" class="!w-full !h-full" />
+              <NodeThumb :node="nodeForItem(item)" variant="grid" class="!w-full !h-full" />
 
               <!-- 实况照片标志 -->
               <span
@@ -353,7 +362,6 @@ onMounted(() => {
 
     <!-- 沉浸式全屏媒体预览 -->
     <ManagedMediaPreview
-      v-if="previewNode"
       :open="Boolean(previewNode)"
       :node="previewNode"
       :siblings="allPreviewNodes"

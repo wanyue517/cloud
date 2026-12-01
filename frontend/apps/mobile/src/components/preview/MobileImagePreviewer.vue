@@ -220,9 +220,24 @@ function clampOffsets(nextScale: number, rawX: number, rawY: number): [number, n
   if (!stage || !img) return [rawX, rawY]
   const stageW = stage.clientWidth
   const stageH = stage.clientHeight
+  const boxW = img.offsetWidth || stageW
+  const boxH = img.offsetHeight || stageH
+  let renderedW = boxW
+  let renderedH = boxH
+  if (img.naturalWidth > 0 && img.naturalHeight > 0 && boxW > 0 && boxH > 0) {
+    const ratio = img.naturalWidth / img.naturalHeight
+    const boxRatio = boxW / boxH
+    if (ratio > boxRatio) {
+      renderedW = boxW
+      renderedH = boxW / ratio
+    } else {
+      renderedH = boxH
+      renderedW = boxH * ratio
+    }
+  }
   const rotated = Math.abs(rotateDeg.value % 180) === 90
-  const baseW = rotated ? img.offsetHeight : img.offsetWidth
-  const baseH = rotated ? img.offsetWidth : img.offsetHeight
+  const baseW = rotated ? renderedH : renderedW
+  const baseH = rotated ? renderedW : renderedH
   const maxX = Math.max(0, (baseW * nextScale - stageW) / 2)
   const maxY = Math.max(0, (baseH * nextScale - stageH) / 2)
   return [Math.min(maxX, Math.max(-maxX, rawX)), Math.min(maxY, Math.max(-maxY, rawY))]
@@ -582,7 +597,7 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
           :data-current-image="url === imageUrl ? '' : undefined"
           :data-pending-image="url === pendingUrl ? '' : undefined"
           :alt="props.node.name"
-          class="viewer-image-layer max-h-full max-w-full object-contain will-change-transform"
+          class="viewer-image-layer h-full w-full object-contain will-change-transform"
           :class="{
             'viewer-image-settle': !isInteracting,
             'viewer-image-retiring': url === retiringUrl,

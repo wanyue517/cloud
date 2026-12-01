@@ -230,11 +230,15 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   assert.match(shell, /mediaSiblings[\s\S]*mediaKindOf\(n\)\s*!==\s*''/)
 
   const video = read('../src/components/preview/MobileVideoPreviewer.vue')
-  for (const forbidden of ['轻点使用原生播放器播放', '解码失败', '兼容转码', '重试转码', '使用原生播放器']) {
-    assert.equal(video.includes(forbidden), false, `MobileVideoPreviewer should not expose "${forbidden}"`)
+  for (const forbidden of ['轻点使用原生播放器播放', '解码失败', '兼容转码', '重试转码', '使用原生播放器', 'xgplayer']) {
+    assert.equal(video.includes(forbidden), false, `MobileVideoPreviewer should not include "${forbidden}"`)
   }
-  assert.match(video, /onPlayerFullscreenTrigger/)
+  assert.match(video, /handleFullscreen/)
   assert.match(video, /launchNativePlayback/)
+  assert.match(video, /waitForPlayable/)
+
+  assert.match(shell, /mediaSlides/)
+  assert.match(shell, /trackOffsetForIndex/)
 
   const lifecycle = read('../src/native/lifecycle.ts')
   assert.match(lifecycle, /if\s*\(!isNativeApp\(\)/)
