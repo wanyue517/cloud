@@ -217,3 +217,36 @@ test('preview cache separates original and screen, excludes private/hidden and s
   cache.clear()
   assert.equal(cache.get(original), undefined)
 })
+
+test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video errors, iOS privacy guard, live badge', () => {
+  const fs = require('node:fs')
+  const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8')
+
+  const shell = read('../src/components/preview/MobilePreviewShell.vue')
+  assert.equal(shell.includes('media-image-navigation'), false)
+  assert.equal(shell.includes('media-video-swipe-bar'), false)
+  assert.equal(shell.includes('上一张'), false)
+  assert.equal(shell.includes('下一个视频'), false)
+  assert.match(shell, /mediaSiblings[\s\S]*mediaKindOf\(n\)\s*!==\s*''/)
+
+  const video = read('../src/components/preview/MobileVideoPreviewer.vue')
+  for (const forbidden of ['轻点使用原生播放器播放', '解码失败', '兼容转码', '重试转码', '使用原生播放器']) {
+    assert.equal(video.includes(forbidden), false, `MobileVideoPreviewer should not expose "${forbidden}"`)
+  }
+  assert.match(video, /onPlayerFullscreenTrigger/)
+  assert.match(video, /launchNativePlayback/)
+
+  const lifecycle = read('../src/native/lifecycle.ts')
+  assert.match(lifecycle, /if\s*\(!isNativeApp\(\)/)
+
+  const security = read('../src/components/common/AppSecurityOverlay.vue')
+  assert.match(security, /privacyBlurActive\.value\s*=\s*false/)
+
+  const liveOverlay = read('../../../packages/ui/src/components/LivePhotoOverlay.vue')
+  assert.match(liveOverlay, /<span>实况<\/span>/)
+  assert.equal(liveOverlay.includes('实况处理失败'), false)
+
+  const photos = read('../src/views/photos/index.vue')
+  assert.match(photos, /item\.livePhoto/)
+  assert.match(photos, /<span>实况<\/span>/)
+})

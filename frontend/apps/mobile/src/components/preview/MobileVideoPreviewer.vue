@@ -2,12 +2,11 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { cachedNodeThumbnail } from '@/lib/thumb-cache'
 import IosButton from '@/components/ios/IosButton.vue'
-import { showToast } from '@/lib/feedback'
 import { smoothScrollTo } from '@/lib/motion'
-import { Loader2, Lock, Maximize2, Play, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
+import { Loader2, Lock, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
 import Player from 'xgplayer'
 import 'xgplayer/dist/index.min.css'
-import { isConflictError, normalizeErrorMessage } from '@repo/drive-core/errors'
+import { isConflictError } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
 import {
@@ -57,7 +56,6 @@ const nativePlayerAvailable = supportsNativeVideoPlayer()
 const isIosWebKit =
   getNativePlatform() === 'ios' ||
   (typeof navigator !== 'undefined' && /iP(hone|ad|od)/i.test(navigator.userAgent))
-const nativeDirectReady = ref(false)
 const launchingNative = ref(false)
 let activeStreamUrl = ''
 let activeStreamMode: 'DIRECT' | 'PROXY' | undefined
@@ -345,6 +343,14 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
       updateResumePrompt()
     })
     .catch(() => undefined)
+  if (nativePlayerAvailable) {
+    player.on('fullscreen_change', (isFull: boolean) => {
+      if (isFull && player === instance) {
+        try { instance.exitFullscreen() } catch { /* ignore */ }
+        void launchNativePlayback(seq)
+      }
+    })
+  }
   if (hls && !useNativeHls) {
     const media = instance.media as HTMLVideoElement
     const dispose = await attachHlsPlayback(media, streamUrl, (reason) => {
@@ -352,6 +358,16 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
     })
     if (seq !== runSeq || player !== instance) dispose()
     else disposeHls = dispose
+  }
+}
+
+function onPlayerFullscreenTrigger(e: Event) {
+  if (!nativePlayerAvailable) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.xgplayer-fullscreen, xg-fullscreen, .xgplayer-cssfullscreen')) {
+    if (e.cancelable) e.preventDefault()
+    e.stopPropagation()
+    void launchNativePlayback()
   }
 }
 
@@ -401,15 +417,12 @@ async function launchNativePlayback(seq = runSeq, forceProxy = false) {
         return
       }
       if (activeAsset === 'ORIGINAL') {
-        nativeDirectReady.value = false
-        showToast('原生播放器不支持此编码，正在准备兼容流…')
         await beginTranscode(seq)
         return
       }
-      showToast(result.error || '原生播放器播放失败')
     }
-  } catch (err) {
-    if (seq === runSeq) showToast(normalizeErrorMessage(err, '无法打开原生播放器'))
+  } catch {
+    // Silent: inline player remains available if native presentation cannot open.
   } finally {
     launchingNative.value = false
   }
@@ -449,13 +462,13 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
       if (activeAsset === 'ORIGINAL' && !originalNetworkFailed) void beginTranscode(seq)
       else void playbackSession?.recover('timeout')
     },
-    onFailure: (message, reason) => {
+    onFailure: (_message, reason) => {
       if (seq !== runSeq) return
       if (assetType === 'ORIGINAL' && activeAsset === 'ORIGINAL' && reason === 'media') {
         void beginTranscode(seq)
       } else {
         destroyPlayer()
-        errorText.value = message
+        errorText.value = '暂时无法播放'
         loading.value = false
       }
     },
@@ -546,13 +559,13 @@ async function pollTranscode(seq: number) {
       }
       playbackSession?.dispose()
       destroyPlayer()
-      errorText.value = asset.errorMessage || '视频处理失败，请重试'
+      errorText.value = '暂时无法播放'
       loading.value = false
     }
-  } catch (err) {
+  } catch {
     if (seq !== runSeq) return
     loading.value = false
-    errorText.value = normalizeErrorMessage(err, '获取视频转码状态失败')
+    errorText.value = '暂时无法播放'
   }
 }
 
@@ -565,7 +578,6 @@ async function startVideoFlow(bypassCellular = false) {
   compatibilityPlaying = !isIosWebKit
   firstFrame.value = false
   originalNetworkFailed = false
-  nativeDirectReady.value = false
   activeStreamUrl = ''
   activeStreamMode = undefined
   activeProxyFallbackAllowed = false
@@ -586,37 +598,11 @@ async function startVideoFlow(bypassCellular = false) {
   loading.value = true
   if (!posterUrl.value) void loadPoster(seq)
 
-  // On native iOS, QuickTime MOV (HEVC / HDR / Dolby Vision / VFR) plays instantaneously
-  // via AVPlayerViewController with 0% server transcode cost and zero WKWebView timeline stalls.
-  if (nativePlayerAvailable && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
-    activeAsset = 'ORIGINAL'
-    nativeDirectReady.value = true
-    loading.value = false
-    const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    void mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, { versionId, assetType: 'ORIGINAL' })
-      .then((ticket) => {
-        if (seq !== runSeq) return
-        activeStreamUrl = ticket.streamUrl
-        activeStreamMode = ticket.mode
-        activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
-        if (ticket.assetType && ticket.assetType !== 'ORIGINAL') activeAsset = ticket.assetType
-      })
-      .catch(() => undefined)
-    void mobileDriveApi.getProgress(props.node.spaceId, props.node.id)
-      .then((saved) => {
-        if (seq === runSeq && saved && saved.progressType === 'VIDEO' && saved.positionValue >= 5) {
-          nativeSavedPosition = saved.positionValue
-        }
-      })
-      .catch(() => undefined)
-    return
-  }
-
   try {
     await startPlayback('ORIGINAL', seq)
     if (seq === runSeq && activeAsset === 'ORIGINAL' && !compatibilityStarted) {
       if (!nativePlayerAvailable && progressiveVideo.value && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
-        // Start generating compatibility segments while the original buffers on non-iOS clients.
+        // Start generating compatibility segments silently on non-iOS clients.
         void mobileDriveApi.videoSession(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
           .then(asset => {
             if (seq === runSeq && !compatibilityStarted && (asset.status === 'PLAYABLE' || asset.status === 'READY') && (!player || Number(player.currentTime) < 0.5)) void beginTranscode(seq)
@@ -624,14 +610,14 @@ async function startVideoFlow(bypassCellular = false) {
       }
       void pollProbe(seq)
     }
-  } catch (err) {
+  } catch {
     if (seq !== runSeq) return
     loading.value = false
-    errorText.value = normalizeErrorMessage(err, '视频加载失败')
+    errorText.value = '暂时无法播放'
   }
 }
 
-async function handleRetryTranscode() {
+async function handleRetryPlayback() {
   if (retrying.value) return
   retrying.value = true
   const seq = ++runSeq
@@ -639,20 +625,28 @@ async function handleRetryTranscode() {
   if (probeTimer) clearTimeout(probeTimer)
   destroyPlayer()
   errorText.value = ''
+  loading.value = true
   try {
-    activeAsset = 'ORIGINAL'
-    const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    if (progressiveVideo.value) {
-      try { await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true) }
-      catch (err) {
-        if (!isConflictError(err) && (err as { httpStatus?: number })?.httpStatus !== 404) throw err
-        progressiveVideo.value = false
-        await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-      }
-    } else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-    await pollTranscode(seq)
-  } catch (err) {
-    showToast(normalizeErrorMessage(err, '重试播放失败'))
+    if (compatibilityStarted || transcodeAsset.value?.status === 'FAILED') {
+      activeAsset = 'ORIGINAL'
+      const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+      if (progressiveVideo.value) {
+        try { await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, true) }
+        catch (err) {
+          if (!isConflictError(err) && (err as { httpStatus?: number })?.httpStatus !== 404) throw err
+          progressiveVideo.value = false
+          await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+        }
+      } else await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+      await pollTranscode(seq)
+    } else {
+      await startVideoFlow(true)
+    }
+  } catch {
+    if (seq === runSeq) {
+      loading.value = false
+      errorText.value = '暂时无法播放'
+    }
   } finally {
     retrying.value = false
   }
@@ -757,11 +751,10 @@ function onGestureTouchMove(e: TouchEvent) {
   }
 }
 
-// When paused, horizontal drags may page the gallery. Playing video retains
-// the full original gesture surface; its dedicated strip is always available.
+// Horizontal drags page the gallery directly (both paused and playing),
+// while vertical drags and the control bar remain owned by the player.
 function canPage() {
-  if (nativeDirectReady.value) return !launchingNative.value
-  return !locked.value && !rateMenuOpen.value && !speedBoosting && !gestureMode && (!player || player.paused)
+  return !locked.value && !rateMenuOpen.value && !speedBoosting && (!gestureMode || gestureMode === 'seek')
 }
 function cancelPagingGesture() {
   gestureTracking = false
@@ -815,70 +808,30 @@ function onGestureTouchEnd(e?: TouchEvent) {
       </div>
     </div>
 
-    <!-- iOS 原生直播入口（MOV/HEVC 零转码硬件直解） -->
-    <div
-      v-else-if="nativeDirectReady"
-      class="relative z-10 flex flex-col items-center justify-center gap-3"
-    >
-      <button
-        type="button"
-        class="flex h-18 w-18 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white shadow-xl backdrop-blur active:scale-95 transition-transform"
-        :disabled="launchingNative"
-        aria-label="播放视频"
-        @click.stop="launchNativePlayback()"
-      >
-        <Loader2 v-if="launchingNative" :size="30" class="animate-spin" />
-        <Play v-else :size="32" class="translate-x-0.5 fill-current" />
-      </button>
-      <span class="rounded-full bg-black/50 px-3 py-1 text-xs text-white/80 backdrop-blur">
-        {{ launchingNative ? '正在打开原生播放器…' : '轻点使用原生播放器播放' }}
-      </span>
-    </div>
-
-    <!-- 加载中 / 转码轮询 -->
+    <!-- 加载中 -->
     <div v-else-if="loading" class="absolute inset-0 z-10 pointer-events-none flex items-center justify-center">
       <Loader2 :size="28" class="animate-spin text-white/80" role="status" aria-label="正在加载视频" />
     </div>
 
     <div
       v-else-if="errorText || transcodeAsset?.status === 'FAILED'"
-      class="relative z-10 mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3 backdrop-blur"
+      class="relative z-10 mx-6 rounded-2xl border border-white/15 bg-black/65 p-5 text-center max-w-xs space-y-3 backdrop-blur"
     >
-      <p class="text-sm font-semibold">视频预览失败</p>
-      <p class="text-xs text-white/75 break-words">
-        {{ transcodeAsset?.errorMessage || errorText || '视频暂时无法播放' }}
-      </p>
-      <div class="flex flex-col gap-2">
-        <IosButton
-          v-if="nativePlayerAvailable"
-          block
-          size="small"
-          round
-          type="primary"
-          :loading="launchingNative"
-          @click="launchNativePlayback()"
-        >
-          <span class="inline-flex items-center gap-1">
-            <Maximize2 :size="13" />
-            <span>使用原生播放器打开</span>
-          </span>
-        </IosButton>
-        <IosButton
-          v-if="transcodeAsset?.status === 'FAILED' || errorText"
-          block
-          size="small"
-          round
-          plain
-          type="primary"
-          :loading="retrying"
-          @click="handleRetryTranscode"
-        >
-          <span class="inline-flex items-center gap-1">
-            <RefreshCw :size="13" />
-            <span>重试转码</span>
-          </span>
-        </IosButton>
-      </div>
+      <p class="text-sm font-medium text-white/90">暂时无法播放</p>
+      <IosButton
+        block
+        size="small"
+        round
+        plain
+        type="primary"
+        :loading="retrying"
+        @click="handleRetryPlayback"
+      >
+        <span class="inline-flex items-center gap-1">
+          <RefreshCw :size="13" />
+          <span>重试</span>
+        </span>
+      </IosButton>
     </div>
 
     <!-- xgplayer 挂载容器 + 手势控制层 -->
@@ -891,7 +844,12 @@ function onGestureTouchEnd(e?: TouchEvent) {
       @touchend.passive="onGestureTouchEnd"
       @touchcancel.passive="onGestureTouchEnd"
     >
-      <div ref="containerRef" class="absolute inset-0 h-full w-full" />
+      <div
+        ref="containerRef"
+        class="absolute inset-0 h-full w-full"
+        @touchend.capture="onPlayerFullscreenTrigger"
+        @click.capture="onPlayerFullscreenTrigger"
+      />
 
       <!-- 亮度调节遮罩 -->
       <div
@@ -946,20 +904,7 @@ function onGestureTouchEnd(e?: TouchEvent) {
       </button>
 
       <!-- 移动端触控友好倍速切换按钮与弹层 -->
-      <div class="viewer-speed-control absolute right-4 bottom-20 z-10 flex flex-col items-end gap-2" @click.stop>
-        <button
-          v-if="nativePlayerAvailable"
-          type="button"
-          class="viewer-speed-button inline-flex min-h-11 items-center gap-1.5 rounded-full bg-black/60 px-3.5 text-xs font-medium text-white backdrop-blur active:bg-black/80"
-          :disabled="launchingNative"
-          aria-label="使用原生播放器全屏播放"
-          @click="launchNativePlayback()"
-        >
-          <Loader2 v-if="launchingNative" :size="14" class="animate-spin" />
-          <Maximize2 v-else :size="14" />
-          <span>原生播放</span>
-        </button>
-
+      <div class="viewer-speed-control absolute right-4 bottom-20 z-10 flex flex-col items-end gap-1.5" @click.stop>
         <button
           type="button"
           class="viewer-speed-button min-h-12 min-w-16 rounded-full bg-black/60 px-4 text-sm font-medium text-white backdrop-blur active:bg-black/80 tabular-nums"

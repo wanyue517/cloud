@@ -91,12 +91,17 @@ onMounted(() => {
   window.addEventListener('cloudlane-native-active', onActive)
   window.addEventListener('cloudlane-native-background', lockAfterBackground)
   stopStateWatch = onAppStateChange((isActive) => {
-    // Native foreground event owns the unlock handshake; a permission sheet is not a background transition.
+    // Native foreground event owns the unlock handshake; a permission sheet or native
+    // video player modal is not a background transition.
     if (isActive) {
+      privacyBlurActive.value = false
       // Android uses the Capacitor event as a fallback; iOS waits for the native background flag.
       if (getNativePlatform() !== 'ios') void onActive()
       return
     }
+    // On iOS, SceneDelegate owns the native privacy cover for real background transitions.
+    // Never trap the WebView in a web-layer blur overlay when native views are presented.
+    if (getNativePlatform() === 'ios') return
     const latest = loadSecurityLockPrefs()
     privacyBlurActive.value = latest.backgroundBlurEnabled || latest.appStartupLockEnabled || hasVaultToken()
   })

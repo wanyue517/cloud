@@ -16,7 +16,6 @@ const video = ref<HTMLVideoElement | null>(null)
 const state = ref<State | null>(null)
 const url = ref('')
 const playing = ref(false)
-const message = ref('')
 let stage: HTMLElement | null = null
 let generation = 0
 let disposed = false
@@ -70,15 +69,14 @@ async function inspect(retry = false) {
     } else if (['PENDING', 'PROCESSING'].includes(result.status) && attempts++ < 150) {
       timer = setTimeout(() => { void inspect() }, 2000)
     }
-  } catch (error) {
-    if (current === generation && !disposed) message.value = error instanceof Error ? error.message : '实况暂时无法加载，请长按重试'
+  } catch {
+    // Keep the photo unobstructed when live-photo metadata cannot be loaded.
   }
 }
 
 async function playHeld() {
   const current = generation
   const hold = holdGeneration
-  message.value = ''
   try {
     if (state.value?.status !== 'READY') {
       clearTimeout(timer)
@@ -100,7 +98,6 @@ async function playHeld() {
       stop()
       url.value = ''
       ticketUntil = 0
-      message.value = '实况暂时无法播放，请长按重试'
     }
   }
 }
@@ -139,7 +136,6 @@ function mediaError() {
   stop()
   ticketUntil = 0
   url.value = ''
-  message.value = '实况视频加载失败，请长按重试'
 }
 
 watch(() => [props.identity, props.enabled] as const, () => {
@@ -150,7 +146,6 @@ watch(() => [props.identity, props.enabled] as const, () => {
   url.value = ''
   ticketUntil = 0
   state.value = null
-  message.value = ''
   attempts = 0
   suppressUntil = 0
   if (props.enabled !== false) void inspect()
@@ -187,11 +182,28 @@ onBeforeUnmount(() => {
     class="pointer-events-none absolute inset-0 z-20 h-full w-full bg-black object-contain"
     aria-label="实况照片" @ended="stop" @error="mediaError" />
   <div ref="anchor" :style="{ top: controlsOffset ?? '0.75rem' }"
-    class="pointer-events-none absolute left-3 z-30 max-w-xs text-white">
-    <p v-if="message || state?.status === 'FAILED'" role="status" class="rounded-lg bg-black/75 p-2 text-xs">
-      {{ message || state?.errorMessage || '实况处理失败，请长按重试' }}
-    </p>
-    <p v-else-if="state?.livePhoto && ['PENDING', 'PROCESSING'].includes(state.status)"
-      role="status" class="rounded-lg bg-black/65 px-3 py-2 text-xs">正在准备实况…</p>
+    class="pointer-events-none absolute left-3 z-30 flex items-center gap-2 text-white">
+    <span
+      v-if="state?.livePhoto"
+      class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium tracking-wide text-white backdrop-blur-md transition-colors"
+      :class="playing ? 'border-white/40 bg-black/75' : 'border-white/15 bg-black/55'"
+      role="status"
+      aria-label="实况照片"
+    >
+      <svg
+        class="h-3.5 w-3.5 shrink-0"
+        :class="{ 'animate-pulse': playing || state.status === 'PENDING' || state.status === 'PROCESSING' }"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" stroke-dasharray="2.5 2.5" />
+        <circle cx="12" cy="12" r="5" />
+        <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+      </svg>
+      <span>实况</span>
+    </span>
   </div>
 </template>

@@ -385,7 +385,9 @@ function captureTouchBaseline(touches: TouchList) {
 
 function onTouchStart(e: TouchEvent) {
   clearSingleTapTimer()
-  isInteracting.value = true
+  if (e.touches.length >= 2 || scale.value > 1.02) {
+    isInteracting.value = true
+  }
   if (e.touches.length === 1) {
     moved = false
     wasPinching = false
@@ -397,6 +399,7 @@ function onTouchStart(e: TouchEvent) {
 
 function onTouchMove(e: TouchEvent) {
   if (e.touches.length >= 2 && startPinchDist > 0) {
+    if (!isInteracting.value) isInteracting.value = true
     moved = true
     const currA = { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY }
     const currB = { x: e.touches[1]!.clientX, y: e.touches[1]!.clientY }
@@ -416,6 +419,7 @@ function onTouchMove(e: TouchEvent) {
     const dy = e.touches[0]!.clientY - startTouches[0]!.y
     if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true
     if (scale.value > 1.02) {
+      if (!isInteracting.value) isInteracting.value = true
       offsetX.value = startOffsetX + dx
       offsetY.value = startOffsetY + dy
     }
@@ -431,14 +435,16 @@ function onTouchEnd(e: TouchEvent) {
     return
   }
 
-  isInteracting.value = false
+  if (isInteracting.value) isInteracting.value = false
 
   // 松手后平滑回弹至合法缩放与边界范围
-  const clampedScale = Math.min(4, Math.max(1, scale.value))
-  scale.value = clampedScale
-  const [cx, cy] = clampOffsets(clampedScale, offsetX.value, offsetY.value)
-  offsetX.value = cx
-  offsetY.value = cy
+  if (scale.value !== 1 || offsetX.value !== 0 || offsetY.value !== 0) {
+    const clampedScale = Math.min(4, Math.max(1, scale.value))
+    scale.value = clampedScale
+    const [cx, cy] = clampOffsets(clampedScale, offsetX.value, offsetY.value)
+    offsetX.value = cx
+    offsetY.value = cy
+  }
 
   const tapEligible = !moved && !wasPinching && Date.now() >= liveGestureUntil
   wasPinching = false

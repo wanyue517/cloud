@@ -37,7 +37,8 @@ public class MediaTimelineService {
             String captureTimeSource,
             String captureLocalTime,
             Integer timezoneOffset,
-            String uploadedAt) {}
+            String uploadedAt,
+            boolean livePhoto) {}
 
     public record TimelinePage(
             List<TimelineItem> items,
@@ -99,7 +100,10 @@ public class MediaTimelineService {
                 + "CASE WHEN src.taken_at IS NOT NULL THEN 'NATIVE' WHEN m.taken_at IS NOT NULL THEN COALESCE(m.time_source,'LEGACY') ELSE 'UPLOAD' END time_source,"
                 + "CASE WHEN src.taken_at IS NULL THEN m.timezone_offset ELSE NULL END timezone_offset,n.created_at uploaded_at,"
                 + "COALESCE(src.width,m.width) width,COALESCE(src.height,m.height) height,"
-                + "COALESCE(FLOOR(src.duration_ms/1000),m.duration_seconds) duration_seconds,m.media_type ";
+                + "COALESCE(FLOOR(src.duration_ms/1000),m.duration_seconds) duration_seconds,m.media_type,"
+                + "(EXISTS (SELECT 1 FROM live_photo_pair lp WHERE lp.photo_version_id=v.id) "
+                + "OR src.media_subtype='LIVE' "
+                + "OR EXISTS (SELECT 1 FROM preview_asset pa WHERE pa.version_id=v.id AND pa.asset_type='LIVE_PHOTO_MP4' AND pa.status='READY')) is_live_photo ";
         String pageFrom = from.replace("WHERE n.live_photo_owner_id", sourceJoin + "WHERE n.live_photo_owner_id");
         List<Object> params = new ArrayList<>(); params.add(user); params.addAll(args); params.add(safeSize); params.add(offset);
         List<TimelineItem> items = db.query(select + pageFrom + "ORDER BY sort_time DESC,n.id DESC LIMIT ? OFFSET ?", (rs, rowNum) -> {
@@ -114,7 +118,8 @@ public class MediaTimelineService {
                     rs.getObject("width",Integer.class),rs.getObject("height",Integer.class),rs.getObject("duration_seconds",Integer.class),
                     rs.getString("current_version_id"),rs.getLong("revision"),rs.getString("time_source"),
                     local == null ? null : local.toString(),rs.getObject("timezone_offset",Integer.class),
-                    rs.getObject("uploaded_at",LocalDateTime.class).toInstant(ZoneOffset.UTC).toString());
+                    rs.getObject("uploaded_at",LocalDateTime.class).toInstant(ZoneOffset.UTC).toString(),
+                    rs.getBoolean("is_live_photo"));
         }, params.toArray());
         return new TimelinePage(items, total, safePage, safeSize, offset + items.size() < total);
     }

@@ -3,8 +3,6 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallow
 import { showToast } from '@/lib/feedback'
 import {
   ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
   Image as ImageIcon,
   Play,
   Download,
@@ -131,15 +129,26 @@ const previewKind = computed(() =>
   props.node ? resolvePreviewKind(props.node.name, props.node.mimeType) : 'unsupported',
 )
 
-// Historical revisions remain isolated; normal image/video browsing stays within the same media kind.
+function mediaKindOf(node?: DriveNode | null): 'image' | 'video' | '' {
+  if (!node || node.nodeType !== 'FILE') return ''
+  const kind = resolvePreviewKind(node.name, node.mimeType)
+  return kind === 'image' || kind === 'video' ? kind : ''
+}
+
+// Historical revisions remain isolated; normal browsing unifies adjacent photos and videos into one continuous gallery.
 const mediaSiblings = computed(() =>
-  props.versionId || !['image', 'video'].includes(previewKind.value) ? [] :
-    props.siblings.filter(n => n.nodeType === 'FILE' && resolvePreviewKind(n.name, n.mimeType) === previewKind.value),
+  props.versionId || !['image', 'video'].includes(previewKind.value)
+    ? []
+    : props.siblings.filter(n => mediaKindOf(n) !== ''),
 )
 const currentMediaIndex = computed(() => mediaSiblings.value.findIndex(n => n.id === props.node?.id && n.spaceId === props.node?.spaceId))
 const prevMedia = computed(() => currentMediaIndex.value > 0 ? mediaSiblings.value[currentMediaIndex.value - 1] : undefined)
 const nextMedia = computed(() => currentMediaIndex.value >= 0 ? mediaSiblings.value[currentMediaIndex.value + 1] : undefined)
-const neighbors = computed(() => [prevMedia.value, nextMedia.value].filter((n): n is DriveNode => Boolean(n)))
+const prevMediaKind = computed(() => mediaKindOf(prevMedia.value))
+const nextMediaKind = computed(() => mediaKindOf(nextMedia.value))
+const showPrevAdjacent = computed(() => Boolean(prevMedia.value) && (previewKind.value === 'video' || prevMediaKind.value === 'video'))
+const showNextAdjacent = computed(() => Boolean(nextMedia.value) && (previewKind.value === 'video' || nextMediaKind.value === 'video'))
+const imageNeighbors = computed(() => [prevMedia.value, nextMedia.value].filter((n): n is DriveNode => mediaKindOf(n) === 'image'))
 const counterText = computed(() => currentMediaIndex.value >= 0 && mediaSiblings.value.length > 1
   ? `${currentMediaIndex.value + 1} / ${mediaSiblings.value.length}` : previewKindLabel(previewKind.value))
 
@@ -151,10 +160,14 @@ const handoff = shallowRef<SidePreview>()
 const imagePageKey = (node?: DriveNode | null) => JSON.stringify([mediaKey(node), props.versionId ?? '', Boolean(props.privateMode)])
 const imagePreviewer = computed(() => imageViewers.get(imagePageKey(props.node)))
 // Keep the actual image component/DOM node as it moves from neighbor to center.
-// Album browsing explicitly permits ordinary cross-space neighbors; protected and historical media remain isolated.
+// Video neighbors are rendered in the lightweight adjacent preview slot instead.
 const imagePages = computed(() => {
   if (previewKind.value !== 'image' || !props.node) return []
-  return [{ node: prevMedia.value, offset: -1 }, { node: props.node, offset: 0 }, { node: nextMedia.value, offset: 1 }]
+  return [
+    { node: prevMediaKind.value === 'image' ? prevMedia.value : undefined, offset: -1 },
+    { node: props.node, offset: 0 },
+    { node: nextMediaKind.value === 'image' ? nextMedia.value : undefined, offset: 1 },
+  ]
     .flatMap(({ node, offset }) => node ? [{
       node, offset, key: imagePageKey(node),
       allowed: offset === 0 || (!props.privateMode && !props.versionId && !props.node?.hidden && !node.hidden && (node.spaceId === props.node?.spaceId || props.allowCrossSpaceImages)),
@@ -169,7 +182,7 @@ function releaseSide(side?: SidePreview) { if (side?.url) URL.revokeObjectURL(si
 function prepareSide(node: DriveNode | undefined, target: typeof prevPreview, signal: AbortSignal) {
   releaseSide(target.value)
   target.value = node ? { key: mediaKey(node) } : undefined
-  if (!node || props.privateMode || props.node?.hidden || node.hidden || node.spaceId !== props.node?.spaceId) return
+  if (!node || props.privateMode || props.node?.hidden || node.hidden || (!props.allowCrossSpaceImages && node.spaceId !== props.node?.spaceId)) return
   const key = mediaKey(node)
   const install = (blob: Blob) => {
     if (signal.aborted || !blob.size || target.value?.key !== key) return
@@ -184,47 +197,138 @@ function prepareSide(node: DriveNode | undefined, target: typeof prevPreview, si
     .then(install).catch(() => undefined)
 }
 
-watch(() => [props.open, mediaKey(prevMedia.value), mediaKey(nextMedia.value), props.privateMode, props.node?.hidden] as const, () => {
-  sideAbort?.abort()
-  const abort = new AbortController()
-  sideAbort = abort
-  prepareSide(props.open && previewKind.value === 'video' ? prevMedia.value : undefined, prevPreview, abort.signal)
-  prepareSide(props.open && previewKind.value === 'video' ? nextMedia.value : undefined, nextPreview, abort.signal)
-}, { immediate: true })
+watch(
+  () => [props.open, previewKind.value, mediaKey(prevMedia.value), mediaKey(nextMedia.value), props.privateMode, props.node?.hidden, props.allowCrossSpaceImages] as const,
+  () => {
+    sideAbort?.abort()
+    const abort = new AbortController()
+    sideAbort = abort
+    prepareSide(props.open && showPrevAdjacent.value ? prevMedia.value : undefined, prevPreview, abort.signal)
+    prepareSide(props.open && showNextAdjacent.value ? nextMedia.value : undefined, nextPreview, abort.signal)
+  },
+  { immediate: true },
+)
 
+const shellRef = ref<HTMLElement | null>(null)
+const headerRef = ref<HTMLElement | null>(null)
+const footerRef = ref<HTMLElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
-const slideX = ref(0)
-const dismissY = ref(0)
+const trackRef = ref<HTMLElement | null>(null)
 const settling = ref(false)
 const dismissing = ref(false)
-const slideDuration = ref(280)
+const dismissActive = ref(false)
 const dismissFinished = ref(false)
 const isMedia = computed(() => ['image', 'video'].includes(previewKind.value))
-const gestureHeight = ref(600)
-const dismissProgress = computed(() => Math.min(1, dismissY.value / Math.max(1, gestureHeight.value) * 1.35))
-const trackStyle = computed(() => isMedia.value ? {
-  transform: `translate3d(${slideX.value}px, ${dismissY.value}px, 0) scale(${1 - dismissProgress.value * .12})`,
-  transition: settling.value ? `transform ${slideDuration.value}ms cubic-bezier(.18,.76,.24,1)` : 'none',
-} : undefined)
-const backdropStyle = computed(() => previewKind.value === 'image' && !props.privateMode && !props.node?.hidden ? {
-  backgroundColor: `rgba(0,0,0,${1 - dismissProgress.value})`,
-  transition: settling.value ? `background-color ${slideDuration.value}ms ease-out` : 'none',
-} : undefined)
-const chromeStyle = computed(() => !chromeVisible.value ? { opacity: 0, pointerEvents: 'none' as const } : dismissY.value > 0 || settling.value && dismissing.value ? { opacity: 1 - dismissProgress.value, pointerEvents: 'none' as const, transition: settling.value ? `opacity ${slideDuration.value}ms ease-out` : 'none' } : undefined)
-let touch: { id: number; x: number; y: number; lastX: number; lastY: number; lastAt: number; vx: number; vy: number; axis: MediaDragAxis; width: number; height: number; videoStrip: boolean } | undefined
+let dragX = 0
+let dragY = 0
+let dragHeight = 600
+let settlingTarget: DriveNode | undefined
+let touch: {
+  id: number
+  x: number
+  y: number
+  lockX: number
+  lockY: number
+  baseOffsetX: number
+  lastX: number
+  lastY: number
+  lastAt: number
+  vx: number
+  vy: number
+  axis: MediaDragAxis
+  width: number
+  height: number
+} | undefined
 let animation: ReturnType<typeof setTimeout> | undefined
 let finishAnimation: (() => void) | undefined
 let suppressClickUntil = 0
+
+function applyTrackStyles(x: number, y: number, durationMs = 0, forceDismissAlpha?: number) {
+  dragX = x
+  dragY = y
+  const progress = forceDismissAlpha !== undefined
+    ? forceDismissAlpha
+    : Math.min(1, (Math.max(0, y) / Math.max(1, dragHeight)) * 1.35)
+  const track = trackRef.value
+  if (track && isMedia.value) {
+    track.style.transition = durationMs > 0 ? `transform ${durationMs}ms cubic-bezier(.22,1,.36,1)` : 'none'
+    const scale = progress > 0 ? 1 - progress * 0.12 : 1
+    track.style.transform = scale !== 1
+      ? `translate3d(${x}px, ${y}px, 0) scale(${scale})`
+      : `translate3d(${x}px, ${y}px, 0)`
+  }
+  const shell = shellRef.value
+  const canFadeBackdrop = previewKind.value === 'image' && !props.privateMode && !props.node?.hidden
+  if (shell && canFadeBackdrop) {
+    if (progress > 0 || durationMs > 0) {
+      shell.style.transition = durationMs > 0 ? `background-color ${durationMs}ms ease-out` : 'none'
+      shell.style.backgroundColor = `rgba(0,0,0,${1 - progress})`
+    } else {
+      shell.style.transition = ''
+      shell.style.backgroundColor = ''
+    }
+  }
+  const fadingChrome = progress > 0 || (durationMs > 0 && (dismissActive.value || dismissing.value))
+  for (const el of [headerRef.value, footerRef.value]) {
+    if (!el) continue
+    if (fadingChrome) {
+      el.style.transition = durationMs > 0 ? `opacity ${durationMs}ms ease-out` : 'none'
+      el.style.opacity = chromeVisible.value ? String(1 - progress) : '0'
+      el.style.pointerEvents = 'none'
+    } else {
+      el.style.transition = ''
+      el.style.opacity = ''
+      el.style.pointerEvents = ''
+    }
+  }
+}
+
+function currentTrackX(): number {
+  const track = trackRef.value
+  if (!track || typeof getComputedStyle === 'undefined') return dragX
+  const transform = getComputedStyle(track).transform
+  if (!transform || transform === 'none') return 0
+  const match = transform.match(/matrix\(([^)]+)\)/)
+  if (match) {
+    const tx = Number(match[1]!.split(',')[4])
+    if (Number.isFinite(tx)) return tx
+  }
+  const match3d = transform.match(/matrix3d\(([^)]+)\)/)
+  if (match3d) {
+    const tx = Number(match3d[1]!.split(',')[12])
+    if (Number.isFinite(tx)) return tx
+  }
+  return dragX
+}
+
 function resetPager() {
   clearTimeout(animation)
   animation = undefined
   finishAnimation = undefined
+  settlingTarget = undefined
   touch = undefined
   settling.value = false
   dismissing.value = false
+  dismissActive.value = false
   dismissFinished.value = false
-  slideX.value = 0
-  dismissY.value = 0
+  dragX = 0
+  dragY = 0
+  const track = trackRef.value
+  if (track) {
+    track.style.transition = 'none'
+    track.style.transform = isMedia.value ? 'translate3d(0px, 0px, 0)' : ''
+  }
+  const shell = shellRef.value
+  if (shell) {
+    shell.style.transition = ''
+    shell.style.backgroundColor = ''
+  }
+  for (const el of [headerRef.value, footerRef.value]) {
+    if (!el) continue
+    el.style.transition = ''
+    el.style.opacity = ''
+    el.style.pointerEvents = ''
+  }
 }
 watch(() => [props.open, mediaKey(props.node), props.versionId, props.privateMode] as const, ([open]) => {
   // Keep the dismissed image offscreen throughout the shell's leave transition.
@@ -238,18 +342,22 @@ function animatePage(direction: -1 | 0 | 1, close = false, velocity = 0) {
   const selected = target ? mediaKey(target) : ''
   const current = mediaKey(props.node)
   const width = stage.value.clientWidth
-  gestureHeight.value = stage.value.clientHeight
+  dragHeight = stage.value.clientHeight
   const nextX = target ? -direction * (width + MEDIA_PAGE_GAP) : 0
   const nextY = close ? stage.value.clientHeight * 1.12 : 0
-  const distance = Math.max(Math.abs(nextX - slideX.value), Math.abs(nextY - dismissY.value))
-  slideDuration.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : mediaSettleDuration(distance, velocity, close || dismissY.value > 0 ? stage.value.clientHeight : width, close)
+  const distance = Math.max(Math.abs(nextX - dragX), Math.abs(nextY - dragY))
+  const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? 0
+    : mediaSettleDuration(distance, velocity, close || dragY > 0 ? stage.value.clientHeight : width, close)
   settling.value = true
+  settlingTarget = target
   dismissing.value = close
-  slideX.value = nextX
-  dismissY.value = nextY
+  if (close) dismissActive.value = true
+  applyTrackStyles(nextX, nextY, duration, close ? 1 : 0)
   const finish = async () => {
     if (finishAnimation !== finish) return
     finishAnimation = undefined
+    settlingTarget = undefined
     clearTimeout(animation)
     animation = undefined
     if (!props.open || mediaKey(props.node) !== current) { resetPager(); return }
@@ -265,7 +373,7 @@ function animatePage(direction: -1 | 0 | 1, close = false, velocity = 0) {
       return
     }
     if (target) {
-      if (previewKind.value === 'video') handoff.value = !props.privateMode && side?.key === selected ? { key: selected, blob: side.blob } : undefined
+      if (mediaKindOf(target) === 'video') handoff.value = !props.privateMode && side?.key === selected ? { key: selected, blob: side.blob } : undefined
       emit('select', target)
       await nextTick()
     }
@@ -273,13 +381,29 @@ function animatePage(direction: -1 | 0 | 1, close = false, velocity = 0) {
   }
   finishAnimation = finish
   // transitionend is the primary clock; timeout covers reduced motion and interrupted WebKit transitions.
-  animation = setTimeout(finish, distance < 0.5 ? 0 : slideDuration.value + 60)
+  animation = setTimeout(finish, distance < 0.5 ? 0 : duration + 50)
 }
 function onTrackTransitionEnd(e: TransitionEvent) {
   if (e.target === e.currentTarget && e.propertyName === 'transform') finishAnimation?.()
 }
 function onMediaStart(e: TouchEvent) {
-  if (settling.value || dismissing.value) { if (e.cancelable) e.preventDefault(); e.stopPropagation(); return }
+  if (dismissing.value) { if (e.cancelable) e.preventDefault(); e.stopPropagation(); return }
+  let baseOffsetX = 0
+  if (settling.value) {
+    if (settlingTarget) {
+      // Commit an in-flight page switch immediately instead of eating rapid consecutive swipes.
+      finishAnimation?.()
+      return
+    }
+    // Seamlessly catch an in-flight bounce-back right where the page currently sits.
+    baseOffsetX = currentTrackX()
+    clearTimeout(animation)
+    animation = undefined
+    finishAnimation = undefined
+    settling.value = false
+    dismissActive.value = false
+    applyTrackStyles(baseOffsetX, 0, 0, 0)
+  }
   if (e.touches.length !== 1) {
     if (touch?.axis === 'horizontal' || touch?.axis === 'dismiss') resetPager()
     touch = undefined
@@ -287,13 +411,27 @@ function onMediaStart(e: TouchEvent) {
   }
   const target = e.target as Element | null
   if (!isMedia.value || !stage.value || target?.closest('button,a,input,select,textarea,[role="button"],[data-media-no-swipe]')) return
-  const videoStrip = Boolean(target?.closest('[data-video-page-swipe]'))
-  if (previewKind.value === 'video' && !videoStrip && (!videoPreviewer.value?.canPage() || !(prevMedia.value || nextMedia.value))) return
+  if (previewKind.value === 'video' && (!videoPreviewer.value?.canPage() || !(prevMedia.value || nextMedia.value))) return
   if (previewKind.value === 'video' && target?.closest('.xgplayer-controls,.xgplayer-start,xg-controls,xg-start,xg-icon,.xg-options-list,.viewer-rate-menu')) return
   if (previewKind.value === 'image' && !imagePreviewer.value?.canPage()) return
   const t = e.touches[0]!
-  gestureHeight.value = stage.value.clientHeight
-  touch = { id: t.identifier, x: t.clientX, y: t.clientY, lastX: t.clientX, lastY: t.clientY, lastAt: performance.now(), vx: 0, vy: 0, axis: '', width: stage.value.clientWidth, height: stage.value.clientHeight, videoStrip }
+  dragHeight = stage.value.clientHeight
+  touch = {
+    id: t.identifier,
+    x: t.clientX,
+    y: t.clientY,
+    lockX: 0,
+    lockY: 0,
+    baseOffsetX,
+    lastX: t.clientX,
+    lastY: t.clientY,
+    lastAt: performance.now(),
+    vx: 0,
+    vy: 0,
+    axis: Math.abs(baseOffsetX) > 2 ? 'horizontal' : '',
+    width: stage.value.clientWidth,
+    height: stage.value.clientHeight,
+  }
 }
 function onMediaMove(e: TouchEvent) {
   if (!touch || settling.value) return
@@ -303,36 +441,48 @@ function onMediaMove(e: TouchEvent) {
   const dx = t.clientX - touch.x, dy = t.clientY - touch.y
   if (!touch.axis) {
     if (previewKind.value === 'image' && !imagePreviewer.value?.canPage()) { touch = undefined; return }
-    if (previewKind.value === 'video' && !touch.videoStrip && !videoPreviewer.value?.canPage()) { touch = undefined; return }
+    if (previewKind.value === 'video' && !videoPreviewer.value?.canPage()) { touch = undefined; return }
     touch.axis = mediaDragAxis(dx, dy, previewKind.value === 'image')
     if (touch.axis === 'horizontal' || touch.axis === 'dismiss') {
+      touch.lockX = dx
+      touch.lockY = dy
       imagePreviewer.value?.cancelPagingGesture()
       if (previewKind.value === 'video') videoPreviewer.value?.cancelPagingGesture()
+      if (touch.axis === 'dismiss' && !dismissActive.value) dismissActive.value = true
     }
   }
   if (touch.axis !== 'horizontal' && touch.axis !== 'dismiss') return
   const now = performance.now(), dt = Math.max(1, now - touch.lastAt)
-  if (dt >= 8) {
+  if (dt >= 4) {
     touch.vx = smoothMediaVelocity(touch.vx, t.clientX - touch.lastX, dt)
     touch.vy = smoothMediaVelocity(touch.vy, t.clientY - touch.lastY, dt)
     touch.lastX = t.clientX; touch.lastY = t.clientY; touch.lastAt = now
   }
   if (e.cancelable) e.preventDefault()
   e.stopPropagation()
-  if (touch.axis === 'horizontal') slideX.value = pageDragOffset(dx, touch.width, Boolean(prevMedia.value), Boolean(nextMedia.value))
-  else dismissY.value = dismissDragOffset(dy, touch.height)
+  if (touch.axis === 'horizontal') {
+    const rawDx = touch.baseOffsetX + (dx - touch.lockX)
+    applyTrackStyles(pageDragOffset(rawDx, touch.width, Boolean(prevMedia.value), Boolean(nextMedia.value)), 0, 0, 0)
+  } else {
+    const rawDy = dy - touch.lockY
+    applyTrackStyles(0, dismissDragOffset(rawDy, touch.height), 0)
+  }
 }
 function onMediaEnd(e: TouchEvent) {
   const drag = touch
   touch = undefined
-  if (!drag || (drag.axis !== 'horizontal' && drag.axis !== 'dismiss')) return
+  if (!drag || (drag.axis !== 'horizontal' && drag.axis !== 'dismiss')) {
+    if (Math.abs(dragX) > 0.5 || Math.abs(dragY) > 0.5) animatePage(0)
+    return
+  }
   if (e.cancelable) e.preventDefault()
   e.stopPropagation()
   suppressClickUntil = Date.now() + 450
   if (e.type === 'touchcancel' || e.touches.length) { animatePage(0); return }
   const t = Array.from(e.changedTouches).find(t => t.identifier === drag.id)
-  const dx = t ? t.clientX - drag.x : slideX.value, dy = t ? t.clientY - drag.y : dismissY.value
-  const freshness = Math.max(0, 1 - (performance.now() - drag.lastAt) / 150)
+  const dx = drag.baseOffsetX + (t ? t.clientX - drag.x - drag.lockX : dragX)
+  const dy = t ? t.clientY - drag.y - drag.lockY : dragY
+  const freshness = Math.max(0, 1 - (performance.now() - drag.lastAt) / 140)
   const vx = drag.vx * freshness, vy = drag.vy * freshness
   if (drag.axis === 'dismiss') animatePage(0, shouldDismissMedia(dy, drag.height, vy), vy)
   else animatePage(mediaPageTarget(dx, drag.width, vx, Boolean(prevMedia.value), Boolean(nextMedia.value)), false, vx)
@@ -372,9 +522,6 @@ onBeforeUnmount(() => {
   void syncNativeStatusBar(isDarkTheme.value)
 })
 
-function goPrevImage() { if (prevMedia.value) animatePage(-1) }
-function goNextImage() { if (nextMedia.value) animatePage(1) }
-
 async function handleDownload() {
   if (!props.node || downloading.value) return
   downloading.value = true
@@ -395,20 +542,20 @@ async function handleDownload() {
     <Transition :name="dismissFinished ? 'media-dismissed' : 'm-fade'">
       <div
         v-if="props.open && props.node"
+        ref="shellRef"
         class="media-preview fixed inset-0 z-50 flex flex-col overflow-hidden"
         :class="[
           isDarkBackdrop ? 'bg-black text-white' : 'bg-background text-foreground',
           { 'media-preview-image': previewKind === 'image', 'media-preview-video': previewKind === 'video', 'media-dismiss-finished': dismissFinished },
         ]"
-        :style="backdropStyle"
         role="dialog"
         aria-modal="true"
         :aria-label="props.node.name"
       >
         <!-- 图片工具栏悬浮；视频工具栏参与布局，避免遮挡画面和播放器控件。 -->
         <header
-            :inert="!chromeVisible || dismissY > 0" :aria-hidden="!chromeVisible || dismissY > 0"
-          :style="chromeStyle"
+          ref="headerRef"
+          :inert="!chromeVisible || dismissActive" :aria-hidden="!chromeVisible || dismissActive"
           class="viewer-header z-20 flex items-center gap-2 px-3 safe-top border-b shrink-0"
           :class="[
             !chromeVisible ? 'viewer-chrome-hidden' : '',
@@ -444,16 +591,16 @@ async function handleDownload() {
         <div ref="stage" class="media-pager relative flex flex-col flex-1 min-h-0 w-full overflow-hidden"
           @touchstart.capture="onMediaStart" @touchmove.capture="onMediaMove"
           @touchend.capture="onMediaEnd" @touchcancel.capture="onMediaEnd" @click.capture="suppressMediaClick">
-          <div class="media-page-track relative flex flex-col flex-1 min-h-0 w-full" :class="{ 'media-page-track-active': isMedia, 'media-page-track-dismissing': dismissY > 0 }" :style="trackStyle" @transitionend="onTrackTransitionEnd">
-            <div v-if="previewKind === 'video' && prevMedia" class="media-adjacent-page media-adjacent-prev" aria-hidden="true">
+          <div ref="trackRef" class="media-page-track relative flex flex-col flex-1 min-h-0 w-full" :class="{ 'media-page-track-active': isMedia, 'media-page-track-dismissing': dismissActive }" @transitionend="onTrackTransitionEnd">
+            <div v-if="showPrevAdjacent && prevMedia" class="media-adjacent-page media-adjacent-prev" aria-hidden="true">
               <img v-if="prevPreview?.url" :src="prevPreview.url" alt="" draggable="false" />
-              <div v-else class="media-adjacent-placeholder"><component :is="previewKind === 'video' ? Play : ImageIcon" :size="32" /><span>{{ prevMedia.name }}</span></div>
-              <span v-if="previewKind === 'video' && prevPreview?.url" class="media-adjacent-play"><Play :size="30" /></span>
+              <div v-else class="media-adjacent-placeholder"><component :is="prevMediaKind === 'video' ? Play : ImageIcon" :size="32" /><span>{{ prevMedia.name }}</span></div>
+              <span v-if="prevMediaKind === 'video' && prevPreview?.url" class="media-adjacent-play"><Play :size="30" /></span>
             </div>
-            <div v-if="previewKind === 'video' && nextMedia" class="media-adjacent-page media-adjacent-next" aria-hidden="true">
+            <div v-if="showNextAdjacent && nextMedia" class="media-adjacent-page media-adjacent-next" aria-hidden="true">
               <img v-if="nextPreview?.url" :src="nextPreview.url" alt="" draggable="false" />
-              <div v-else class="media-adjacent-placeholder"><component :is="previewKind === 'video' ? Play : ImageIcon" :size="32" /><span>{{ nextMedia.name }}</span></div>
-              <span v-if="previewKind === 'video' && nextPreview?.url" class="media-adjacent-play"><Play :size="30" /></span>
+              <div v-else class="media-adjacent-placeholder"><component :is="nextMediaKind === 'video' ? Play : ImageIcon" :size="32" /><span>{{ nextMedia.name }}</span></div>
+              <span v-if="nextMediaKind === 'video' && nextPreview?.url" class="media-adjacent-play"><Play :size="30" /></span>
             </div>
 
         <template v-if="previewKind === 'image'">
@@ -467,7 +614,7 @@ async function handleDownload() {
               :active="page.offset === 0"
               :version-id="page.offset === 0 ? props.versionId : undefined"
               :private-mode="privateMode"
-              :neighbors="page.offset === 0 ? neighbors : undefined"
+              :neighbors="page.offset === 0 ? imageNeighbors : undefined"
               :allow-cross-space-images="allowCrossSpaceImages"
               :chrome-visible="chromeVisible && page.offset === 0"
               @toggle-chrome="chromeVisible = !chromeVisible"
@@ -518,11 +665,6 @@ async function handleDownload() {
         />
 
         <div v-else-if="previewKind === 'video'" class="relative flex flex-col flex-1 min-h-0">
-          <div v-if="prevMedia || nextMedia" class="media-video-swipe-bar" data-video-page-swipe>
-            <button type="button" class="media-video-page-button" aria-label="上一个视频" :disabled="!prevMedia || settling" @click="goPrevImage"><ChevronLeft :size="20" /></button>
-            <span class="media-video-swipe-area" aria-hidden="true" />
-            <button type="button" class="media-video-page-button" aria-label="下一个视频" :disabled="!nextMedia || settling" @click="goNextImage"><ChevronRight :size="20" /></button>
-          </div>
           <MobileVideoPreviewer
             ref="videoPreviewer"
             :private-mode="privateMode"
@@ -558,17 +700,12 @@ async function handleDownload() {
         />
 
           </div>
-          <!-- Navigation controls live outside the translated track. -->
-          <div v-if="previewKind === 'image'" class="media-image-navigation" :class="{ 'viewer-chrome-hidden': !chromeVisible }" :style="chromeStyle" :inert="!chromeVisible || dismissY > 0">
-            <button type="button" class="viewer-icon-button media-image-prev" :class="{ 'media-nav-unavailable': !prevMedia }" aria-label="上一张" :disabled="!prevMedia || settling" @click.stop="goPrevImage"><ChevronLeft :size="20" /></button>
-            <button type="button" class="viewer-icon-button media-image-next" :class="{ 'media-nav-unavailable': !nextMedia }" aria-label="下一张" :disabled="!nextMedia || settling" @click.stop="goNextImage"><ChevronRight :size="20" /></button>
-          </div>
         </div>
 
         <!-- 底部高频操作栏 -->
         <footer
-          :inert="!chromeVisible || dismissY > 0" :aria-hidden="!chromeVisible || dismissY > 0"
-          :style="chromeStyle"
+          ref="footerRef"
+          :inert="!chromeVisible || dismissActive" :aria-hidden="!chromeVisible || dismissActive"
           class="viewer-footer z-20 border-t px-3 safe-bottom shrink-0"
           :class="[
             !chromeVisible ? 'viewer-chrome-hidden' : '',

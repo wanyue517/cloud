@@ -11,7 +11,11 @@ import { isNativeApp } from './platform'
 export function onAppStateChange(callback: (isActive: boolean) => void): () => void {
   const cleanups: Array<() => void> = []
 
-  if (typeof document !== 'undefined') {
+  // Only listen to document.visibilitychange on Web H5.
+  // In Capacitor native apps, presenting native UI (AVPlayerViewController, PHPicker,
+  // UIDocumentPicker, FaceID) obscures the WebView and fires visibilitychange='hidden'
+  // even though the app is still in the foreground.
+  if (!isNativeApp() && typeof document !== 'undefined') {
     const onVis = () => {
       callback(document.visibilityState === 'visible')
     }

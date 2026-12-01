@@ -18,6 +18,7 @@ export interface TimelineMediaItem {
   durationSeconds?: number | null
   currentVersionId?: string | null
   revision: number
+  livePhoto?: boolean
 }
 
 export interface TimelineDateGroup {

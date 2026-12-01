@@ -271,6 +271,20 @@ onMounted(() => {
             >
               <NodeThumb :node="toDriveNode(item)" variant="grid" class="!w-full !h-full" />
 
+              <!-- 实况照片标志 -->
+              <span
+                v-if="item.livePhoto"
+                class="pointer-events-none absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-sm"
+                aria-label="实况照片"
+              >
+                <svg class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" stroke-dasharray="2.5 2.5" />
+                  <circle cx="12" cy="12" r="5" />
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+                </svg>
+                <span>实况</span>
+              </span>
+
               <!-- 视频时长；播放标识统一由缩略图居中展示。 -->
               <span
                 v-if="item.mediaType === 'VIDEO' && item.durationSeconds"
