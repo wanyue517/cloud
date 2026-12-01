@@ -11,12 +11,38 @@ import { supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPasswo
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ unlocked: []; leave: [] }>()
+const VAULT_UNLOCK_METHOD_KEY = 'cloudlane:vault-unlock-method'
+const IDLE_LOCK_OPTIONS = [
+  { value: 1, label: '1 分钟' },
+  { value: 3, label: '3 分钟' },
+  { value: 5, label: '5 分钟' },
+  { value: 10, label: '10 分钟' },
+  { value: 15, label: '15 分钟' },
+  { value: 30, label: '30 分钟' },
+  { value: 60, label: '1 小时' },
+  { value: 120, label: '2 小时' },
+] as const
+function loadPreferredMethod(): 'biometric' | 'password' {
+  try {
+    return localStorage.getItem(VAULT_UNLOCK_METHOD_KEY) === 'password' ? 'password' : 'biometric'
+  } catch {
+    return 'biometric'
+  }
+}
+function savePreferredMethod(method: 'biometric' | 'password') {
+  preferredMethod.value = method
+  try { localStorage.setItem(VAULT_UNLOCK_METHOD_KEY, method) } catch { /* ignore */ }
+}
 const password = ref('')
 const minutes = ref(15)
 const busy = ref(false)
 const error = ref('')
 const panel = ref<HTMLElement>()
 const biometricAvailable = ref(false)
+const preferredMethod = ref<'biometric' | 'password'>(loadPreferredMethod())
+const activeMethod = computed<'biometric' | 'password'>(() =>
+  biometricAvailable.value && preferredMethod.value === 'biometric' ? 'biometric' : 'password',
+)
 let generation = 0
 let app: HTMLElement | null = null
 let previousInert = false
@@ -43,6 +69,7 @@ async function unlock(biometric = false) {
   try {
     const result = biometric ? await unlockVaultWithBiometric(minutes.value) : await unlockVaultWithPassword(password.value, minutes.value)
     if (current !== generation || !props.open) { void mobileDriveApi.lockCurrentPrivateSession(result.privateToken).catch(() => {}); return }
+    savePreferredMethod(biometric ? 'biometric' : 'password')
     setVaultToken(result.privateToken, { expiresAt: result.expiresAt, idleMinutes: result.idleMinutes })
     password.value = ''
     emit('unlocked')
@@ -67,15 +94,27 @@ function trap(event: KeyboardEvent) {
           <h2 class="text-lg font-semibold">私密内容已锁定</h2>
           <p class="text-sm text-muted-foreground">会话已过期，已清除本页私密内容。请重新验证身份。</p>
         </div>
-        <label class="grid gap-1.5 text-sm">登录密码
+        <label v-if="activeMethod === 'password'" class="grid gap-1.5 text-sm">登录密码
           <input v-model="password" type="password" autocomplete="current-password" class="h-11 rounded-xl border border-input bg-background px-3 text-base" :disabled="busy" />
         </label>
         <label class="grid gap-1.5 text-sm">空闲自动锁定
-          <select v-model.number="minutes" class="h-11 rounded-xl border border-input bg-background px-3 text-sm" :disabled="busy"><option :value="5">5 分钟</option><option :value="15">15 分钟</option><option :value="30">30 分钟</option></select>
+          <select v-model.number="minutes" class="h-11 rounded-xl border border-input bg-background px-3 text-sm" :disabled="busy">
+            <option v-for="opt in IDLE_LOCK_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          </select>
         </label>
         <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
-        <IosButton v-if="biometricAvailable" block :disabled="busy" @click="unlock(true)">使用面容 ID 解锁</IosButton>
-        <IosButton block native-type="submit" :loading="busy" :disabled="!password">验证并解锁</IosButton>
+        <IosButton v-if="activeMethod === 'biometric'" block type="primary" :loading="busy" @click="unlock(true)">使用面容 ID 解锁</IosButton>
+        <IosButton v-else block type="primary" native-type="submit" :loading="busy" :disabled="!password">验证并解锁</IosButton>
+        <div v-if="biometricAvailable" class="flex justify-center">
+          <button
+            type="button"
+            class="text-xs text-muted-foreground active:text-foreground py-1"
+            :disabled="busy"
+            @click="savePreferredMethod(activeMethod === 'biometric' ? 'password' : 'biometric')"
+          >
+            {{ activeMethod === 'biometric' ? '改用账号密码验证' : '改用面容 ID 验证' }}
+          </button>
+        </div>
         <IosButton block variant="ghost" :disabled="busy" @click="emit('leave')">返回普通内容</IosButton>
       </form>
     </div>

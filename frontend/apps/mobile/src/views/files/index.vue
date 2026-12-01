@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  CornerLeftUp,
   Download,
   Eye,
   EyeOff,
@@ -648,6 +649,12 @@ function goBreadcrumb(folderId?: string) {
   if (!currentSpace.value) return
   if ((folderId || '0') === routeFolderId.value) return
   void router.push(!folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`)
+}
+
+function goParentFolder() {
+  if (routeFolderId.value === '0') return
+  const parent = ancestors.value.length >= 2 ? ancestors.value[ancestors.value.length - 2] : null
+  goBreadcrumb(parent?.id)
 }
 
 function selectCategory(key: string) {
@@ -1453,7 +1460,7 @@ async function confirmTrashNode(node: DriveNode) {
         action-text="新建空间"
         @action="openCreateSpace"
       />
-      <div v-else-if="nodes.length === 0" class="px-6 py-12 text-center">
+      <div v-else-if="nodes.length === 0 && routeFolderId === '0'" class="px-6 py-12 text-center">
         <EmptyState
           :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
           :description="
@@ -1494,6 +1501,24 @@ async function confirmTrashNode(node: DriveNode) {
       >
         <!-- 列表视图 -->
         <div v-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
+          <div
+            v-if="routeFolderId !== '0'"
+            class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
+            role="button"
+            tabindex="0"
+            aria-label="返回上一级"
+            @click="goParentFolder"
+            @keydown.enter.self.prevent="goParentFolder"
+            @keydown.space.self.prevent="goParentFolder"
+          >
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 text-muted-foreground">
+              <CornerLeftUp :size="20" :stroke-width="2.2" />
+            </span>
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
+              <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
+            </div>
+          </div>
           <div
             v-for="node in nodes"
             :key="node.id"
@@ -1542,7 +1567,7 @@ async function confirmTrashNode(node: DriveNode) {
             <button
               v-if="!selecting"
               type="button"
-              class="m-icon-action text-muted-foreground"
+              class="m-icon-action m-icon-action-plain text-muted-foreground"
               aria-label="更多操作"
               @click.stop="openNodeMenu(node)"
             >
@@ -1553,6 +1578,25 @@ async function confirmTrashNode(node: DriveNode) {
 
         <!-- 3 列网格视图 -->
         <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
+          <div
+            v-if="routeFolderId !== '0'"
+            class="file-grid-card flex flex-col overflow-hidden rounded-2xl border border-border/60 bg-card select-none active:bg-accent/50"
+            role="button"
+            tabindex="0"
+            aria-label="返回上一级"
+            @click="goParentFolder"
+            @keydown.enter.self.prevent="goParentFolder"
+            @keydown.space.self.prevent="goParentFolder"
+          >
+            <div class="flex w-full items-center justify-center bg-muted/45 text-muted-foreground" style="aspect-ratio: 4/3">
+              <CornerLeftUp :size="26" :stroke-width="2.2" />
+            </div>
+            <div class="flex items-center gap-1 px-2.5 pb-2 pt-1.5 text-center">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
+              </div>
+            </div>
+          </div>
           <div
             v-for="node in nodes"
             :key="node.id"
@@ -1607,6 +1651,37 @@ async function confirmTrashNode(node: DriveNode) {
                 </p>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div v-if="nodes.length === 0 && routeFolderId !== '0'" class="px-6 py-8 text-center">
+          <EmptyState
+            :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
+            :description="
+              activeCategory === 'ALL'
+                ? isWritable
+                  ? '点击下方按钮快速新建文件夹或上传文件'
+                  : '当前空间为只读权限，暂无可查看内容'
+                : '可切换其他分类筛选或查看全部'
+            "
+          />
+          <div v-if="activeCategory === 'ALL' && isWritable" class="mt-2 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 text-xs font-medium text-foreground active:bg-accent"
+              @click="openCreateFolderDialog"
+            >
+              <FolderPlus :size="15" />
+              <span>新建文件夹</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-medium text-primary-foreground active:opacity-90"
+              @click="triggerFileUpload"
+            >
+              <Upload :size="15" />
+              <span>上传文件</span>
+            </button>
           </div>
         </div>
       </InfiniteList>

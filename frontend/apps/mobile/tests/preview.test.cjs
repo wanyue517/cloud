@@ -255,4 +255,43 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   const photos = read('../src/views/photos/index.vue')
   assert.match(photos, /item\.livePhoto/)
   assert.match(photos, /<span>实况<\/span>/)
+
+  const privateView = read('../src/views/private/index.vue')
+  assert.equal(privateView.includes('私密空间与隐藏文件独立隔离，未解锁前绝不加载或缓存任何内容。'), false)
+  assert.equal(privateView.includes('SkeletonList'), false)
+  assert.match(privateView, /<DirectoryLoading/)
+  assert.match(privateView, /<BottomSheet[^>]*createSpaceOpen/)
+  assert.match(privateView, /<select[^>]*idleMinutes/)
+  assert.match(privateView, /m-icon-action-plain/)
+  assert.match(privateView, /返回上一级/)
+
+  const filesView = read('../src/views/files/index.vue')
+  assert.match(filesView, /m-icon-action-plain/)
+  assert.match(filesView, /goParentFolder/)
+  assert.match(filesView, /返回上一级/)
+})
+
+test('persistent thumbnail store avoids redundant network fetches after memory eviction and clears on reset', async () => {
+  const { createThumbLruCache } = await import(thumbCacheUrl)
+  const disk = new Map()
+  const store = {
+    async get(key) { return disk.get(key) ?? null },
+    async set(key, blob) { disk.set(key, blob) },
+    async clear() { disk.clear() },
+  }
+  const cache = createThumbLruCache(1, () => {}, Number.POSITIVE_INFINITY, store)
+  let fetches = 0
+  const blobA = new Blob(['thumb-a'])
+  const blobB = new Blob(['thumb-b'])
+
+  assert.ok(await cache.getOrFetch('a', async () => { fetches++; return blobA }))
+  assert.equal(fetches, 1)
+  assert.ok(await cache.getOrFetch('b', async () => { fetches++; return blobB }))
+  assert.equal(fetches, 2)
+  // 'a' was evicted from 1-slot memory LRU, but hits local persistent store without calling fetcher again
+  assert.ok(await cache.getOrFetch('a', async () => { fetches++; return blobA }))
+  assert.equal(fetches, 2)
+
+  cache.clear()
+  assert.equal(disk.size, 0)
 })

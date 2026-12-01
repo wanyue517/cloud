@@ -10,7 +10,9 @@ import { onPrivateSessionChange, trackPrivateSpace } from '@repo/session/private
 import { downloadNode } from '@/lib/download-node'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import {
+  ChevronDown,
   ChevronRight,
+  CornerLeftUp,
   Eye,
   Fingerprint,
   FolderPlus,
@@ -47,7 +49,8 @@ import {
 } from '@/native'
 import { fetchSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted, pauseUploadTask, uploadState } from '@/stores/uploads'
-import { ActionSheet, EmptyState, MobileShell, SkeletonList, type MobileActionItem } from '@/components/common'
+import { ActionSheet, BottomSheet, EmptyState, MobileShell, type MobileActionItem } from '@/components/common'
+import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import VersionsSheet from '@/components/drive/VersionsSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
@@ -74,6 +77,38 @@ const biometricInfo = ref<BiometricAvailability>({
 })
 const biometricVaultEnabled = ref(loadSecurityLockPrefs().biometricVaultEnabled)
 
+const VAULT_UNLOCK_METHOD_KEY = 'cloudlane:vault-unlock-method'
+const IDLE_LOCK_OPTIONS = [
+  { value: 1, label: '1 分钟' },
+  { value: 3, label: '3 分钟' },
+  { value: 5, label: '5 分钟' },
+  { value: 10, label: '10 分钟' },
+  { value: 15, label: '15 分钟' },
+  { value: 30, label: '30 分钟' },
+  { value: 60, label: '1 小时' },
+  { value: 120, label: '2 小时' },
+] as const
+
+function loadPreferredUnlockMethod(): 'biometric' | 'password' {
+  try {
+    return localStorage.getItem(VAULT_UNLOCK_METHOD_KEY) === 'password' ? 'password' : 'biometric'
+  } catch {
+    return 'biometric'
+  }
+}
+
+const preferredUnlockMethod = ref<'biometric' | 'password'>(loadPreferredUnlockMethod())
+const canUseBiometric = computed(() => biometricInfo.value.available && biometricVaultEnabled.value && supportsVaultBiometric())
+const activeUnlockMode = computed<'biometric' | 'password'>(() =>
+  canUseBiometric.value && preferredUnlockMethod.value === 'biometric' ? 'biometric' : 'password',
+)
+
+function switchUnlockMethod(method: 'biometric' | 'password') {
+  preferredUnlockMethod.value = method
+  unlockError.value = ''
+  try { localStorage.setItem(VAULT_UNLOCK_METHOD_KEY, method) } catch { /* ignore */ }
+}
+
 let vaultViewAlive = true
 async function handleBiometricVaultCheck() {
   if (unlocking.value) return
@@ -82,6 +117,7 @@ async function handleBiometricVaultCheck() {
   try {
     const res = await unlockVaultWithBiometric(idleMinutes.value)
     if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
+    switchUnlockMethod('biometric')
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     await loadOverview()
   } catch (err) { if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '请先使用密码完成一次面容授权') }
@@ -388,6 +424,7 @@ async function handleUnlock() {
   try {
     const res = await unlockVaultWithPassword(password.value, idleMinutes.value)
     if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
+    switchUnlockMethod('password')
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     password.value = ''
     await loadOverview()
@@ -476,6 +513,11 @@ function jumpTrail(index: number) {
   }
 }
 
+function goPrivateParent() {
+  if (!activeSpace.value || currentFolderId.value === '0') return
+  jumpTrail(folderTrail.value.length - 2)
+}
+
 async function createPrivateFolder(name: string) {
   if (!activeSpace.value) return
   creatingFolder.value = true
@@ -541,7 +583,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
       <button
         v-if="unlocked"
         type="button"
-        class="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 text-xs font-medium text-destructive active:bg-destructive/20"
+        class="inline-flex h-7 items-center gap-1 rounded-full bg-destructive/10 px-2.5 text-[11px] font-medium leading-none text-destructive active:bg-destructive/20"
         @click="lockNow"
       >
         <Lock :size="12" />
@@ -549,7 +591,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
       </button>
     </template>
 
-    <!-- 未解锁：独立密码验证锁屏 -->
+    <!-- 未解锁：独立验证锁屏 -->
     <div v-if="checkingSession || sessionError" class="flex-1 flex flex-col items-center justify-center gap-3 px-5 py-10">
       <Loader2 v-if="checkingSession" class="animate-spin text-muted-foreground" :size="26" aria-label="验证会话" />
       <template v-else>
@@ -561,17 +603,14 @@ function previewHiddenItem(item: PrivateNodeItem) {
     <div v-else-if="!unlocked" class="flex-1 flex items-center justify-center px-5 py-10">
       <form
         class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 shadow-xs space-y-4"
-        @submit.prevent="handleUnlock"
+        @submit.prevent="activeUnlockMode === 'biometric' ? handleBiometricVaultCheck() : handleUnlock()"
       >
         <div class="flex flex-col items-center text-center gap-2">
           <CloudIllustration kind="vault" class="size-20" />
           <h2 class="text-base font-semibold text-foreground">解锁私密保险箱</h2>
-          <p class="text-xs text-muted-foreground">
-            私密空间与隐藏文件独立隔离，未解锁前绝不加载或缓存任何内容。
-          </p>
         </div>
 
-        <div>
+        <div v-if="activeUnlockMode === 'password'">
           <input
             v-model="password"
             type="password"
@@ -579,53 +618,68 @@ function previewHiddenItem(item: PrivateNodeItem) {
             placeholder="请输入账号登录密码"
             class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none"
           />
-          <p v-if="unlockError" class="text-xs text-destructive mt-1.5">{{ unlockError }}</p>
         </div>
+        <p v-if="unlockError" class="text-xs text-destructive text-center">{{ unlockError }}</p>
 
-        <IosButton
-          v-if="biometricInfo.available && biometricVaultEnabled && supportsVaultBiometric()"
-          block
-          round
-          plain
-          type="primary"
-          size="small"
-          :disabled="unlocking" @click="handleBiometricVaultCheck"
-        >
-          <span class="inline-flex items-center gap-1.5">
-            <Fingerprint :size="15" />
-            <span>使用{{ biometricInfo.label }}快速验证</span>
-          </span>
-        </IosButton>
-
-        <div class="flex items-center justify-between text-xs text-muted-foreground">
-          <span>空闲自动锁定</span>
-          <div class="flex gap-1.5">
-            <button
-              v-for="m in [5, 15, 30]"
-              :key="m"
-              type="button"
-              class="rounded-full px-2.5 py-1 border text-xs"
-              :class="
-                idleMinutes === m
-                  ? 'border-primary bg-primary/10 text-primary font-medium'
-                  : 'border-border text-muted-foreground'
-              "
-              @click="idleMinutes = m"
+        <div class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+          <label for="vault-idle-lock-select" class="shrink-0">空闲自动锁定</label>
+          <div class="relative inline-flex items-center">
+            <select
+              id="vault-idle-lock-select"
+              v-model.number="idleMinutes"
+              class="appearance-none rounded-xl border border-border bg-background pl-3 pr-7 py-1.5 text-xs font-medium text-foreground focus:outline-none"
+              :disabled="unlocking"
             >
-              {{ m }} 分钟
-            </button>
+              <option v-for="opt in IDLE_LOCK_OPTIONS" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+            <ChevronDown :size="14" class="pointer-events-none absolute right-2 text-muted-foreground" />
           </div>
         </div>
 
-        <IosButton block round type="primary" native-type="submit" :loading="unlocking">
-          验证并进入
-        </IosButton>
+        <div class="space-y-2.5 pt-0.5">
+          <IosButton
+            v-if="activeUnlockMode === 'biometric'"
+            block
+            round
+            type="primary"
+            :loading="unlocking"
+            @click="handleBiometricVaultCheck"
+          >
+            <span class="inline-flex items-center gap-1.5">
+              <Fingerprint :size="16" />
+              <span>使用{{ biometricInfo.label }}解锁</span>
+            </span>
+          </IosButton>
+          <IosButton
+            v-else
+            block
+            round
+            type="primary"
+            native-type="submit"
+            :loading="unlocking"
+          >
+            验证并进入
+          </IosButton>
+
+          <div v-if="canUseBiometric" class="flex justify-center">
+            <button
+              type="button"
+              class="px-2 py-1 text-xs text-muted-foreground active:text-foreground"
+              :disabled="unlocking"
+              @click="switchUnlockMethod(activeUnlockMode === 'biometric' ? 'password' : 'biometric')"
+            >
+              {{ activeUnlockMode === 'biometric' ? '改用账号密码验证' : `改用${biometricInfo.label}验证` }}
+            </button>
+          </div>
+        </div>
       </form>
     </div>
 
     <!-- 已解锁：浏览特定私密空间 -->
     <div v-else-if="activeSpace" class="flex-1 min-h-0 flex flex-col">
-      <div class="border-b border-border bg-card/80 px-3.5 py-2.5 flex items-center justify-between gap-2">
+      <div class="border-b border-border bg-card/80 px-3.5 py-2 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground no-scrollbar min-w-0">
           <button type="button" class="text-primary font-medium shrink-0" @click="exitSpaceBrowser">
             全部私密空间
@@ -655,28 +709,28 @@ function previewHiddenItem(item: PrivateNodeItem) {
         <div class="m-record-actions">
           <button
             type="button"
-            class="tap-press m-icon-action text-muted-foreground active:bg-accent"
+            class="tap-press m-icon-action m-icon-action-plain m-icon-action-lg text-foreground"
             :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
             @click="privateViewMode = privateViewMode === 'list' ? 'grid' : 'list'"
           >
-            <LayoutGrid v-if="privateViewMode === 'list'" :size="16" />
-            <List v-else :size="16" />
+            <LayoutGrid v-if="privateViewMode === 'list'" :size="21" :stroke-width="2.2" />
+            <List v-else :size="21" :stroke-width="2.2" />
           </button>
           <button
             type="button"
-            class="tap-press m-icon-action text-foreground active:bg-accent"
+            class="tap-press m-icon-action m-icon-action-plain m-icon-action-lg text-foreground"
             aria-label="新建文件夹"
             @click="createFolderOpen = true"
           >
-            <FolderPlus :size="17" />
+            <FolderPlus :size="21" :stroke-width="2.2" />
           </button>
           <button
             type="button"
-            class="tap-press m-icon-action text-primary active:bg-primary/10"
+            class="tap-press m-icon-action m-icon-action-plain m-icon-action-lg text-primary"
             aria-label="上传文件"
             @click="uploadInputRef?.click()"
           >
-            <Upload :size="17" />
+            <Upload :size="21" :stroke-width="2.2" />
           </button>
         </div>
       </div>
@@ -684,51 +738,90 @@ function previewHiddenItem(item: PrivateNodeItem) {
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
 
       <div class="flex-1 m-page py-2 pb-16">
-        <SkeletonList v-if="loadingNodes" :count="6" :variant="privateViewMode" />
-        <EmptyState v-else-if="spaceNodes.length === 0" title="当前私密目录为空" />
+        <DirectoryLoading v-if="loadingNodes" />
+        <EmptyState v-else-if="spaceNodes.length === 0 && currentFolderId === '0'" title="当前私密目录为空" />
         <Transition v-else name="m-fade" mode="out-in">
           <!-- 列表模式 -->
-          <div v-if="privateViewMode === 'list'" key="private-list" class="ios-file-list m-record-group divide-y divide-border">
-            <div
-              v-for="node in spaceNodes"
-              :key="node.id"
-              role="button" tabindex="0"
-              class="file-node-row m-record-row tap-press w-full flex items-center gap-3 text-left active:bg-accent/50"
-              @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
-              @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
-            >
-              <NodeThumb :node="node" variant="list" ephemeral />
-              <div class="flex-1 min-w-0">
-                <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
-                <p class="text-xs text-muted-foreground mt-0.5">
-                  {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
-                </p>
+          <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3">
+            <div class="ios-file-list m-record-group divide-y divide-border">
+              <div
+                v-if="currentFolderId !== '0'"
+                role="button"
+                tabindex="0"
+                class="file-node-row m-record-row tap-press w-full flex items-center gap-3 text-left active:bg-accent/50"
+                aria-label="返回上一级"
+                @click="goPrivateParent"
+                @keydown.enter.self.prevent="goPrivateParent"
+              >
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 text-muted-foreground">
+                  <CornerLeftUp :size="20" :stroke-width="2.2" />
+                </span>
+                <div class="flex-1 min-w-0">
+                  <p class="m-record-title truncate text-foreground">返回上一级</p>
+                  <p class="text-xs text-muted-foreground mt-0.5">回到上一层目录</p>
+                </div>
               </div>
-              <button type="button" class="m-icon-action text-muted-foreground active:bg-accent" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
-                <MoreVertical :size="17" />
-              </button>
+              <div
+                v-for="node in spaceNodes"
+                :key="node.id"
+                role="button" tabindex="0"
+                class="file-node-row m-record-row tap-press w-full flex items-center gap-3 text-left active:bg-accent/50"
+                @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
+                @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
+              >
+                <NodeThumb :node="node" variant="list" ephemeral />
+                <div class="flex-1 min-w-0">
+                  <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
+                  <p class="text-xs text-muted-foreground mt-0.5">
+                    {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
+                  </p>
+                </div>
+                <button type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
+                  <MoreVertical :size="17" />
+                </button>
+              </div>
             </div>
+            <EmptyState v-if="spaceNodes.length === 0" title="当前私密目录为空" />
           </div>
 
           <!-- 三列网格缩略图模式 -->
-          <div v-else key="private-grid" class="m-file-grid grid grid-cols-3 pt-1">
-            <div
-              v-for="node in spaceNodes"
-              :key="node.id"
-              role="button" tabindex="0"
-              class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border text-left"
-              :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
-              @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
-              @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
-            >
-              <div class="relative w-full">
-                <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" fit="cover" ephemeral class="!rounded-none" />
-                <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white">{{ formatBytes(node.size) }}</span>
+          <div v-else key="private-grid" class="space-y-3">
+            <div class="m-file-grid grid grid-cols-3 pt-1">
+              <div
+                v-if="currentFolderId !== '0'"
+                role="button"
+                tabindex="0"
+                class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/60 bg-card text-left"
+                aria-label="返回上一级"
+                @click="goPrivateParent"
+                @keydown.enter.self.prevent="goPrivateParent"
+              >
+                <div class="flex w-full items-center justify-center bg-muted/45 text-muted-foreground" style="aspect-ratio: 4/3">
+                  <CornerLeftUp :size="26" :stroke-width="2.2" />
+                </div>
+                <div class="w-full min-w-0 px-2.5 pb-2 pt-1.5 text-center">
+                  <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
+                </div>
               </div>
-              <div class="w-full min-w-0 px-2.5 pb-2" :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'">
-                <p class="truncate text-xs font-medium leading-snug text-foreground">{{ node.name }}</p>
+              <div
+                v-for="node in spaceNodes"
+                :key="node.id"
+                role="button" tabindex="0"
+                class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border text-left"
+                :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
+                @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
+                @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
+              >
+                <div class="relative w-full">
+                  <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" fit="cover" ephemeral class="!rounded-none" />
+                  <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white">{{ formatBytes(node.size) }}</span>
+                </div>
+                <div class="w-full min-w-0 px-2.5 pb-2" :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'">
+                  <p class="truncate text-xs font-medium leading-snug text-foreground">{{ node.name }}</p>
+                </div>
               </div>
             </div>
+            <EmptyState v-if="spaceNodes.length === 0" title="当前私密目录为空" />
           </div>
         </Transition>
       </div>
@@ -765,7 +858,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
       </div>
 
       <div class="flex-1 overflow-y-auto px-3.5 py-3 pb-16 space-y-4">
-        <SkeletonList v-if="loadingOverview" :count="5" />
+        <DirectoryLoading v-if="loadingOverview" />
 
         <template v-else-if="activeTab === 'spaces'">
           <!-- 新建私密空间 -->
@@ -773,32 +866,13 @@ function previewHiddenItem(item: PrivateNodeItem) {
             <span class="text-xs font-medium text-muted-foreground">我的私密空间</span>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary"
-              @click="createSpaceOpen = !createSpaceOpen"
+              class="inline-flex h-7 items-center gap-1 rounded-full bg-primary/10 px-2.5 text-[11px] font-medium leading-none text-primary active:bg-primary/20"
+              @click="newSpaceName = ''; createSpaceOpen = true"
             >
-              <Plus :size="13" />
+              <Plus :size="12" />
               <span>新建私密空间</span>
             </button>
           </div>
-
-          <Transition name="m-slide-down">
-            <form
-              v-if="createSpaceOpen"
-              class="flex items-center gap-2 ios-card rounded-2xl border border-border bg-card p-2.5"
-              @submit.prevent="createPrivateSpace"
-            >
-              <input
-                v-model="newSpaceName"
-                type="text"
-                maxlength="40"
-                placeholder="输入新私密空间名称"
-                class="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none"
-              />
-              <IosButton size="small" round type="primary" native-type="submit" :loading="creatingSpace">
-                创建
-              </IosButton>
-            </form>
-          </Transition>
 
           <EmptyState
             v-if="privateOnlySpaces.length === 0"
@@ -884,6 +958,27 @@ function previewHiddenItem(item: PrivateNodeItem) {
     </div>
 
     <template v-if="unlocked">
+      <BottomSheet v-model:open="createSpaceOpen" title="新建私密空间">
+        <form class="space-y-4 pb-2" @submit.prevent="createPrivateSpace">
+          <div class="space-y-1.5">
+            <label for="new-private-space-name" class="text-xs font-medium text-muted-foreground">空间名称</label>
+            <input
+              id="new-private-space-name"
+              v-model="newSpaceName"
+              type="text"
+              maxlength="40"
+              placeholder="输入新私密空间名称"
+              class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none"
+            />
+          </div>
+          <div class="flex gap-2.5 pt-1">
+            <IosButton block round plain type="default" @click="createSpaceOpen = false">取消</IosButton>
+            <IosButton block round type="primary" native-type="submit" :loading="creatingSpace" :disabled="!newSpaceName.trim()">
+              创建
+            </IosButton>
+          </div>
+        </form>
+      </BottomSheet>
       <ActionSheet v-model:open="menuOpen" :title="operationNode?.name" :actions="actions" @select="selectPrivateAction" />
       <RenameDialogSheet v-model:open="renameOpen" mode="rename" :initial-name="operationNode?.name" :is-folder="operationNode?.nodeType === 'FOLDER'" :submitting="operationBusy" @submit="renamePrivate" />
       <FolderPickerSheet v-model:open="pickerOpen" :mode="transferMode" :source-space-id="operationNode?.spaceId || '0'" :source-parent-id="operationNode?.parentId || '0'" :exclude-node-ids="operationNode ? [operationNode.id] : []" :private-targets="targetSpaces" :submitting="operationBusy" @confirm="confirmPrivateTransfer" />

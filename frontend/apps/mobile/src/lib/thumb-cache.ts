@@ -10,6 +10,12 @@ export interface ThumbCacheStats {
   maxEntries: number
 }
 
+export interface PersistentThumbStore {
+  get(key: string): Promise<Blob | null>
+  set(key: string, blob: Blob): Promise<void>
+  clear(): Promise<void>
+}
+
 export const THUMB_SUPPORTED_EXTS: ReadonlySet<string> = new Set([
   // 图片
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif',
@@ -39,9 +45,172 @@ export function supportsFileThumbnail(node: {
   return THUMB_SUPPORTED_EXTS.has(ext)
 }
 
-// Remove legacy durable thumbnails; cache entries now live only in this process.
+interface StoredThumbRecord {
+  key: string
+  blob: Blob
+  bytes: number
+  lastAccessed: number
+}
+
+/**
+ * Bounded local IndexedDB thumbnail cache with automatic LRU eviction.
+ * Only used for ordinary (non-private, non-hidden) thumbnails so revisited folders
+ * and albums render immediately without re-fetching over the network.
+ */
+export function createIndexedDbThumbStore(options?: {
+  dbName?: string
+  maxEntries?: number
+  maxBytes?: number
+}): PersistentThumbStore {
+  const dbName = options?.dbName ?? 'cloudlane-thumb-cache-v1'
+  const storeName = 'thumbs'
+  const maxEntries = options?.maxEntries ?? 800
+  const maxBytes = options?.maxBytes ?? 64 * 1024 * 1024 // 64 MiB cap
+
+  let dbPromise: Promise<IDBDatabase | null> | null = null
+  let pruning = false
+
+  function openDb(): Promise<IDBDatabase | null> {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+    if (dbPromise) return dbPromise
+    dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+      try {
+        const req = indexedDB.open(dbName, 1)
+        req.onupgradeneeded = () => {
+          const db = req.result
+          if (!db.objectStoreNames.contains(storeName)) {
+            const store = db.createObjectStore(storeName, { keyPath: 'key' })
+            store.createIndex('by_accessed', 'lastAccessed', { unique: false })
+          }
+        }
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => resolve(null)
+      } catch {
+        resolve(null)
+      }
+    })
+    return dbPromise
+  }
+
+  async function pruneOldest(db: IDBDatabase): Promise<void> {
+    if (pruning) return
+    pruning = true
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(storeName, 'readwrite')
+        const store = tx.objectStore(storeName)
+        const index = store.index('by_accessed')
+        const records: { key: string; bytes: number }[] = []
+        let totalBytes = 0
+
+        const cursorReq = index.openCursor(null, 'next')
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result
+          if (cursor) {
+            const val = cursor.value as StoredThumbRecord
+            const bytes = Math.max(0, Number(val.bytes) || val.blob?.size || 0)
+            records.push({ key: val.key, bytes })
+            totalBytes += bytes
+            cursor.continue()
+            return
+          }
+          // Evict oldest records first until both count and total bytes are within limits.
+          let remainingCount = records.length
+          for (const rec of records) {
+            if (remainingCount <= maxEntries && totalBytes <= maxBytes) break
+            store.delete(rec.key)
+            remainingCount -= 1
+            totalBytes = Math.max(0, totalBytes - rec.bytes)
+          }
+        }
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => resolve()
+        tx.onabort = () => resolve()
+      })
+    } catch {
+      // Best-effort eviction; never interrupt UI.
+    } finally {
+      pruning = false
+    }
+  }
+
+  return {
+    async get(key: string): Promise<Blob | null> {
+      const db = await openDb()
+      if (!db) return null
+      try {
+        const record = await new Promise<StoredThumbRecord | undefined>((resolve) => {
+          const tx = db.transaction(storeName, 'readonly')
+          const req = tx.objectStore(storeName).get(key)
+          req.onsuccess = () => resolve(req.result as StoredThumbRecord | undefined)
+          req.onerror = () => resolve(undefined)
+        })
+        if (!record?.blob || record.blob.size === 0) return null
+        // Touch lastAccessed asynchronously to preserve LRU ordering.
+        try {
+          const touchTx = db.transaction(storeName, 'readwrite')
+          touchTx.objectStore(storeName).put({ ...record, lastAccessed: Date.now() })
+        } catch {
+          // ignore touch failures
+        }
+        return record.blob
+      } catch {
+        return null
+      }
+    },
+    async set(key: string, blob: Blob): Promise<void> {
+      if (!blob || blob.size === 0 || blob.size > maxBytes) return
+      const db = await openDb()
+      if (!db) return
+      try {
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction(storeName, 'readwrite')
+          const record: StoredThumbRecord = {
+            key,
+            blob,
+            bytes: blob.size,
+            lastAccessed: Date.now(),
+          }
+          tx.objectStore(storeName).put(record)
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
+        })
+        void pruneOldest(db)
+      } catch {
+        // Ignore quota or storage write errors gracefully.
+      }
+    },
+    async clear(): Promise<void> {
+      const db = await openDb()
+      if (!db) return
+      try {
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction(storeName, 'readwrite')
+          tx.objectStore(storeName).clear()
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
+        })
+      } catch {
+        // ignore
+      }
+    },
+  }
+}
+
+const defaultPersistentThumbStore = createIndexedDbThumbStore({
+  dbName: 'cloudlane-thumb-cache-v1',
+  maxEntries: 800,
+  maxBytes: 64 * 1024 * 1024,
+})
+
+// Clear both legacy Cache Storage and current IndexedDB thumbnail cache on logout/reset.
 export async function clearPersistentCache(): Promise<void> {
-  if (typeof window !== 'undefined' && 'caches' in window) await window.caches.delete('cloudlane-mobile-thumbs-v1').catch(() => false)
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    await window.caches.delete('cloudlane-mobile-thumbs-v1').catch(() => false)
+  }
+  await defaultPersistentThumbStore.clear()
 }
 
 export function createThumbLruCache(
@@ -52,6 +221,7 @@ export function createThumbLruCache(
     }
   },
   maxBytes = Number.POSITIVE_INFINITY,
+  persistentStore?: PersistentThumbStore,
 ) {
   const entries = new Map<string, ThumbCacheEntry>()
   // A mounted image can still be using an entry after it leaves the LRU.
@@ -138,6 +308,15 @@ export function createThumbLruCache(
       const current = generation
       const task = (async () => {
         try {
+          if (persistentStore) {
+            const persisted = await persistentStore.get(key).catch(() => null)
+            if (current !== generation) return null
+            if (persisted && persisted.size > 0) {
+              const url = URL.createObjectURL(persisted)
+              this.set(key, url, persisted.size, persisted)
+              return this.get(key)
+            }
+          }
           const blob = await Promise.resolve().then(fetcher)
           if (current !== generation) return null
           if (!blob || blob.size === 0) {
@@ -145,6 +324,9 @@ export function createThumbLruCache(
           }
           const url = URL.createObjectURL(blob)
           this.set(key, url, blob.size, blob)
+          if (persistentStore) {
+            void persistentStore.set(key, blob)
+          }
           return this.get(key)
         } catch {
           return null
@@ -168,6 +350,7 @@ export function createThumbLruCache(
       inflight.clear()
       totalBytes = 0
       for (const listener of clearListeners) listener()
+      if (persistentStore) void persistentStore.clear()
       void clearPersistentCache()
     },
     stats(): ThumbCacheStats {
@@ -176,9 +359,9 @@ export function createThumbLruCache(
   }
 }
 
-// Keep enough compressed thumbnails for several album pages, but never grow the
-// reusable cache without a byte limit. Live DOM consumers own a temporary lease.
-export const mobileThumbCache = createThumbLruCache(360, undefined, 24 * 1024 * 1024)
+// Keep enough compressed thumbnails for several album pages in memory, backed by a
+// bounded 64 MiB / 800-entry IndexedDB LRU cache on disk to avoid duplicate fetches.
+export const mobileThumbCache = createThumbLruCache(360, undefined, 24 * 1024 * 1024, defaultPersistentThumbStore)
 
 type ThumbIdentity = { spaceId: string; id: string; currentVersionId?: string | null; revision?: number }
 export function thumbnailIdentity(node: ThumbIdentity) {
