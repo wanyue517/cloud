@@ -31,8 +31,16 @@ class HlsMediaControllerTest {
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("&file=segment-000000.ts")));
         mvc.perform(get("/api/v1/media/hls").param("ticket", ticket).param("file", "segment-000000.ts"))
-                .andExpect(status().isOk()).andExpect(content().bytes(new byte[]{1,2,3}));
-        verify(drive, times(2)).mediaSourceByVerifiedTicket(2, 3, 4);
+                .andExpect(status().isOk())
+                .andExpect(header().string("Accept-Ranges", "bytes"))
+                .andExpect(content().bytes(new byte[]{1,2,3}));
+        mvc.perform(get("/api/v1/media/hls").param("ticket", ticket).param("file", "segment-000000.ts")
+                        .header("Range", "bytes=1-2"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Accept-Ranges", "bytes"))
+                .andExpect(header().string("Content-Range", "bytes 1-2/3"))
+                .andExpect(content().bytes(new byte[]{2,3}));
+        verify(drive, times(3)).mediaSourceByVerifiedTicket(2, 3, 4);
         String wrong = jwt.createMediaStreamTicket(1, 2, 3, 4, "ORIGINAL", 1800);
         mvc.perform(get("/api/v1/media/hls").param("ticket", wrong).param("file", "index.m3u8"))
                 .andExpect(status().isUnauthorized());

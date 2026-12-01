@@ -2,11 +2,15 @@ import { reactive } from 'vue'
 
 export const navigation = reactive({ visible: false, error: false, target: '', transition: '', instant: false })
 let timer: ReturnType<typeof setTimeout> | undefined
-export function beginNavigation(target: string, transition: string) {
+export function beginNavigation(target: string, transition: string, silent = false) {
   clearTimeout(timer)
   navigation.target = target
   navigation.transition = transition
   navigation.error = false
+  if (silent) {
+    navigation.visible = false
+    return
+  }
   timer = setTimeout(() => {
     navigation.visible = true
   }, 150)

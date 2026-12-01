@@ -273,7 +273,14 @@ public class S3StorageProvider implements StorageProvider {
     }
 
     public String generatePresignedGetUrl(StorageRouterService.StorageProfileMeta profile, String secret, String key, int ttl) {
-        return presign("GET", profile.endpoint(), profile.bucket(), profile.region(), profile.accessKey(), secret, key, ttl, Map.of());
+        return generatePresignedGetUrl(profile, secret, key, ttl, null);
+    }
+
+    public String generatePresignedGetUrl(StorageRouterService.StorageProfileMeta profile, String secret, String key, int ttl, String responseContentType) {
+        Map<String, String> extra = (responseContentType != null && !responseContentType.isBlank())
+                ? Map.of("response-content-type", responseContentType.strip())
+                : Map.of();
+        return presign("GET", profile.endpoint(), profile.bucket(), profile.region(), profile.accessKey(), secret, key, ttl, extra);
     }
 
     private String presign(String method, String endpoint, String bucket, String region, String accessKey, String secretKey,
@@ -289,13 +296,14 @@ public class S3StorageProvider implements StorageProvider {
             String canonicalUri = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
             String scope = dateStamp + "/" + safeRegion + "/s3/aws4_request";
             String credential = (accessKey == null ? "" : accessKey.strip()) + "/" + scope;
-            String encodedCred = java.net.URLEncoder.encode(credential, StandardCharsets.UTF_8).replace("+", "%20");
-            String canonicalQuery = "X-Amz-Algorithm=AWS4-HMAC-SHA256"
-                    + "&X-Amz-Credential=" + encodedCred
-                    + "&X-Amz-Date=" + amzDate
-                    + "&X-Amz-Expires=" + safeExpires
-                    + "&X-Amz-SignedHeaders=host";
-            if (!extraQuery.isEmpty()) canonicalQuery += "&" + query(extraQuery);
+            var allQuery = new java.util.TreeMap<String, String>();
+            allQuery.put("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
+            allQuery.put("X-Amz-Credential", credential);
+            allQuery.put("X-Amz-Date", amzDate);
+            allQuery.put("X-Amz-Expires", Integer.toString(safeExpires));
+            allQuery.put("X-Amz-SignedHeaders", "host");
+            if (extraQuery != null && !extraQuery.isEmpty()) allQuery.putAll(extraQuery);
+            String canonicalQuery = query(allQuery);
             String canonicalRequest = method + "\n" + canonicalUri + "\n" + canonicalQuery + "\nhost:" + host + "\n\nhost\nUNSIGNED-PAYLOAD";
             String stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n"
                     + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));

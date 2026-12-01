@@ -70,6 +70,10 @@ public class StorageRouterService {
     public boolean isRemote(long profileId) { return "S3".equalsIgnoreCase(getProfile(profileId).provider()); }
 
     public String signedReadUrl(long profileId, String key, int ttl, boolean browser) {
+        return signedReadUrl(profileId, key, ttl, browser, null);
+    }
+
+    public String signedReadUrl(long profileId, String key, int ttl, boolean browser, String responseContentType) {
         var profile = getProfile(profileId);
         if (!"S3".equalsIgnoreCase(profile.provider())) throw BizException.conflict("当前存储不支持签名直连");
         if (browser) {
@@ -77,7 +81,7 @@ public class StorageRouterService {
             if (!endpoint.isBlank()) profile = new StorageProfileMeta(profile.id(), profile.provider(), profile.rootPath(), endpoint,
                     profile.bucket(), profile.region(), profile.accessKey(), profile.secretCipher(), profile.maxFileBytes());
         }
-        return s3Provider.generatePresignedGetUrl(profile, cipher.decrypt(profile.secretCipher()), key, ttl);
+        return s3Provider.generatePresignedGetUrl(profile, cipher.decrypt(profile.secretCipher()), key, ttl, responseContentType);
     }
 
     public String probeInput(com.wanyue.cloud.modules.drive.DriveModels.MediaSource source) {

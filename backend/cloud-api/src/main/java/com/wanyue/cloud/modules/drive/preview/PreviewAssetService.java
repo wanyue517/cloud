@@ -442,9 +442,12 @@ public class PreviewAssetService {
         // H.264, and an incompatible audio track does not force a video transcode.
         boolean copyVideo = "h264".equals(probe.videoCodec()) && !probe.videoTranscodeRequired();
         if (copyVideo) args.addAll(List.of("-c:v", "copy"));
-        else args.addAll(List.of("-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        else args.addAll(List.of("-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+                "-preset", "veryfast", "-crf", "23",
                 "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"));
-        if ("aac".equals(probe.audioCodec()) || probe.audioCodec().isEmpty()) args.addAll(List.of("-c:a", "copy"));
+        boolean copyAudio = "aac".equals(probe.audioCodec())
+                || (probe.audioCodec().isEmpty() && "READY".equals(probe.status()));
+        if (copyAudio) args.addAll(List.of("-c:a", "copy"));
         else args.addAll(List.of("-c:a", "aac", "-ac", "2", "-b:a", "128k"));
         args.addAll(List.of("-movflags", "+faststart"));
         return args;

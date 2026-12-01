@@ -25,7 +25,8 @@ public class HlsMediaController {
     }
 
     @RequestMapping(value = "/hls", method = {RequestMethod.GET, RequestMethod.HEAD})
-    public ResponseEntity<?> hls(@RequestParam String ticket, @RequestParam String file) throws IOException {
+    public ResponseEntity<?> hls(@RequestParam String ticket, @RequestParam String file,
+            @RequestHeader(required = false) HttpHeaders requestHeaders) throws IOException {
         JwtTokenProvider.MediaStreamTicket claims;
         try {
             claims = jwt.verifyMediaStreamTicket(ticket);
@@ -52,8 +53,61 @@ public class HlsMediaController {
                     .contentType(MediaType.parseMediaType("application/vnd.apple.mpegurl"))
                     .header("X-Content-Type-Options", "nosniff").body(result.toString());
         }
+        long length = Files.size(path);
+        var mediaType = MediaType.parseMediaType("video/mp2t");
+        java.util.List<HttpRange> ranges;
+        try {
+            ranges = requestHeaders == null ? java.util.List.of() : requestHeaders.getRange();
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes */" + length).build();
+        }
+        if (!ranges.isEmpty() && length > 0) {
+            HttpRange range = ranges.get(0);
+            long start;
+            long end;
+            try {
+                start = range.getRangeStart(length);
+                end = range.getRangeEnd(length);
+            } catch (IllegalArgumentException invalid) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + length).build();
+            }
+            if (start < 0 || start >= length || end < start) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + length).build();
+            }
+            long slice = end - start + 1;
+            var channel = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ);
+            channel.position(start);
+            var bounded = new java.io.FilterInputStream(java.nio.channels.Channels.newInputStream(channel)) {
+                long remaining = slice;
+                @Override public int read() throws IOException {
+                    if (remaining <= 0) return -1;
+                    int b = super.read();
+                    if (b >= 0) remaining--;
+                    return b;
+                }
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    if (remaining <= 0) return -1;
+                    int n = super.read(b, off, (int) Math.min(len, remaining));
+                    if (n > 0) remaining -= n;
+                    return n;
+                }
+            };
+            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                    .cacheControl(CacheControl.noStore())
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + length)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .contentType(mediaType)
+                    .contentLength(slice)
+                    .body(new org.springframework.core.io.InputStreamResource(bounded));
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .contentType(MediaType.parseMediaType("video/mp2t"))
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .contentType(mediaType)
+                .contentLength(length)
                 .header("X-Content-Type-Options", "nosniff").body(new FileSystemResource(path));
     }
 }

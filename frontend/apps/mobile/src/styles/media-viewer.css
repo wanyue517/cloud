@@ -217,7 +217,7 @@
 @media (orientation:landscape) and (max-height:500px) { .media-adjacent-image { padding-bottom:calc(84px + var(--safe-bottom)); } }
 
 /* The three real image windows retain their identity across selection. */
-.media-image-page { position:absolute; inset-block:0; width:100%; display:flex; flex-direction:column; min-height:0; }
+.media-image-page { position:absolute; inset-block:0; left:0; width:100%; display:flex; flex-direction:column; min-height:0; backface-visibility:hidden; }
 .media-image-page-neighbor { pointer-events:none; }
 .media-page-track-dismissing .media-image-page-neighbor { visibility:hidden; }
 .media-image-page .media-adjacent-placeholder { margin:auto; }
@@ -229,7 +229,10 @@
 .media-image-prev { left:max(8px,var(--safe-left)); }
 .media-image-next { right:max(8px,var(--safe-right)); }
 .viewer-image-canvas > img { flex-shrink:0; }
-.viewer-image-pending { position:absolute; opacity:0; pointer-events:none; transition:none !important; }
+.viewer-image-layer { position:absolute; inset:0; margin:auto; backface-visibility:hidden; }
+.viewer-image-retiring { z-index:1; pointer-events:none; }
+.viewer-image-current { z-index:2; }
+.viewer-image-pending { z-index:3; opacity:0; pointer-events:none; transition:none !important; }
 .media-dismiss-finished { visibility:hidden !important; opacity:0 !important; pointer-events:none !important; }
 .media-dismissed-leave-active { transition:none !important; }
 .media-dismissed-leave-to { opacity:0 !important; }

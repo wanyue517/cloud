@@ -222,6 +222,7 @@ async function send<T>(options: RequestOptions): Promise<T> {
             }
         }
 
+        let refreshNetworkError = false
         if (unauthorized && isProtectedApi && !options.skipRefresh &&
             !options._retried && hooks.refreshAccessToken) {
             try {
@@ -237,12 +238,16 @@ async function send<T>(options: RequestOptions): Promise<T> {
                     headers.set('Authorization', `Bearer ${newToken}`)
                     return send<T>({...options, headers, _retried: true})
                 }
-            } catch {
-                // 刷新失败，交给下方统一处理
+            } catch (refreshError) {
+                const normalizedRefresh = await normalizeError(refreshError)
+                // 仅当刷新接口因断网/超时失败（无 HTTP 状态码）时不误清登录态，避免后台刚唤醒被踢回登录页
+                if (!normalizedRefresh.httpStatus && normalizedRefresh.code !== 401 && normalizedRefresh.code !== 403) {
+                    refreshNetworkError = true
+                }
             }
         }
 
-        if (unauthorized && isProtectedApi) hooks.onUnauthorized?.()
+        if (unauthorized && isProtectedApi && !refreshNetworkError) hooks.onUnauthorized?.()
         if (!options.silent && !axios.isCancel(error)) hooks.onError?.(normalized)
         throw normalized
     }

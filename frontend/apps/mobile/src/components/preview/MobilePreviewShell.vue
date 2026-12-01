@@ -459,7 +459,7 @@ async function handleDownload() {
         <template v-if="previewKind === 'image'">
           <div v-for="page in imagePages" :key="page.key"
             class="media-image-page" :class="{ 'media-image-page-neighbor': page.offset !== 0 }"
-            :style="{ left: page.offset === 0 ? '0' : page.offset < 0 ? 'calc(-100% - 12px)' : 'calc(100% + 12px)' }"
+            :style="{ transform: page.offset === 0 ? 'translate3d(0, 0, 0)' : page.offset < 0 ? 'translate3d(calc(-100% - 12px), 0, 0)' : 'translate3d(calc(100% + 12px), 0, 0)' }"
             :inert="page.offset !== 0" :aria-hidden="page.offset !== 0">
             <MobileImagePreviewer v-if="page.allowed"
               :ref="el => setImageViewer(page.key, el)"

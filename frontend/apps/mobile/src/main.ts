@@ -6,7 +6,7 @@ import router from './router'
 import { initMobileTheme, isDarkTheme } from '@/lib/theme-sync'
 import { initNetworkGuard } from '@/lib/network'
 import { setupSession } from '@repo/session/session'
-import { mobileLoginUrl } from '@repo/session/navigation'
+import { mobileLoginUrl, safeMobileReturnPath } from '@repo/session/navigation'
 import {
   buildApiBaseUrl,
   createNativeTokenStorage,
@@ -42,7 +42,22 @@ async function bootstrap() {
 
   setupSession(
     () => {
-      window.location.replace(mobileLoginUrl(window.location.pathname + window.location.search + window.location.hash))
+      const currentPath =
+        router.currentRoute.value.fullPath ||
+        window.location.pathname + window.location.search + window.location.hash
+      const prefixed = currentPath.startsWith('/m')
+        ? currentPath
+        : `/m${currentPath.startsWith('/') ? currentPath : `/${currentPath}`}`
+      if (isNativeApp()) {
+        if (router.currentRoute.value.name !== 'mobile-login') {
+          void router.replace({
+            name: 'mobile-login',
+            query: { redirect: safeMobileReturnPath(prefixed) },
+          })
+        }
+        return
+      }
+      window.location.replace(mobileLoginUrl(prefixed))
     },
     {
       clientType: getSessionClientType(),
@@ -61,7 +76,14 @@ async function bootstrap() {
   // Start account bootstrap before the router renders the first authenticated view.
   // The route guard and background runner share the same in-flight profile request.
   void prepareMobileAccount()
-  createApp(App).use(router).mount('#app')
+  const app = createApp(App).use(router)
+  // Keep index.html boot-screen visible until the initial route resolves (bounded
+  // so slow networks still render the app shell cleanly without double spinners).
+  await Promise.race([
+    router.isReady(),
+    new Promise<void>(resolve => setTimeout(resolve, 1500)),
+  ])
+  app.mount('#app')
 }
 
 void bootstrap()

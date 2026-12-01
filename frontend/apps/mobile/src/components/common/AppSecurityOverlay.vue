@@ -79,7 +79,13 @@ async function handlePasswordUnlock() {
 }
 
 onMounted(() => {
-  if (!mobileCapabilities.appSecurityShield) return
+  if (typeof window !== 'undefined') {
+    ;(window as Window & { __cloudlanePrivacyMounted?: boolean }).__cloudlanePrivacyMounted = true
+  }
+  if (!mobileCapabilities.appSecurityShield) {
+    void acknowledgeNativePrivacy()
+    return
+  }
   updateNativePolicy()
   stopPrivateWatch = onPrivateSessionChange(updateNativePolicy)
   window.addEventListener('cloudlane-native-active', onActive)
@@ -98,6 +104,9 @@ onMounted(() => {
   void onActive()
 })
 onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    ;(window as Window & { __cloudlanePrivacyMounted?: boolean }).__cloudlanePrivacyMounted = false
+  }
   stopStateWatch?.()
   stopPrivateWatch?.()
   window.removeEventListener('cloudlane-native-active', onActive)

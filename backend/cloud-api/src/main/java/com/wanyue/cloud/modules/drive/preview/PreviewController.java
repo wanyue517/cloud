@@ -215,7 +215,11 @@ public class PreviewController {
         boolean directAllowed = "DIRECT".equals(policy) || "AUTO".equals(policy);
         if (privateSessionId == null && video && "ORIGINAL".equals(normalizedAsset) && !forceProxy && directAllowed) {
             try {
-                String url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true);
+                // Always sign response-content-type so iOS AVPlayer/WebKit accepts small
+                // single-PUT S3 objects whose key has no file extension.
+                String contentType = MediaStreamController.resolveMediaType(source.mimeType(), source.name()).toString();
+                String url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true, contentType);
+                if (url == null) url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true);
                 return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, "AUTO".equals(policy)));
             } catch (RuntimeException e) {
                 if (!"AUTO".equals(policy)) throw e;

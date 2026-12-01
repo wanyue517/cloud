@@ -8,6 +8,8 @@ import LocalAuthentication
 import UserNotifications
 import CryptoKit
 import Security
+import AVKit
+import AVFoundation
 
 @objc(LivePhotoPlugin)
 public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
@@ -39,7 +41,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "vaultStore", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "vaultRead", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "vaultRemove", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "vaultClear", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "vaultClear", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "playVideo", returnType: CAPPluginReturnPromise)
     ]
     @objc func isAvailable(_ call: CAPPluginCall) {
         let context = LAContext()
@@ -137,6 +140,57 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     }
     private var exportCall: CAPPluginCall?
     private var pickerCall: CAPPluginCall?
+    private var videoCall: CAPPluginCall?
+
+    @objc func playVideo(_ call: CAPPluginCall) {
+        guard let rawUrl = call.getString("url"),
+              let url = URL(string: rawUrl),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            call.reject("视频播放地址无效")
+            return
+        }
+        let startPosition = max(0.0, call.getDouble("startPosition") ?? 0.0)
+        let requestedRate = call.getFloat("playbackRate") ?? 1.0
+        let safeRate: Float = (requestedRate.isFinite && requestedRate > 0 && requestedRate <= 4.0) ? requestedRate : 1.0
+        DispatchQueue.main.async {
+            guard self.videoCall == nil,
+                  let controller = self.bridge?.viewController,
+                  controller.presentedViewController == nil else {
+                call.reject("当前已有原生弹窗打开，请关闭后重试")
+                return
+            }
+            self.videoCall = call
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            let asset = AVURLAsset(url: url)
+            let item = AVPlayerItem(asset: asset)
+            let player = AVPlayer(playerItem: item)
+            player.automaticallyWaitsToMinimizeStalling = true
+            let playerVC = CloudlaneVideoPlayerController()
+            playerVC.player = player
+            playerVC.allowsPictureInPicturePlayback = true
+            playerVC.modalPresentationStyle = .fullScreen
+            playerVC.onFinish = { [weak self] result in
+                DispatchQueue.main.async {
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    let active = self?.videoCall
+                    self?.videoCall = nil
+                    active?.resolve(result)
+                }
+            }
+            controller.present(playerVC, animated: true) {
+                if startPosition > 0.5 {
+                    let target = CMTime(seconds: startPosition, preferredTimescale: 600)
+                    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                        player.playImmediately(atRate: safeRate)
+                    }
+                } else {
+                    player.playImmediately(atRate: safeRate)
+                }
+            }
+        }
+    }
 
     @objc func exportFile(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
@@ -829,5 +883,87 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
         let handler = completion
         completion = nil
         handler?()
+    }
+}
+
+private final class CloudlaneVideoPlayerController: AVPlayerViewController {
+    var onFinish: (([String: Any]) -> Void)?
+    private var finished = false
+    private var didReachEnd = false
+    private var playbackErrorMessage: String?
+    private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        if let item = player?.currentItem {
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                self?.didReachEnd = true
+            }
+            failObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self] notification in
+                if let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError {
+                    self?.playbackErrorMessage = err.localizedDescription
+                } else {
+                    self?.playbackErrorMessage = "原生播放器播放中断"
+                }
+            }
+            statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+                if observed.status == .failed {
+                    DispatchQueue.main.async {
+                        self?.playbackErrorMessage = observed.error?.localizedDescription ?? "原生播放器无法解码该视频"
+                        if self?.presentingViewController != nil && self?.isBeingDismissed == false {
+                            self?.dismiss(animated: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent {
+            completeIfNeeded()
+        }
+    }
+
+    private func completeIfNeeded() {
+        guard !finished else { return }
+        finished = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if let obs = endObserver { NotificationCenter.default.removeObserver(obs); endObserver = nil }
+        if let obs = failObserver { NotificationCenter.default.removeObserver(obs); failObserver = nil }
+        let current = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
+        let total = player?.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+        let safeCurrent = current.isFinite && current >= 0 ? current : 0
+        let safeTotal = total.isFinite && total > 0 ? total : 0
+        let itemFailed = player?.currentItem?.status == .failed
+        let errText = playbackErrorMessage ?? player?.currentItem?.error?.localizedDescription ?? ""
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        let callback = onFinish
+        onFinish = nil
+        callback?([
+            "currentTime": safeCurrent,
+            "duration": safeTotal,
+            "ended": didReachEnd,
+            "failed": itemFailed || !errText.isEmpty,
+            "error": errText
+        ])
+    }
+
+    deinit {
+        if let obs = endObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = failObserver { NotificationCenter.default.removeObserver(obs) }
     }
 }

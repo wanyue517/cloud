@@ -35,13 +35,20 @@ let loadingTimer: ReturnType<typeof setTimeout> | undefined
 
 const errorText = ref('')
 const imageUrl = ref<string | null>(null)
+const retiringUrl = ref<string | null>(null)
 const pendingUrl = ref<string | null>(null)
+let retiringRafA = 0
+let retiringRafB = 0
 watch(() => props.active && loading.value && !imageUrl.value, waiting => {
   clearTimeout(loadingTimer)
   showLoading.value = false
   if (waiting) loadingTimer = setTimeout(() => { showLoading.value = true }, 380)
 }, { immediate: true })
-const renderUrls = computed(() => [imageUrl.value, pendingUrl.value].filter((url): url is string => Boolean(url)))
+const renderUrls = computed(() =>
+  [retiringUrl.value, imageUrl.value, pendingUrl.value].filter(
+    (url, idx, arr): url is string => Boolean(url) && arr.indexOf(url) === idx,
+  ),
+)
 let displayedQuality: 'thumbnail' | 'screen' | 'original' | undefined
 let loadingActiveImage = false
 let imageAbort: AbortController | undefined
@@ -54,8 +61,34 @@ const canViewOriginal = computed(() => isJpeg(props.node) && props.node.size > 5
 function cacheKey(node: DriveNode, version?: string, quality: 'screen' | 'original' = 'screen') {
   return previewImageKey(getServerOrigin(), userState.profile?.id ?? '', node, version, quality, Boolean(props.privateMode))
 }
+function clearRetiring() {
+  if (retiringRafA) { cancelAnimationFrame(retiringRafA); retiringRafA = 0 }
+  if (retiringRafB) { cancelAnimationFrame(retiringRafB); retiringRafB = 0 }
+  if (retiringUrl.value) {
+    URL.revokeObjectURL(retiringUrl.value)
+    retiringUrl.value = null
+  }
+}
 function seedThumbnail() {
   if (imageUrl.value || props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
+  const version = props.versionId ?? props.node.currentVersionId ?? undefined
+  // If a higher-resolution preview is already cached for this neighbor/active page,
+  // bind it before the first paint so swiping lands on the crisp frame without swapping.
+  const origKey = cacheKey(props.node, version, 'original')
+  const cachedOrig = origKey ? originalImageCache.get(origKey) : undefined
+  if (cachedOrig) {
+    imageUrl.value = URL.createObjectURL(cachedOrig)
+    displayedQuality = 'original'
+    originalReady.value = true
+    return
+  }
+  const scrKey = cacheKey(props.node, version, 'screen')
+  const cachedScr = scrKey ? imagePreviewCache.get(scrKey) : undefined
+  if (cachedScr) {
+    imageUrl.value = URL.createObjectURL(cachedScr)
+    displayedQuality = 'screen'
+    return
+  }
   const thumbnail = cachedNodeThumbnail(props.node)
   if (!thumbnail) return
   // Bind the already-loaded list resource before the first paint; the next
@@ -63,9 +96,9 @@ function seedThumbnail() {
   imageUrl.value = URL.createObjectURL(thumbnail)
   displayedQuality = 'thumbnail'
 }
-// Mount the next image as an invisible second layer, decode the actual DOM
-// element, then promote it without replacing its DOM node or removing the old
-// image before Vue has committed the new frame.
+// Mount the next image as an invisible layer, decode the actual DOM element,
+// then keep the previous layer painted underneath for two compositor frames
+// after the new layer becomes visible so WebKit never flashes black on promotion.
 async function replaceImage(blob: Blob, seq: number, signal: AbortSignal) {
   if (seq !== loadSeq || signal.aborted) return false
   const url = URL.createObjectURL(blob)
@@ -78,14 +111,27 @@ async function replaceImage(blob: Blob, seq: number, signal: AbortSignal) {
     await element.decode()
     if (seq !== loadSeq || signal.aborted || pendingUrl.value !== url) return false
     const previous = imageUrl.value
+    clearRetiring()
+    if (previous) retiringUrl.value = previous
     imageUrl.value = url
     pendingUrl.value = null
     await nextTick()
-    if (previous) requestAnimationFrame(() => URL.revokeObjectURL(previous))
+    if (previous) {
+      retiringRafA = requestAnimationFrame(() => {
+        retiringRafA = 0
+        retiringRafB = requestAnimationFrame(() => {
+          retiringRafB = 0
+          if (retiringUrl.value === previous) {
+            retiringUrl.value = null
+            URL.revokeObjectURL(previous)
+          }
+        })
+      })
+    }
     return true
   } finally {
     if (pendingUrl.value === url) pendingUrl.value = null
-    if (imageUrl.value !== url) URL.revokeObjectURL(url)
+    if (imageUrl.value !== url && retiringUrl.value !== url) URL.revokeObjectURL(url)
   }
 }
 async function fetchScreen(node: DriveNode, version: string | undefined, signal: AbortSignal): Promise<Blob> {
@@ -96,17 +142,22 @@ async function prefetchNeighbors() {
   if (!props.active || !networkStatus.online || networkStatus.saveData || networkStatus.kind === 'cellular') return
   const abort = new AbortController()
   prefetchAbort = abort
-  const generation = imagePreviewCache.generation()
+  const screenGen = imagePreviewCache.generation()
+  const origGen = originalImageCache.generation()
   for (const node of props.neighbors ?? []) {
     if (abort.signal.aborted) break
-    if (props.privateMode || props.node.hidden || node.hidden || (!props.allowCrossSpaceImages && node.spaceId !== props.node.spaceId) || !isJpeg(node)) continue
+    if (props.privateMode || props.node.hidden || node.hidden || (!props.allowCrossSpaceImages && node.spaceId !== props.node.spaceId)) continue
     const version = node.currentVersionId ?? undefined
-    const key = cacheKey(node, version)
-    if (!key || imagePreviewCache.get(key) || originalImageCache.get(cacheKey(node, version, 'original') ?? '')) continue
+    const screenKey = cacheKey(node, version, 'screen')
+    const originalKey = cacheKey(node, version, 'original')
+    if (!screenKey || !originalKey || imagePreviewCache.get(screenKey) || originalImageCache.get(originalKey)) continue
     try {
       if (!await mobileDriveApi.imageCacheAllowed(node, version, abort.signal)) continue
       const blob = await fetchScreen(node, version, abort.signal)
-      if (!abort.signal.aborted) imagePreviewCache.set(key, blob, generation)
+      if (!abort.signal.aborted) {
+        if (isJpeg(node) && node.size > 512 * 1024) imagePreviewCache.set(screenKey, blob, screenGen)
+        else originalImageCache.set(originalKey, blob, origGen)
+      }
     } catch { /* speculative loading must not interrupt the current image */ }
   }
 }
@@ -143,6 +194,7 @@ function clearSingleTapTimer() {
 }
 
 function revokeCurrentUrl() {
+  clearRetiring()
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
   if (pendingUrl.value) URL.revokeObjectURL(pendingUrl.value)
   imageUrl.value = null
@@ -524,8 +576,13 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
           :data-current-image="url === imageUrl ? '' : undefined"
           :data-pending-image="url === pendingUrl ? '' : undefined"
           :alt="props.node.name"
-          class="max-h-full max-w-full object-contain will-change-transform"
-          :class="{ 'viewer-image-settle': !isInteracting, 'viewer-image-pending': url === pendingUrl }"
+          class="viewer-image-layer max-h-full max-w-full object-contain will-change-transform"
+          :class="{
+            'viewer-image-settle': !isInteracting,
+            'viewer-image-retiring': url === retiringUrl,
+            'viewer-image-current': url === imageUrl,
+            'viewer-image-pending': url === pendingUrl,
+          }"
           :style="imageStyle"
           draggable="false"
         />

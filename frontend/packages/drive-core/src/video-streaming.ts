@@ -6,14 +6,25 @@ export interface VideoStreamState {
   errorMessage: string | null
 }
 
+export function supportsNativeHls(media?: Pick<HTMLVideoElement, 'canPlayType'> | null): boolean {
+  if (media && typeof media.canPlayType === 'function') {
+    return Boolean(media.canPlayType('application/vnd.apple.mpegurl'))
+  }
+  if (typeof document !== 'undefined') {
+    return Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))
+  }
+  return false
+}
+
 /** HLS remains lazy-loaded so ordinary MP4 previews pay no extra startup cost. */
 export async function attachHlsPlayback(
   media: HTMLVideoElement,
   url: string,
   onFailure: (reason: 'network' | 'media') => void,
 ): Promise<() => void> {
-  if (media.canPlayType('application/vnd.apple.mpegurl')) {
+  if (supportsNativeHls(media)) {
     media.src = url
+    media.load()
     return () => { media.removeAttribute('src'); media.load() }
   }
   const { default: Hls } = await import('hls.js')

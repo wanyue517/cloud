@@ -28,7 +28,9 @@ export default defineConfig(({ mode }) => {
     },
   }
   if (env.CAPACITOR_BUILD === '1') {
-    config.base = './'
+    // Capacitor serves dist/ at root (capacitor://localhost or https://localhost).
+    // Relative './' breaks ES module resolution whenever WebView reloads on a nested route.
+    config.base = '/'
   }
   return config
 })

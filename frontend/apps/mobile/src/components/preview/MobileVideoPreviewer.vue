@@ -4,7 +4,7 @@ import { cachedNodeThumbnail } from '@/lib/thumb-cache'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showToast } from '@/lib/feedback'
 import { smoothScrollTo } from '@/lib/motion'
-import { Loader2, Lock, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
+import { Loader2, Lock, Maximize2, Play, RefreshCw, Unlock, WifiOff, X } from '@lucide/vue'
 import Player from 'xgplayer'
 import 'xgplayer/dist/index.min.css'
 import { isConflictError, normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -19,12 +19,15 @@ import {
 } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
+  supportsNativeHls,
   type VideoAssetType,
   type VideoStreamState,
 } from '@repo/drive-core/video-streaming'
 import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
 import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
+import { getNativePlatform } from '@/native/platform'
+import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 
 const props = defineProps<{
   node: DriveNode
@@ -50,6 +53,16 @@ const retrying = ref(false)
 const streamReady = ref(false)
 const posterUrl = ref('')
 const firstFrame = ref(false)
+const nativePlayerAvailable = supportsNativeVideoPlayer()
+const isIosWebKit =
+  getNativePlatform() === 'ios' ||
+  (typeof navigator !== 'undefined' && /iP(hone|ad|od)/i.test(navigator.userAgent))
+const nativeDirectReady = ref(false)
+const launchingNative = ref(false)
+let activeStreamUrl = ''
+let activeStreamMode: 'DIRECT' | 'PROXY' | undefined
+let activeProxyFallbackAllowed = false
+let nativeSavedPosition = 0
 async function loadPoster(seq: number) {
   for (let attempt = 0; attempt < 8 && seq === runSeq && !firstFrame.value && !posterUrl.value; attempt++) {
     try {
@@ -170,26 +183,28 @@ function applyPlaybackRate(rate: number) {
 async function mountPlayer(streamUrl: string, seq: number, position = 0, playing = false, hls = false) {
   if (seq !== runSeq) return
   destroyPlayer()
+  activeStreamUrl = streamUrl
   firstFrame.value = false
   streamReady.value = true
-  loading.value = false
   errorText.value = ''
   currentRate.value = 1
   rateMenuOpen.value = false
   await nextTick()
   if (seq !== runSeq || !containerRef.value) return
+  const useNativeHls = hls && supportsNativeHls()
+  const shouldAutoplay = playing && position <= 0 && !isIosWebKit
   player = new Player({
     el: containerRef.value,
-    url: hls ? '' : streamUrl,
+    url: hls && !useNativeHls ? '' : streamUrl,
     playsinline: true,
-    preload: 'auto',
+    preload: isIosWebKit ? 'metadata' : 'auto',
     // The preview shell supplies the viewport; fluid mode forces a 16:9 box.
     fluid: false,
     width: '100%',
     height: '100%',
     videoFillMode: 'contain',
     ...(posterUrl.value ? { poster: posterUrl.value } : {}),
-    autoplay: playing && position <= 0,
+    autoplay: shouldAutoplay,
     defaultPlaybackRate: 1,
     // 关闭 xgplayer 内置倍速与内置长按倍速，统一由移动端触控倍速胶囊和手势层控制，彻底避免默认 2x 与冲突
     playbackRate: false,
@@ -226,20 +241,40 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
   }
   player.on('loadedmetadata', updateResumePrompt)
   player.on('durationchange', updateResumePrompt)
-  if (hls) instance.handleSource = false
+  if (hls && !useNativeHls) instance.handleSource = false
   const startedAt = performance.now()
-  player.on('loadedmetadata', () => { if (player === instance) console.debug('[video] metadata ms', Math.round(performance.now() - startedAt)) })
+  const markReady = () => {
+    if (player !== instance || seq !== runSeq) return
+    loading.value = false
+    playbackSession?.ready()
+  }
+  player.on('loadedmetadata', () => {
+    if (player !== instance || seq !== runSeq) return
+    console.debug('[video] metadata ms', Math.round(performance.now() - startedAt))
+    // On iOS WKWebView, preload="auto" is throttled while paused, so canplay may not fire
+    // until user interaction. Valid metadata proves the stream is reachable and decodable.
+    if (isIosWebKit && !shouldAutoplay) {
+      markReady()
+    }
+  })
   player.on('play', () => { if (player === instance) compatibilityPlaying = true })
-  player.on('playing', () => { if (player === instance) { loading.value = false; playbackSession?.ready(); console.debug('[video] playing ms', Math.round(performance.now() - startedAt)) } })
+  player.on('playing', () => {
+    if (player === instance) {
+      firstFrame.value = true
+      markReady()
+      console.debug('[video] playing ms', Math.round(performance.now() - startedAt))
+    }
+  })
   const markPlayable = () => {
     if (player !== instance || seq !== runSeq) return
     if (!firstFrame.value) console.debug('[video] first frame ms', Math.round(performance.now() - startedAt))
     firstFrame.value = true
+    markReady()
   }
   // loadeddata signals the first decoded sample. Waiting for canplaythrough would
   // cause short/slow videos to buffer much more than is needed for the first frame.
   player.on('loadeddata', markPlayable)
-  player.on('canplay', () => { markPlayable(); if (player === instance) playbackSession?.ready() })
+  player.on('canplay', markPlayable)
   player.on('progress', () => {
     if (player === instance) playbackSession?.progress()
   })
@@ -253,7 +288,7 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
   player.once('loadedmetadata', () => {
     if (player !== instance) return
     if (position > 0) instance.currentTime = position
-    if (playing) void instance.play()?.catch(() => undefined)
+    if (playing && !isIosWebKit) void instance.play()?.catch(() => undefined)
   })
   const enforceInitialRate = () => {
     if (!player || speedBoosting) return
@@ -310,13 +345,73 @@ async function mountPlayer(streamUrl: string, seq: number, position = 0, playing
       updateResumePrompt()
     })
     .catch(() => undefined)
-  if (hls) {
+  if (hls && !useNativeHls) {
     const media = instance.media as HTMLVideoElement
     const dispose = await attachHlsPlayback(media, streamUrl, (reason) => {
       if (player === instance) void playbackSession?.recover(reason)
     })
     if (seq !== runSeq || player !== instance) dispose()
     else disposeHls = dispose
+  }
+}
+
+async function launchNativePlayback(seq = runSeq, forceProxy = false) {
+  if (!nativePlayerAvailable || launchingNative.value || seq !== runSeq) return
+  launchingNative.value = true
+  const startPos = player ? Number(player.currentTime || 0) : nativeSavedPosition
+  const rate = currentRate.value || 1
+  if (player && !player.paused) {
+    try { player.pause() } catch { /* ignore */ }
+  }
+  try {
+    const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+    let url = !forceProxy ? activeStreamUrl : ''
+    let mode = activeStreamMode
+    let fallbackAllowed = activeProxyFallbackAllowed
+    if (!url) {
+      const ticket = await mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
+        versionId,
+        assetType: activeAsset,
+        forceProxy,
+      })
+      if (seq !== runSeq) return
+      url = ticket.streamUrl
+      mode = ticket.mode
+      fallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
+      activeStreamUrl = url
+      activeStreamMode = mode
+      activeProxyFallbackAllowed = fallbackAllowed
+    }
+    const result = await openNativeVideoPlayer({
+      url,
+      startPosition: startPos,
+      playbackRate: rate,
+    })
+    if (seq !== runSeq) return
+    if (result.currentTime >= 1) {
+      nativeSavedPosition = result.ended ? 0 : result.currentTime
+      if (player && !result.ended) player.currentTime = result.currentTime
+      void mobileDriveApi.saveProgress(props.node.spaceId, props.node.id, 'VIDEO', nativeSavedPosition).catch(() => undefined)
+    }
+    if (result.failed) {
+      if (mode === 'DIRECT' && fallbackAllowed && !forceProxy) {
+        launchingNative.value = false
+        activeStreamUrl = ''
+        await launchNativePlayback(seq, true)
+        return
+      }
+      if (activeAsset === 'ORIGINAL') {
+        nativeDirectReady.value = false
+        showToast('原生播放器不支持此编码，正在准备兼容流…')
+        await beginTranscode(seq)
+        return
+      }
+      showToast(result.error || '原生播放器播放失败')
+    }
+  } catch (err) {
+    if (seq === runSeq) showToast(normalizeErrorMessage(err, '无法打开原生播放器'))
+  } finally {
+    launchingNative.value = false
   }
 }
 
@@ -332,6 +427,11 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
         forceProxy,
       }),
     applyAddress: async (address, position, playing) => {
+      if (seq === runSeq) {
+        activeStreamUrl = address.streamUrl
+        activeStreamMode = address.mode
+        activeProxyFallbackAllowed = Boolean(address.proxyFallbackAllowed)
+      }
       if (seq === runSeq && address.assetType && address.assetType !== 'ORIGINAL') {
         activeAsset = address.assetType
         compatibilityStarted = true
@@ -343,7 +443,7 @@ async function startPlayback(assetType: VideoAssetType, seq: number) {
     getPosition: () => Number(player?.currentTime ?? compatibilityPosition),
     isPlaying: () => (player ? !player.paused || (compatibilityStarted && compatibilityPlaying) : compatibilityPlaying),
     proxyBeforeStartupFallback: true,
-    directStartupMs: 4000,
+    directStartupMs: 8000,
     onStartupTimeout: () => {
       if (seq !== runSeq) return
       if (activeAsset === 'ORIGINAL' && !originalNetworkFailed) void beginTranscode(seq)
@@ -388,10 +488,9 @@ async function pollProbe(seq: number) {
       probeTimer = setTimeout(() => {
         void pollProbe(seq)
       }, 2500)
-    } else if (isQuickTimeVideo(props.node.name, props.node.mimeType) &&
+    } else if (!nativePlayerAvailable && isQuickTimeVideo(props.node.name, props.node.mimeType) &&
       (result.status === 'READY' || result.strategy !== 'UNKNOWN')) {
-      // MOV can decode single frames but stall its timeline on WebKit. Normalize
-      // the container regardless of the first-frame check, unless already advancing.
+      // Non-iOS WebViews often cannot decode QuickTime/HEVC MOV directly; normalize the container.
       if (!player || Number(player.currentTime) < 0.5 || player.paused) await beginTranscode(seq)
     } else if (needsVideoCompatibility(result, containerRef.value?.querySelector('video'))) {
       await beginTranscode(seq)
@@ -463,9 +562,14 @@ async function startVideoFlow(bypassCellular = false) {
   if (probeTimer) clearTimeout(probeTimer)
   compatibilityStarted = false
   compatibilityPosition = 0
-  compatibilityPlaying = true
+  compatibilityPlaying = !isIosWebKit
   firstFrame.value = false
   originalNetworkFailed = false
+  nativeDirectReady.value = false
+  activeStreamUrl = ''
+  activeStreamMode = undefined
+  activeProxyFallbackAllowed = false
+  nativeSavedPosition = 0
   progressiveVideo.value = preferProgressiveVideo
   destroyPlayer()
   progressNode = { spaceId: props.node.spaceId, id: props.node.id }
@@ -481,11 +585,38 @@ async function startVideoFlow(bypassCellular = false) {
   needsCellularConfirm.value = false
   loading.value = true
   if (!posterUrl.value) void loadPoster(seq)
+
+  // On native iOS, QuickTime MOV (HEVC / HDR / Dolby Vision / VFR) plays instantaneously
+  // via AVPlayerViewController with 0% server transcode cost and zero WKWebView timeline stalls.
+  if (nativePlayerAvailable && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
+    activeAsset = 'ORIGINAL'
+    nativeDirectReady.value = true
+    loading.value = false
+    const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+    void mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, { versionId, assetType: 'ORIGINAL' })
+      .then((ticket) => {
+        if (seq !== runSeq) return
+        activeStreamUrl = ticket.streamUrl
+        activeStreamMode = ticket.mode
+        activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
+        if (ticket.assetType && ticket.assetType !== 'ORIGINAL') activeAsset = ticket.assetType
+      })
+      .catch(() => undefined)
+    void mobileDriveApi.getProgress(props.node.spaceId, props.node.id)
+      .then((saved) => {
+        if (seq === runSeq && saved && saved.progressType === 'VIDEO' && saved.positionValue >= 5) {
+          nativeSavedPosition = saved.positionValue
+        }
+      })
+      .catch(() => undefined)
+    return
+  }
+
   try {
     await startPlayback('ORIGINAL', seq)
     if (seq === runSeq && activeAsset === 'ORIGINAL' && !compatibilityStarted) {
-      if (progressiveVideo.value && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
-        // Start generating compatibility segments while the original buffers.
+      if (!nativePlayerAvailable && progressiveVideo.value && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
+        // Start generating compatibility segments while the original buffers on non-iOS clients.
         void mobileDriveApi.videoSession(props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? undefined)
           .then(asset => {
             if (seq === runSeq && !compatibilityStarted && (asset.status === 'PLAYABLE' || asset.status === 'READY') && (!player || Number(player.currentTime) < 0.5)) void beginTranscode(seq)
@@ -629,6 +760,7 @@ function onGestureTouchMove(e: TouchEvent) {
 // When paused, horizontal drags may page the gallery. Playing video retains
 // the full original gesture surface; its dedicated strip is always available.
 function canPage() {
+  if (nativeDirectReady.value) return !launchingNative.value
   return !locked.value && !rateMenuOpen.value && !speedBoosting && !gestureMode && (!player || player.paused)
 }
 function cancelPagingGesture() {
@@ -683,6 +815,26 @@ function onGestureTouchEnd(e?: TouchEvent) {
       </div>
     </div>
 
+    <!-- iOS 原生直播入口（MOV/HEVC 零转码硬件直解） -->
+    <div
+      v-else-if="nativeDirectReady"
+      class="relative z-10 flex flex-col items-center justify-center gap-3"
+    >
+      <button
+        type="button"
+        class="flex h-18 w-18 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white shadow-xl backdrop-blur active:scale-95 transition-transform"
+        :disabled="launchingNative"
+        aria-label="播放视频"
+        @click.stop="launchNativePlayback()"
+      >
+        <Loader2 v-if="launchingNative" :size="30" class="animate-spin" />
+        <Play v-else :size="32" class="translate-x-0.5 fill-current" />
+      </button>
+      <span class="rounded-full bg-black/50 px-3 py-1 text-xs text-white/80 backdrop-blur">
+        {{ launchingNative ? '正在打开原生播放器…' : '轻点使用原生播放器播放' }}
+      </span>
+    </div>
+
     <!-- 加载中 / 转码轮询 -->
     <div v-else-if="loading" class="absolute inset-0 z-10 pointer-events-none flex items-center justify-center">
       <Loader2 :size="28" class="animate-spin text-white/80" role="status" aria-label="正在加载视频" />
@@ -690,13 +842,27 @@ function onGestureTouchEnd(e?: TouchEvent) {
 
     <div
       v-else-if="errorText || transcodeAsset?.status === 'FAILED'"
-      class="relative mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3"
+      class="relative z-10 mx-6 rounded-2xl border border-white/15 bg-white/10 p-5 text-center max-w-xs space-y-3 backdrop-blur"
     >
       <p class="text-sm font-semibold">视频预览失败</p>
       <p class="text-xs text-white/75 break-words">
         {{ transcodeAsset?.errorMessage || errorText || '视频暂时无法播放' }}
       </p>
-      <div class="flex gap-2">
+      <div class="flex flex-col gap-2">
+        <IosButton
+          v-if="nativePlayerAvailable"
+          block
+          size="small"
+          round
+          type="primary"
+          :loading="launchingNative"
+          @click="launchNativePlayback()"
+        >
+          <span class="inline-flex items-center gap-1">
+            <Maximize2 :size="13" />
+            <span>使用原生播放器打开</span>
+          </span>
+        </IosButton>
         <IosButton
           v-if="transcodeAsset?.status === 'FAILED' || errorText"
           block
@@ -718,7 +884,8 @@ function onGestureTouchEnd(e?: TouchEvent) {
     <!-- xgplayer 挂载容器 + 手势控制层 -->
     <div
       v-show="streamReady"
-      class="viewer-video-player relative w-full flex-1 min-h-0 flex items-center justify-center"
+      class="viewer-video-player relative w-full flex-1 min-h-0 flex items-center justify-center transition-opacity duration-150"
+      :class="{ 'opacity-0 pointer-events-none': loading }"
       @touchstart.passive="onGestureTouchStart"
       @touchmove.passive="onGestureTouchMove"
       @touchend.passive="onGestureTouchEnd"
@@ -779,7 +946,20 @@ function onGestureTouchEnd(e?: TouchEvent) {
       </button>
 
       <!-- 移动端触控友好倍速切换按钮与弹层 -->
-      <div class="viewer-speed-control absolute right-4 bottom-20 z-10 flex flex-col items-end gap-1.5" @click.stop>
+      <div class="viewer-speed-control absolute right-4 bottom-20 z-10 flex flex-col items-end gap-2" @click.stop>
+        <button
+          v-if="nativePlayerAvailable"
+          type="button"
+          class="viewer-speed-button inline-flex min-h-11 items-center gap-1.5 rounded-full bg-black/60 px-3.5 text-xs font-medium text-white backdrop-blur active:bg-black/80"
+          :disabled="launchingNative"
+          aria-label="使用原生播放器全屏播放"
+          @click="launchNativePlayback()"
+        >
+          <Loader2 v-if="launchingNative" :size="14" class="animate-spin" />
+          <Maximize2 v-else :size="14" />
+          <span>原生播放</span>
+        </button>
+
         <button
           type="button"
           class="viewer-speed-button min-h-12 min-w-16 rounded-full bg-black/60 px-4 text-sm font-medium text-white backdrop-blur active:bg-black/80 tabular-nums"

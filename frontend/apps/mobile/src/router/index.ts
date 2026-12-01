@@ -222,7 +222,7 @@ const router = createRouter({
 router.beforeEach((to, from) => {
   const isTab = navigation.instant || (from.path === '/files' && to.name === 'mobile-space')
   const back = typeof window !== 'undefined' && window.history.state?.forward === from.fullPath
-  beginNavigation(to.fullPath, isTab || !from.name ? '' : back ? 'ios-back' : 'ios-forward')
+  beginNavigation(to.fullPath, isTab || !from.name ? '' : back ? 'ios-back' : 'ios-forward', !from.name)
   return resolveMobileRouteGuard(
     {
       fullPath: to.fullPath,

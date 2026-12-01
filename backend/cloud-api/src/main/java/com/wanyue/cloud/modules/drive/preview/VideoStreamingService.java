@@ -163,7 +163,7 @@ public class VideoStreamingService {
                     "-format_whitelist", FORMATS));
             if (remote) cmd.addAll(List.of("-rw_timeout", "15000000", "-seekable", fragmented ? "0" : "1",
                     "-multiple_requests", "0", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"));
-            if (headerProbe != null) cmd.addAll(List.of("-fflags", "+ignidx", "-ignore_chapters", "1", "-nofind_stream_info"));
+            if (headerProbe != null && !probe.videoTranscodeRequired()) cmd.addAll(List.of("-fflags", "+ignidx", "-ignore_chapters", "1", "-nofind_stream_info"));
             cmd.addAll(List.of("-probesize", "1048576", "-analyzeduration", "1000000", "-i", input));
             var encoding = new ArrayList<>(PreviewAssetService.compatibilityArguments(probe));
             encoding.subList(encoding.size() - 2, encoding.size()).clear(); // faststart applies to complete MP4, not HLS.

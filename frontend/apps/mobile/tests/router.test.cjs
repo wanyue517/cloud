@@ -101,3 +101,13 @@ test('M003: client-mode detects mobile UA, persists preferences, and maps web <-
   assert.equal(cm.mapMobilePathToWeb('/m/s/abc123'), '/s/abc123')
   assert.equal(cm.mapMobilePathToWeb('/m/admin-overview'), '/admin/')
 })
+
+test('mobile capacitor build uses absolute root base and avoids double startup loading', () => {
+  const viteConfig = fs.readFileSync(path.join(mobileRoot, 'vite.config.ts'), 'utf8')
+  assert.ok(viteConfig.includes("config.base = '/'"), 'Capacitor build must use absolute root base / so deep-route reloads resolve assets')
+  assert.ok(!viteConfig.includes("config.base = './'"), 'Capacitor build must not use relative ./ base')
+
+  const appSource = fs.readFileSync(path.join(mobileRoot, 'src/App.vue'), 'utf8')
+  assert.ok(!appSource.includes('<PreviewLoading'), 'App.vue must not render PreviewLoading alongside route navigation status')
+  assert.ok(appSource.includes('navigation.visible && route.matched.length > 0'), 'Route overlay must wait until an initial route is matched')
+})

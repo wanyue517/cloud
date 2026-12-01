@@ -1,10 +1,13 @@
 import UIKit
+import WebKit
 import Capacitor
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var privacyCover: UIView?
     private var wasBackgrounded = false
+    private var inForeground = true
+    private var recoveryReloadAttempted = false
     private var privacyGeneration = 0
     static let protectionKey = "cloudlane.native.backgroundProtection"
     private var protected: Bool { UserDefaults.standard.object(forKey: Self.protectionKey) as? Bool ?? true }
@@ -27,35 +30,86 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         privacyCover = cover
     }
 
-    func sceneWillResignActive(_ scene: UIScene) { privacyGeneration += 1; coverWindow() }
+    func sceneWillResignActive(_ scene: UIScene) {
+        inForeground = false
+        privacyGeneration += 1
+        coverWindow()
+    }
     func sceneDidEnterBackground(_ scene: UIScene) {
+        inForeground = false
         wasBackgrounded = true
+        recoveryReloadAttempted = false
         BackupBackgroundTransfer.shared.enteredBackground()
         coverWindow()
         (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
     }
-    func sceneWillEnterForeground(_ scene: UIScene) { coverWindow() }
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        inForeground = true
+        recoveryReloadAttempted = false
+        coverWindow()
+    }
     func sceneDidBecomeActive(_ scene: UIScene) {
         // The web layer must first render any startup/vault lock, then acknowledge.
+        inForeground = true
         privacyGeneration += 1
-        notifyWebActive(generation: privacyGeneration)
+        notifyWebActive(generation: privacyGeneration, attempt: 0)
     }
 
-    private func notifyWebActive(generation: Int) {
-        guard generation == privacyGeneration, window?.windowScene?.activationState == .foregroundActive else { return }
-        let backgrounded = wasBackgrounded ? "true" : "false"
-        (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:\(backgrounded)}}))", completionHandler: nil)
-        if privacyCover != nil || wasBackgrounded {
+    private func reloadWebViewToRoot(_ webView: WKWebView) {
+        if let current = webView.url, var comps = URLComponents(url: current, resolvingAgainstBaseURL: false), comps.scheme != nil, comps.host != nil {
+            comps.path = "/"
+            comps.query = nil
+            comps.fragment = nil
+            if let rootURL = comps.url {
+                webView.load(URLRequest(url: rootURL))
+                return
+            }
+        }
+        if let fallback = URL(string: "capacitor://localhost/") {
+            webView.load(URLRequest(url: fallback))
+        } else {
+            webView.reload()
+        }
+    }
+
+    private func notifyWebActive(generation: Int, attempt: Int) {
+        guard generation == privacyGeneration, inForeground else { return }
+        guard let vc = window?.rootViewController as? CloudlaneViewController, let webView = vc.webView else {
+            if attempt >= 12 { acknowledgePrivacyReady(); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
-                self?.notifyWebActive(generation: generation)
+                self?.notifyWebActive(generation: generation, attempt: attempt + 1)
+            }
+            return
+        }
+        let backgrounded = wasBackgrounded ? "true" : "false"
+        let script = "(function(){ window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:\(backgrounded)}})); return Boolean(window.__cloudlanePrivacyMounted); })()"
+        webView.evaluateJavaScript(script) { [weak self] result, error in
+            guard let self = self, generation == self.privacyGeneration, self.inForeground else { return }
+            guard self.privacyCover != nil || self.wasBackgrounded else { return }
+            let mounted = (result as? Bool) == true
+            // Recover automatically if iOS terminated the WKWebView WebContent process
+            // in the background or a deep-route reload failed to boot the Vue app.
+            if (error != nil || (!mounted && attempt >= 3)), !self.recoveryReloadAttempted {
+                self.recoveryReloadAttempted = true
+                self.reloadWebViewToRoot(webView)
+            }
+            // Defensive ceiling: never permanently trap the app on the Cloudlane cover.
+            if attempt >= 12 {
+                self.acknowledgePrivacyReady()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                self?.notifyWebActive(generation: generation, attempt: attempt + 1)
             }
         }
     }
 
     func acknowledgePrivacyReady() {
-        guard window?.windowScene?.activationState == .foregroundActive else { return }
+        let state = window?.windowScene?.activationState
+        guard inForeground || state == .foregroundActive || state == .foregroundInactive else { return }
         privacyGeneration += 1
         wasBackgrounded = false
+        recoveryReloadAttempted = false
         privacyCover?.removeFromSuperview()
         privacyCover = nil
     }

@@ -136,6 +136,15 @@ test('successful native HEVC decoding stays on the original while fragmented MP4
   assert.equal(needsVideoCompatibility({ strategy: 'TRANSCODE', videoCodec: 'hevc', audioCodec: 'aac' }, media), false)
   assert.equal(needsVideoCompatibility({ strategy: 'REMUX', videoCodec: '', audioCodec: '' }, media), true)
   assert.equal(needsVideoCompatibility({ strategy: 'TRANSCODE', videoCodec: 'h264', audioCodec: 'ac3' }, media), true)
+  // Paused HEVC-capable browser (totalVideoFrames === 0) must not be falsely forced to transcode
+  const pausedHevcBrowser = {
+    videoWidth: 1920,
+    videoHeight: 1080,
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: 0, droppedVideoFrames: 0 }),
+    canPlayType: (type) => type.includes('hvc1') ? 'probably' : '',
+  }
+  assert.equal(needsVideoCompatibility({ strategy: 'TRANSCODE', videoCodec: 'hevc', audioCodec: 'aac' }, pausedHevcBrowser), false)
+  assert.equal(needsVideoCompatibility({ strategy: 'TRANSCODE', videoCodec: 'hevc', audioCodec: 'ac3' }, pausedHevcBrowser), true)
 })
 
 test('a stalled original can enter progressive preparation without repeating full startup waits', async () => {

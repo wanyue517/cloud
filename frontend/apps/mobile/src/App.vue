@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import PreviewLoading from '@/components/ios/PreviewLoading.vue'
 import { kApp, kPreloader } from 'konsta/vue'
 import FeedbackHost from '@/components/ios/FeedbackHost.vue'
 import { navigation, retryNavigation } from '@/router/navigation'
@@ -46,9 +45,16 @@ onBeforeUnmount(() => {
       <KeepAlive :include="route.meta.guestOnly ? [] : ['MobileTabLayout']" :max="1">
           <component :is="Component" v-if="Component" :key="route.matched[0]?.path" />
       </KeepAlive>
-      <PreviewLoading v-if="!Component" />
+      <div
+        v-if="!Component && !navigation.error"
+        class="fixed inset-0 flex items-center justify-center bg-background text-muted-foreground"
+        role="status"
+        aria-label="正在加载"
+      >
+        <k-preloader class="!h-7 !w-7" />
+      </div>
     </RouterView>
-    <div v-if="navigation.visible" class="ios-route-status" role="status" aria-live="polite">
+    <div v-if="navigation.visible && route.matched.length > 0" class="ios-route-status" role="status" aria-live="polite">
       <k-preloader class="!h-5 !w-5" /><span>正在打开…</span>
     </div>
     <div v-if="navigation.error" class="ios-route-status" role="alert">

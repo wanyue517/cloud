@@ -205,10 +205,21 @@ export function hasDecodedVideoFrame(media: HTMLVideoElement): boolean {
   return quality.totalVideoFrames - (quality.droppedVideoFrames ?? 0) > 0
 }
 
+export function canBrowserDecodeHevc(media?: HTMLVideoElement | null): boolean {
+  if (!media || typeof media.canPlayType !== 'function') return false
+  return Boolean(
+    media.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+    media.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"'),
+  )
+}
+
 export function needsVideoCompatibility(probe: { strategy: string; videoCodec: string; audioCodec: string }, media?: HTMLVideoElement | null): boolean {
   if (probe.strategy !== 'REMUX' && probe.strategy !== 'TRANSCODE') return false
-  // Keep successful native/hardware decoding, including HEVC-capable browsers.
-  // An unknown fragmented source still needs its container normalized.
-  return !(probe.videoCodec && media && hasDecodedVideoFrame(media)
-    && ['', 'aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(probe.audioCodec))
+  const audioOk = ['', 'aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(probe.audioCodec)
+  if (!audioOk || !probe.videoCodec) return true
+  // Keep successful native/hardware decoding, including HEVC-capable browsers (Safari/iOS/modern Chrome),
+  // even before the user taps play (when totalVideoFrames is still 0).
+  if (media && hasDecodedVideoFrame(media)) return false
+  if ((probe.videoCodec === 'hevc' || probe.videoCodec === 'hvc1') && canBrowserDecodeHevc(media)) return false
+  return true
 }
