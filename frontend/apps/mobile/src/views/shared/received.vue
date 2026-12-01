@@ -9,7 +9,7 @@ import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { mobileShareApi, subscribeSseWithBackoff, type ResourceShareItem } from '@/api/share'
 import { truncateSharedBreadcrumbs } from '@/lib/share-helpers'
-import { EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, ErrorState, MobileShell, PullRefresh } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
@@ -145,7 +145,7 @@ async function onRefresh() {
       </nav>
 
       <PullRefresh v-model="refreshing" @refresh="onRefresh">
-        <SkeletonList v-if="loading" :count="6" variant="records" />
+        <DirectoryLoading v-if="loading" label="正在加载文件" />
         <ErrorState v-else-if="error" :message="error" @retry="verifyAccessAndLoad(currentFolderId)" />
         <EmptyState v-else-if="nodes.length === 0" title="当前共享目录为空" />
         <div v-else class="m-record-list m-page pb-16">

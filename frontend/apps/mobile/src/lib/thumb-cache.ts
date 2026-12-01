@@ -199,18 +199,28 @@ export function createIndexedDbThumbStore(options?: {
   }
 }
 
-const defaultPersistentThumbStore = createIndexedDbThumbStore({
+let activePersistentThumbStore: PersistentThumbStore = createIndexedDbThumbStore({
   dbName: 'cloudlane-thumb-cache-v1',
   maxEntries: 800,
   maxBytes: 64 * 1024 * 1024,
 })
 
-// Clear both legacy Cache Storage and current IndexedDB thumbnail cache on logout/reset.
+const defaultPersistentThumbStore: PersistentThumbStore = {
+  get: (key) => activePersistentThumbStore.get(key),
+  set: (key, blob) => activePersistentThumbStore.set(key, blob),
+  clear: () => activePersistentThumbStore.clear(),
+}
+
+export function setDefaultPersistentThumbStore(store: PersistentThumbStore) {
+  activePersistentThumbStore = store
+}
+
+// Clear both legacy Cache Storage and current persistent thumbnail store on logout/reset.
 export async function clearPersistentCache(): Promise<void> {
   if (typeof window !== 'undefined' && 'caches' in window) {
     await window.caches.delete('cloudlane-mobile-thumbs-v1').catch(() => false)
   }
-  await defaultPersistentThumbStore.clear()
+  await activePersistentThumbStore.clear()
 }
 
 export function createThumbLruCache(

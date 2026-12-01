@@ -9,7 +9,7 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
 import { groupTimelineByDate, type TimelineMediaItem } from '@/lib/timeline'
-import { EmptyState, ErrorState, MobileShell, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, ErrorState, MobileShell } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
@@ -249,7 +249,7 @@ onMounted(() => {
 
     </template>
     <div class="relative flex-1 min-h-0 px-2 py-3 pb-24">
-      <SkeletonList v-if="loading && !items.length" :count="9" variant="photos" />
+      <DirectoryLoading v-if="loading && !items.length" label="正在加载相册" />
       <ErrorState v-else-if="errorText" :message="errorText" @retry="loadTimeline(true)" />
       <EmptyState
         v-else-if="items.length === 0"

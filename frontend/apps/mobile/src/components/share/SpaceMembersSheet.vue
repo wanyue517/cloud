@@ -10,7 +10,7 @@ import {
   type SpaceMemberItem,
   type SpaceMembersOverview,
 } from '@/api/share'
-import { BottomSheet, EmptyState, SkeletonList } from '@/components/common'
+import { BottomSheet, DirectoryLoading, EmptyState } from '@/components/common'
 
 const props = defineProps<{
   open: boolean
@@ -152,7 +152,7 @@ async function cancelPendingInvite(id: string) {
         </IosButton>
       </form>
 
-      <SkeletonList v-if="loading" :count="4" />
+      <DirectoryLoading v-if="loading" label="正在加载成员" />
 
       <template v-else-if="overview">
         <div class="space-y-1.5">

@@ -21,7 +21,7 @@ import {
   type QuickAccessItem,
   type RecentAccessItem,
 } from '@/api/drive'
-import { EmptyState, PullRefresh, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, PullRefresh } from '@/components/common'
 import { mobileUi } from '@/stores/mobile-ui'
 import { fetchSpaces } from '@/stores/spaces'
 import { HOME_FAVORITE_LIMIT } from '@/lib/favorites'
@@ -199,7 +199,7 @@ async function unfavoriteItem(node: DriveNode) {
     </header>
 
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <SkeletonList v-if="loading" :count="6" />
+      <DirectoryLoading v-if="loading" label="正在加载文件" />
 
       <div v-else class="space-y-7 px-5 py-6 pb-8">
         <!-- 快捷访问 -->

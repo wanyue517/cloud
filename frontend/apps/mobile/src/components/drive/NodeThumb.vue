@@ -4,7 +4,14 @@ import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
-import { acquireCachedNodeThumbnail, mobileThumbCache, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
+import { acquireCachedNodeThumbnail, mobileThumbCache, setDefaultPersistentThumbStore, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
+import { mobileMediaCache } from '@/lib/media-cache'
+
+setDefaultPersistentThumbStore({
+  get: (key) => mobileMediaCache.get('thumb', key),
+  set: (key, blob) => mobileMediaCache.set('thumb', key, blob),
+  clear: () => mobileMediaCache.clearCategory('thumb'),
+})
 
 export interface ThumbNodeLike {
   id: string

@@ -22,7 +22,7 @@ import {
   resumeUploadTask,
   uploadState,
 } from '@/stores/uploads'
-import { EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, ErrorState, MobileShell, PullRefresh } from '@/components/common'
 
 type TaskTab = 'active' | 'completed' | 'paused' | 'server'
 
@@ -307,7 +307,7 @@ const sessionLabels: Record<string, string> = {
 
       <!-- 服务端记录 Tab -->
       <PullRefresh v-else v-model="serverRefreshing" @refresh="onRefreshServer">
-        <SkeletonList v-if="serverLoading" :count="5" variant="records" />
+        <DirectoryLoading v-if="serverLoading" label="正在加载任务" />
         <ErrorState v-else-if="serverError" :message="serverError" @retry="loadServerSessions" />
         <EmptyState
           v-else-if="serverSessions.length === 0"

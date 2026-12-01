@@ -19,7 +19,7 @@ import QRCode from 'qrcode'
 import { getServerOrigin } from '@/native/server-config'
 import { buildMobileShareUrl, resolveShareLinkStatus } from '@/lib/share-helpers'
 import { fetchSpaces } from '@/stores/spaces'
-import { BottomSheet, EmptyState, ErrorState, PullRefresh, SkeletonList } from '@/components/common'
+import { BottomSheet, DirectoryLoading, EmptyState, ErrorState, PullRefresh } from '@/components/common'
 
 type SharedTab = 'received' | 'sent' | 'links'
 
@@ -289,7 +289,7 @@ function linkStatusMeta(item: ShareLinkItem) {
     </div>
 
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <SkeletonList v-if="loading" :count="5" variant="records" />
+      <DirectoryLoading v-if="loading" label="正在加载共享" />
       <ErrorState v-else-if="error" :message="error" @retry="loadAll" />
 
       <!-- Tab 1: 与我共享 -->

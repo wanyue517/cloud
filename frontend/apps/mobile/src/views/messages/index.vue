@@ -11,7 +11,7 @@ import {
   messagesState,
   refreshMessages,
 } from '@/stores/messages'
-import { BottomSheet, EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
+import { BottomSheet, DirectoryLoading, EmptyState, ErrorState, MobileShell, PullRefresh } from '@/components/common'
 
 const router = useRouter()
 const refreshing = ref(false)
@@ -59,7 +59,7 @@ async function openMessage(msg: MessageItem) {
     </template>
 
     <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <SkeletonList v-if="messagesState.loading && messagesState.items.length === 0" :count="6" variant="records" />
+      <DirectoryLoading v-if="messagesState.loading && messagesState.items.length === 0" label="正在加载消息" />
       <ErrorState
         v-else-if="messagesState.error"
         :message="messagesState.error"

@@ -9,7 +9,7 @@ import { mobileDriveApi, type DriveNode, type Space } from '@/api/drive'
 import { filterWritableSpaces, isFolderPickBlocked } from '@/lib/spaces'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import { visibleSpaces } from '@/stores/spaces'
-import { BottomSheet, EmptyState, SkeletonList } from '@/components/common'
+import { BottomSheet, DirectoryLoading, EmptyState } from '@/components/common'
 
 const props = withDefaults(
   defineProps<{
@@ -273,7 +273,7 @@ function handleConfirm() {
 
       <!-- 目录列表 -->
       <div>
-        <SkeletonList v-if="loading" :count="4" />
+        <DirectoryLoading v-if="loading" label="正在加载目录" />
         <div v-else-if="errorText" class="py-8 text-center text-xs text-destructive space-y-2">
           <p>{{ errorText }}</p>
           <button type="button" class="text-primary underline" @click="loadFolders">重试</button>

@@ -16,7 +16,7 @@ import {
   tokenizeHighlight,
 } from '@/lib/search-history'
 import { fetchSpaces, visibleSpaces } from '@/stores/spaces'
-import { EmptyState, ErrorState, InfiniteList, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, ErrorState, InfiniteList } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 
 const PAGE_SIZE = 30
@@ -292,7 +292,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
       </div>
 
       <!-- 结果区 -->
-      <SkeletonList v-else-if="loading" :count="6" variant="records" />
+      <DirectoryLoading v-else-if="loading" label="正在搜索文件" />
       <ErrorState v-else-if="error" :message="error" @retry="executeSearch(true)" />
       <EmptyState
         v-else-if="searchedOnce && hits.length === 0"

@@ -177,6 +177,12 @@ export const mobileRoutes: RouteRecordRaw[] = [
         component: () => import('@/views/settings/network.vue'),
       },
       {
+        path: 'cache',
+        name: 'mobile-settings-cache',
+        meta: { requiresAuth: true, title: '存储与缓存' },
+        component: () => import('@/views/settings/cache.vue'),
+      },
+      {
         path: 'photo-backup',
         name: 'mobile-settings-photo-backup',
         meta: { requiresAuth: true, title: '相册自动备份' },

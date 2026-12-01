@@ -17,7 +17,7 @@ import {
   type BiometricAvailability,
 } from '@/native'
 import { supportsVaultBiometric, revokeVaultEnrollment } from '@/native/vault-biometric'
-import { EmptyState, MobileShell, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, MobileShell } from '@/components/common'
 
 const pwdForm = reactive({
   currentPassword: '',
@@ -255,7 +255,7 @@ function clientBadge(clientType: string): string {
           </button>
         </div>
 
-        <SkeletonList v-if="sessionsLoading && sessions.length === 0" :count="3" variant="records" />
+        <DirectoryLoading v-if="sessionsLoading && sessions.length === 0" label="正在加载设备" />
         <EmptyState v-else-if="sessions.length === 0" title="暂无活跃会话" />
 
         <div v-else class="space-y-2.5">

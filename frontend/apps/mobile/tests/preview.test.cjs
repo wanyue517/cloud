@@ -295,3 +295,31 @@ test('persistent thumbnail store avoids redundant network fetches after memory e
   cache.clear()
   assert.equal(disk.size, 0)
 })
+
+test('live photo blocks long-press until complete video loads, cache settings route exists, and file lists avoid SkeletonList', () => {
+  const fs = require('node:fs')
+  const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8')
+
+  const liveOverlay = read('../../../packages/ui/src/components/LivePhotoOverlay.vue')
+  assert.match(liveOverlay, /if\s*\(!state\.value\?\.livePhoto\s*\|\|\s*!videoReady\.value/)
+  assert.match(liveOverlay, /v-if="isPreparingLive"/)
+
+  const router = read('../src/router/index.ts')
+  assert.match(router, /path:\s*'cache'/)
+  assert.match(router, /views\/settings\/cache\.vue/)
+
+  const meView = read('../src/views/me/index.vue')
+  assert.match(meView, /to="\/settings\/cache"/)
+
+  for (const rel of [
+    '../src/views/search/index.vue',
+    '../src/views/photos/index.vue',
+    '../src/views/trash/index.vue',
+    '../src/views/shared/index.vue',
+    '../src/views/shared/received.vue',
+    '../src/views/home/index.vue',
+    '../src/views/private/index.vue',
+  ]) {
+    assert.equal(read(rel).includes('SkeletonList'), false, `${rel} should use DirectoryLoading instead of SkeletonList`)
+  }
+})

@@ -4,6 +4,7 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { cachedNodeThumbnail } from '@/lib/thumb-cache'
 import { imagePreviewCache, originalImageCache, previewImageKey } from '@/lib/image-preview-cache'
+import { mobileMediaCache } from '@/lib/media-cache'
 import { getServerOrigin } from '@/native/server-config'
 import { userState } from '@/stores/user'
 import { networkPrefs, networkStatus, getMobileThumbWidth } from '@/lib/network'
@@ -294,8 +295,24 @@ async function loadImage(original = false) {
     }
     // Once explicitly viewed, keep full resolution on subsequent visits. For
     // non-JPEG formats the normal preview is already the original-compatible image.
-    const cachedOriginal = allowed && originalKey ? originalImageCache.get(originalKey) : undefined
-    const cachedScreen = !original && allowed && screenKey ? imagePreviewCache.get(screenKey) : undefined
+    let cachedOriginal = allowed && originalKey ? originalImageCache.get(originalKey) : undefined
+    let cachedScreen = !original && allowed && screenKey ? imagePreviewCache.get(screenKey) : undefined
+    if (allowed && !cachedOriginal && originalKey) {
+      const persistedOrig = await mobileMediaCache.get('image', originalKey)
+      if (stale()) return
+      if (persistedOrig) {
+        originalImageCache.set(originalKey, persistedOrig, originalGeneration)
+        cachedOriginal = persistedOrig
+      }
+    }
+    if (!original && allowed && !cachedOriginal && !cachedScreen && screenKey) {
+      const persistedScreen = await mobileMediaCache.get('image', screenKey)
+      if (stale()) return
+      if (persistedScreen) {
+        imagePreviewCache.set(screenKey, persistedScreen, screenGeneration)
+        cachedScreen = persistedScreen
+      }
+    }
     const quality = original || cachedOriginal || !isJpeg(node) || node.size <= 512 * 1024 ? 'original' : 'screen'
     let blob = cachedOriginal ?? (quality === 'screen' ? cachedScreen : undefined)
     if (!blob) blob = quality === 'original'
@@ -305,8 +322,14 @@ async function loadImage(original = false) {
     // Cache immediately after the authorized transfer; leaving the page while
     // its DOM image decodes must not discard the downloaded bytes.
     if (allowed) {
-      if (quality === 'original' && originalKey && !cachedOriginal) originalImageCache.set(originalKey, blob, originalGeneration)
-      if (quality === 'screen' && screenKey && !cachedScreen) imagePreviewCache.set(screenKey, blob, screenGeneration)
+      if (quality === 'original' && originalKey && !cachedOriginal) {
+        originalImageCache.set(originalKey, blob, originalGeneration)
+        void mobileMediaCache.set('image', originalKey, blob)
+      }
+      if (quality === 'screen' && screenKey && !cachedScreen) {
+        imagePreviewCache.set(screenKey, blob, screenGeneration)
+        void mobileMediaCache.set('image', screenKey, blob)
+      }
     }
     if (!await replaceImage(blob, seq, abort.signal) || stale()) return
     displayedQuality = quality
@@ -555,6 +578,24 @@ function toggleZoom() {
   }
 }
 
+async function loadLiveVideoBlob(): Promise<Blob | null> {
+  const version = props.versionId ?? props.node.currentVersionId ?? undefined
+  const canPersist = !props.privateMode && !props.node.hidden
+  const liveKey = canPersist ? `${getServerOrigin()}|${userState.profile?.id ?? ''}|${props.node.spaceId}|${props.node.id}|${version ?? ''}` : ''
+  if (liveKey) {
+    const cached = await mobileMediaCache.get('live', liveKey)
+    if (cached && cached.size > 0) return cached
+  }
+  const address = await mobileDriveApi.livePhotoAddress(props.node, version)
+  const res = await fetch(address, { credentials: 'include' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const blob = await res.blob()
+  if (blob.size > 0 && liveKey) {
+    void mobileMediaCache.set('live', liveKey, blob)
+  }
+  return blob.size > 0 ? blob : null
+}
+
 defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture })
 </script>
 
@@ -618,10 +659,10 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
     <LivePhotoOverlay
       v-if="active"
       :enabled="liveInspectReady"
-      defer-playback
       :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
       :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
       :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"
+      :load-video-blob="loadLiveVideoBlob"
       controls-offset="calc(var(--safe-top) + 4rem)"
       @gesture="(until) => { liveGestureUntil = until; clearSingleTapTimer() }"
     />

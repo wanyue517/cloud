@@ -1,27 +1,33 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 type State = { livePhoto: boolean; status: string; errorMessage?: string | null }
 const props = defineProps<{
   identity: string
   inspect: (retry?: boolean) => Promise<State>
   address: () => Promise<string>
+  /** Optional cached full-video blob loader; when provided, downloads & caches complete video before enabling long-press. */
+  loadVideoBlob?: () => Promise<Blob | null>
   controlsOffset?: string
   enabled?: boolean
   deferPlayback?: boolean
 }>()
 const emit = defineEmits<{ gesture: [suppressUntil: number] }>()
+
 const anchor = ref<HTMLElement | null>(null)
 const video = ref<HTMLVideoElement | null>(null)
 const state = ref<State | null>(null)
 const url = ref('')
+const urlIsBlob = ref(false)
 const playing = ref(false)
+const videoLoading = ref(false)
+const videoReady = ref(false)
+
 let stage: HTMLElement | null = null
 let generation = 0
 let disposed = false
 let held = false
 let holdGeneration = 0
-let ticketUntil = 0
 let preparing: Promise<void> | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let holdTimer: ReturnType<typeof setTimeout> | undefined
@@ -30,6 +36,21 @@ let startY = 0
 let pointerId: number | undefined
 let suppressUntil = 0
 let attempts = 0
+
+const isPreparingLive = computed(() => {
+  if (!state.value?.livePhoto) return false
+  if (['PENDING', 'PROCESSING'].includes(state.value.status)) return true
+  if (state.value.status === 'READY' && (!videoReady.value || videoLoading.value)) return true
+  return false
+})
+
+function revokeBlobUrl() {
+  if (urlIsBlob.value && url.value) {
+    URL.revokeObjectURL(url.value)
+  }
+  url.value = ''
+  urlIsBlob.value = false
+}
 
 function stop() {
   held = false
@@ -41,17 +62,65 @@ function stop() {
   playing.value = false
 }
 
-async function prepare() {
-  if (url.value && Date.now() < ticketUntil) return
+async function fetchFullVideoBlob(): Promise<Blob | null> {
+  if (props.loadVideoBlob) {
+    return props.loadVideoBlob()
+  }
+  const streamAddress = await props.address()
+  if (!streamAddress) return null
+  const res = await fetch(streamAddress, { credentials: 'include' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const blob = await res.blob()
+  return blob.size > 0 ? blob : null
+}
+
+async function prepareCompleteVideo() {
+  if (videoReady.value && url.value) return
   if (preparing) return preparing
   const current = generation
+  videoLoading.value = true
+  videoReady.value = false
   const pending = (async () => {
-    const address = await props.address()
-    if (current !== generation || disposed) return
-    url.value = address
-    ticketUntil = Date.now() + 25 * 60_000
-    await nextTick()
-    if (current === generation && !disposed) video.value?.load()
+    try {
+      const blob = await fetchFullVideoBlob()
+      if (current !== generation || disposed) return
+      if (!blob || blob.size === 0) return
+      revokeBlobUrl()
+      url.value = URL.createObjectURL(blob)
+      urlIsBlob.value = true
+      await nextTick()
+      if (current !== generation || disposed) return
+      const el = video.value
+      if (el) {
+        await new Promise<void>((resolve) => {
+          let done = false
+          const finish = () => {
+            if (done) return
+            done = true
+            clearTimeout(guard)
+            el.removeEventListener('loadeddata', finish)
+            el.removeEventListener('canplaythrough', finish)
+            el.removeEventListener('error', finish)
+            resolve()
+          }
+          const guard = setTimeout(finish, 1500)
+          el.addEventListener('loadeddata', finish)
+          el.addEventListener('canplaythrough', finish)
+          el.addEventListener('error', finish)
+          el.load()
+          if (el.readyState >= 2) finish()
+        })
+      }
+      if (current === generation && !disposed && url.value) {
+        videoReady.value = true
+      }
+    } catch {
+      // Keep videoReady false so user cannot trigger broken playback.
+    } finally {
+      if (current === generation && !disposed) {
+        videoLoading.value = false
+      }
+    }
   })()
   preparing = pending
   try { await pending }
@@ -64,9 +133,9 @@ async function inspect(retry = false) {
     const result = await props.inspect(retry)
     if (current !== generation || disposed) return
     state.value = result
-    if (result.status === 'READY') {
-      if (!props.deferPlayback) await prepare()
-    } else if (['PENDING', 'PROCESSING'].includes(result.status) && attempts++ < 150) {
+    if (result.livePhoto && result.status === 'READY') {
+      void prepareCompleteVideo()
+    } else if (result.livePhoto && ['PENDING', 'PROCESSING'].includes(result.status) && attempts++ < 150) {
       timer = setTimeout(() => { void inspect() }, 2000)
     }
   } catch {
@@ -77,27 +146,21 @@ async function inspect(retry = false) {
 async function playHeld() {
   const current = generation
   const hold = holdGeneration
+  if (!videoReady.value || !url.value || !video.value) return
   try {
-    if (state.value?.status !== 'READY') {
-      clearTimeout(timer)
-      attempts = 0
-      await inspect(state.value?.status === 'FAILED')
-    }
-    if (!held || hold !== holdGeneration || current !== generation || disposed || state.value?.status !== 'READY') return
-    if (!url.value || Date.now() >= ticketUntil) await prepare()
-    if (!held || hold !== holdGeneration || current !== generation || disposed || !video.value) return
     const player = video.value
     player.currentTime = 0
     playing.value = true
     await nextTick()
     if (!held || hold !== holdGeneration || current !== generation || disposed || !video.value) return
     await player.play()
-    if (!held || hold !== holdGeneration || current !== generation || disposed) { player.pause(); return }
+    if (!held || hold !== holdGeneration || current !== generation || disposed) {
+      player.pause()
+      return
+    }
   } catch {
     if (current === generation && hold === holdGeneration && !disposed) {
       stop()
-      url.value = ''
-      ticketUntil = 0
     }
   }
 }
@@ -105,16 +168,18 @@ async function playHeld() {
 function pointerDown(event: PointerEvent) {
   clearTimeout(holdTimer)
   if (!event.isPrimary || event.button !== 0) { pointerUp(); return }
-  if (!state.value?.livePhoto || (event.target as Element).closest('button,input,a')) return
+  // 只有实况视频完整加载就绪后才允许长按播放；加载中禁止长按查看。
+  if (!state.value?.livePhoto || !videoReady.value || (event.target as Element).closest('button,input,a')) return
   pointerId = event.pointerId
   startX = event.clientX
   startY = event.clientY
   holdTimer = setTimeout(() => {
+    if (!videoReady.value) return
     held = true
     suppressUntil = Date.now() + 60_000
     emit('gesture', suppressUntil)
     void playHeld()
-  }, 400)
+  }, 360)
 }
 function pointerMove(event: PointerEvent) {
   if (event.pointerId === pointerId && Math.hypot(event.clientX - startX, event.clientY - startY) > 8) pointerUp()
@@ -134,8 +199,8 @@ function suppressClick(event: Event) {
 }
 function mediaError() {
   stop()
-  ticketUntil = 0
-  url.value = ''
+  videoReady.value = false
+  revokeBlobUrl()
 }
 
 watch(() => [props.identity, props.enabled] as const, () => {
@@ -143,8 +208,9 @@ watch(() => [props.identity, props.enabled] as const, () => {
   pointerUp()
   clearTimeout(timer)
   preparing = undefined
-  url.value = ''
-  ticketUntil = 0
+  videoLoading.value = false
+  videoReady.value = false
+  revokeBlobUrl()
   state.value = null
   attempts = 0
   suppressUntil = 0
@@ -166,6 +232,7 @@ onBeforeUnmount(() => {
   generation++
   clearTimeout(timer)
   pointerUp()
+  revokeBlobUrl()
   stage?.removeEventListener('pointerdown', pointerDown, true)
   stage?.removeEventListener('pointermove', pointerMove, true)
   stage?.removeEventListener('click', suppressClick, true)
@@ -188,11 +255,11 @@ onBeforeUnmount(() => {
       class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium tracking-wide text-white backdrop-blur-md transition-colors"
       :class="playing ? 'border-white/40 bg-black/75' : 'border-white/15 bg-black/55'"
       role="status"
-      aria-label="实况照片"
+      :aria-label="isPreparingLive ? '实况照片加载中' : '实况照片'"
     >
       <svg
         class="h-3.5 w-3.5 shrink-0"
-        :class="{ 'animate-pulse': playing || state.status === 'PENDING' || state.status === 'PROCESSING' }"
+        :class="{ 'animate-pulse': playing }"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
@@ -204,6 +271,16 @@ onBeforeUnmount(() => {
         <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
       </svg>
       <span>实况</span>
+      <svg
+        v-if="isPreparingLive"
+        class="h-3 w-3 shrink-0 animate-spin text-white/85"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.28" stroke-width="3" />
+        <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+      </svg>
     </span>
   </div>
 </template>

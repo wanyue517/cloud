@@ -7,7 +7,7 @@ import { canWriteInRole } from '@repo/drive-core/categories'
 import { isConflictError, normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatDateTime } from '@repo/drive-core/format'
 import { mobileDriveApi, type DriveNode, type FileVersion, type Space } from '@/api/drive'
-import { BottomSheet, EmptyState, ErrorState, SkeletonList } from '@/components/common'
+import { BottomSheet, DirectoryLoading, EmptyState, ErrorState } from '@/components/common'
 import MobilePreviewShell from '@/components/preview/MobilePreviewShell.vue'
 
 const props = defineProps<{
@@ -102,7 +102,7 @@ async function handleRestore(ver: FileVersion) {
     @update:open="emit('update:open', $event)"
   >
     <div class="pb-2">
-      <SkeletonList v-if="loading" :count="4" />
+      <DirectoryLoading v-if="loading" label="正在加载历史版本" />
       <ErrorState v-else-if="error" :message="error" @retry="loadVersions" />
       <EmptyState v-else-if="versions.length === 0" title="暂无历史版本记录" />
       <div v-else class="ios-compact-list m-record-group divide-y divide-border">

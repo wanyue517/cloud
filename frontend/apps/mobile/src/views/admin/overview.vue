@@ -8,7 +8,7 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { mobileDriveApi } from '@/api/drive'
 import { fetchUserProfile, userState } from '@/stores/user'
-import { ErrorState, MobileShell, SkeletonList } from '@/components/common'
+import { DirectoryLoading, ErrorState, MobileShell } from '@/components/common'
 import NotFoundView from '@/views/not-found.vue'
 
 const checking = ref(true)
@@ -83,7 +83,7 @@ function openDesktopAdmin() {
 
 <template>
   <div v-if="checking" class="min-h-dvh bg-background p-4">
-    <SkeletonList :count="4" />
+    <DirectoryLoading label="正在加载概览" />
   </div>
 
   <!-- 严格权限隔离：普通用户访问直接展示 404 且绝不请求管理员 API -->
@@ -91,7 +91,7 @@ function openDesktopAdmin() {
 
   <MobileShell v-else title="系统概览（只读）" back-to="/me">
     <div class="p-4 space-y-4">
-      <SkeletonList v-if="loading" :count="4" />
+      <DirectoryLoading v-if="loading" label="正在加载概览" />
       <ErrorState v-else-if="error" :message="error" @retry="loadStats" />
       <template v-else>
         <div class="grid grid-cols-2 gap-3">

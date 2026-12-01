@@ -9,7 +9,7 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { mobileDriveApi, type DriveNode, type Space } from '@/api/drive'
 import { fetchSpaces, visibleSpaces } from '@/stores/spaces'
-import { EmptyState, ErrorState, MobileShell, PullRefresh, SkeletonList } from '@/components/common'
+import { DirectoryLoading, EmptyState, ErrorState, MobileShell, PullRefresh } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 
 interface TrashEntry {
@@ -317,7 +317,7 @@ async function onRefresh() {
       </div>
 
       <PullRefresh v-model="refreshing" @refresh="onRefresh">
-        <SkeletonList v-if="loading" :count="6" variant="records" />
+        <DirectoryLoading v-if="loading" label="正在加载回收站" />
         <ErrorState v-else-if="error" :message="error" @retry="loadTrash" />
         <EmptyState
           v-else-if="entries.length === 0"

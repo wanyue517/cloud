@@ -12,6 +12,7 @@ import {
   CloudUpload,
   DownloadCloud,
   FileScan,
+  HardDrive,
   Image as ImageIcon,
   LockKeyhole,
   LogOut,
@@ -33,6 +34,7 @@ import { mapMobilePathToWeb, saveClientModePreference } from '@repo/drive-core/c
 import { MobileShell, PullRefresh } from '@/components/common'
 import { mobileCapabilities } from '@/native'
 import { resolveServerAssetUrl } from '@/native/server-config'
+import { mobileMediaCache } from '@/lib/media-cache'
 import { mobileUi } from '@/stores/mobile-ui'
 import { clearUserProfile, computeQuotaState, fetchUserProfile, userState } from '@/stores/user'
 
@@ -40,12 +42,21 @@ const router = useRouter()
 defineOptions({ name: 'TabMe' })
 const refreshing = ref(false)
 const profilePressed = ref(false)
+const localCacheBytes = ref(0)
 onDeactivated(() => { profilePressed.value = false })
 const loggingOut = ref(false)
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
+async function refreshCacheBytes() {
+  const s = await mobileMediaCache.getStats()
+  localCacheBytes.value = s.totalBytes
+}
+
+void refreshCacheBytes()
+
 onActivated(() => {
   void fetchUserProfile(true)
+  void refreshCacheBytes()
 })
 
 async function onRefresh() {
@@ -98,6 +109,7 @@ async function handleLogout() {
   } finally {
     clearPrivateSpaceToken()
     clearUserProfile()
+    void mobileMediaCache.clearAll()
     loggingOut.value = false
     toast.success('已退出登录')
     await router.replace('/auth/login')
@@ -278,6 +290,16 @@ async function handleLogout() {
           <IosCell title="网络与流量保护" is-link to="/settings/network">
             <template #icon>
               <Wifi :size="22" class="text-cyan-600 dark:text-cyan-400" />
+            </template>
+          </IosCell>
+          <IosCell
+            title="存储与缓存"
+            :value="localCacheBytes > 0 ? formatBytes(localCacheBytes) : '0 B'"
+            is-link
+            to="/settings/cache"
+          >
+            <template #icon>
+              <HardDrive :size="22" class="text-sky-600 dark:text-sky-400" />
             </template>
           </IosCell>
           <IosCell v-if="userState.profile?.admin" title="系统管理概览" is-link to="/admin-overview">
