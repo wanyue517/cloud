@@ -236,6 +236,8 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   assert.match(video, /handleFullscreen/)
   assert.match(video, /launchNativePlayback/)
   assert.match(video, /waitForPlayable/)
+  assert.match(video, /requestVideoFrameCallback/)
+  assert.match(video, /commitSyncedStart/)
 
   assert.match(shell, /mediaSlides/)
   assert.match(shell, /trackOffsetForIndex/)

@@ -6,7 +6,7 @@ import { Loader2, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/
 import { isConflictError } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { isQuickTimeVideo, needsVideoCompatibility } from '@repo/drive-core/media-playback'
+import { hasDecodedVideoFrame, isQuickTimeVideo, needsVideoCompatibility } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
   supportsNativeHls,
@@ -229,6 +229,11 @@ async function quickProbe(seq: number) {
   }
 }
 
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: (now: number, metadata: { presentedFrames?: number; mediaTime?: number }) => void) => number
+  cancelVideoFrameCallback?: (handle: number) => void
+}
+
 async function waitForPlayable(
   el: HTMLVideoElement,
   seq: number,
@@ -236,57 +241,137 @@ async function waitForPlayable(
   timeoutMs: number,
 ): Promise<'playing' | 'ready' | 'failed'> {
   return new Promise((resolve) => {
+    const video = el as VideoWithFrameCallback
     let settled = false
-    let autoplayAttempted = false
-    let blockedByAutoplay = false
-    let autoplayReadyTimer: ReturnType<typeof setTimeout> | undefined
+    let warmupStarted = false
+    let frameCallbackId: number | undefined
+    let frameRafId = 0
+    let warmupStartTime = 0
+    let finalizing = false
+
+    // Keep audio strictly muted during initial buffering & hardware video-frame warmup
+    // so sound can NEVER start playing before the first video frame is actually decoded and painted.
+    el.muted = true
+
+    const cleanup = () => {
+      clearTimeout(timer)
+      if (frameCallbackId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
+        try { video.cancelVideoFrameCallback(frameCallbackId) } catch { /* ignore */ }
+        frameCallbackId = undefined
+      }
+      if (frameRafId) {
+        cancelAnimationFrame(frameRafId)
+        frameRafId = 0
+      }
+      el.removeEventListener('loadedmetadata', onMetadata)
+      el.removeEventListener('loadeddata', onMediaProgress)
+      el.removeEventListener('canplay', onMediaProgress)
+      el.removeEventListener('timeupdate', onTimeUpdate)
+      el.removeEventListener('error', onError)
+    }
 
     const done = (result: 'playing' | 'ready' | 'failed') => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      if (autoplayReadyTimer) clearTimeout(autoplayReadyTimer)
-      el.removeEventListener('loadedmetadata', onMetadata)
-      el.removeEventListener('loadeddata', onFrameReady)
-      el.removeEventListener('canplay', onFrameReady)
-      el.removeEventListener('playing', onPlaying)
-      el.removeEventListener('error', onError)
+      cleanup()
       resolve(result)
     }
 
-    const tryAutoplay = () => {
-      if (autoplayAttempted || settled || seq !== runSeq) return
-      autoplayAttempted = true
+    const commitSyncedStart = async () => {
+      if (finalizing || settled || seq !== runSeq) return
+      finalizing = true
+      cleanup()
+
+      // If silent warmup advanced the clock past startPos while the first video frame decoded,
+      // rewind cleanly to startPos before unmuting so opening audio and picture stay 100% in sync.
+      const targetPos = startPos > 0 && Number.isFinite(el.duration) && startPos < el.duration - 1 ? startPos : 0
+      if (Math.abs(el.currentTime - targetPos) > 0.08) {
+        try { el.currentTime = targetPos } catch { /* ignore */ }
+      }
+
+      el.muted = false
+      el.playbackRate = currentRate.value
+
       try {
-        el.playbackRate = currentRate.value
+        const playPromise = el.play()
+        if (playPromise && typeof playPromise.then === 'function') {
+          await playPromise
+        }
+        if (seq !== runSeq) {
+          done('failed')
+          return
+        }
+        if (!el.paused) {
+          done('playing')
+          return
+        }
+      } catch (err: unknown) {
+        if (seq !== runSeq) {
+          done('failed')
+          return
+        }
+        const name = (err as { name?: string } | null)?.name
+        if (name === 'NotAllowedError') {
+          // Autoplay with audio blocked by strict web browser: leave decoded first frame visible and ready for 1 tap.
+          try { el.pause() } catch { /* ignore */ }
+          done('ready')
+          return
+        }
+      }
+
+      try { el.pause() } catch { /* ignore */ }
+      done('ready')
+    }
+
+    const armVideoFrameGate = () => {
+      if (settled || finalizing || seq !== runSeq) return
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        if (frameCallbackId !== undefined) return
+        frameCallbackId = video.requestVideoFrameCallback((_now, meta) => {
+          frameCallbackId = undefined
+          if (settled || finalizing || seq !== runSeq) return
+          if (el.videoWidth > 0 && el.videoHeight > 0 && (meta?.presentedFrames ?? 1) >= 1) {
+            void commitSyncedStart()
+          } else {
+            armVideoFrameGate()
+          }
+        })
+      } else if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 3 && hasDecodedVideoFrame(el)) {
+        frameRafId = requestAnimationFrame(() => {
+          frameRafId = 0
+          if (!settled && !finalizing && seq === runSeq && el.videoWidth > 0) {
+            void commitSyncedStart()
+          }
+        })
+      }
+    }
+
+    const startMutedWarmup = () => {
+      if (warmupStarted || settled || finalizing || seq !== runSeq) return
+      warmupStarted = true
+      warmupStartTime = performance.now()
+      el.muted = true
+      el.playbackRate = currentRate.value
+      armVideoFrameGate()
+      try {
         const promise = el.play()
-        if (promise && typeof promise.then === 'function') {
-          promise.then(() => {
-            if (!settled && seq === runSeq && !el.paused && el.readyState >= 2) {
-              done('playing')
-            }
-          }).catch((err: unknown) => {
-            if (settled || seq !== runSeq) return
+        if (promise && typeof promise.catch === 'function') {
+          promise.catch((err: unknown) => {
+            if (settled || finalizing || seq !== runSeq) return
             const name = (err as { name?: string } | null)?.name
-            if (name === 'NotAllowedError') {
-              blockedByAutoplay = true
-              if (el.readyState >= 2 && (el.videoWidth > 0 || el.readyState >= 3)) {
-                done('ready')
-              } else {
-                autoplayReadyTimer = setTimeout(() => {
-                  if (!settled && seq === runSeq && el.readyState >= 1) done('ready')
-                }, 1500)
-              }
+            if (name === 'NotAllowedError' && el.videoWidth > 0 && el.readyState >= 2) {
+              el.muted = false
+              done('ready')
             }
           })
         }
       } catch {
-        // Ignore synchronous play errors; error/timeout handlers cover real failures.
+        // Error/timeout handlers cover real failures.
       }
     }
 
     const onMetadata = () => {
-      if (settled || seq !== runSeq) return
+      if (settled || finalizing || seq !== runSeq) return
       if (Number.isFinite(el.duration) && el.duration > 0) {
         duration.value = el.duration
         evaluateResumePrompt()
@@ -294,52 +379,56 @@ async function waitForPlayable(
       if (startPos > 0 && Number.isFinite(el.duration) && startPos < el.duration - 1) {
         try { el.currentTime = startPos } catch { /* ignore */ }
       }
-      tryAutoplay()
+      startMutedWarmup()
     }
 
-    const onFrameReady = () => {
-      if (settled || seq !== runSeq) return
+    const onMediaProgress = () => {
+      if (settled || finalizing || seq !== runSeq) return
       if (Number.isFinite(el.duration) && el.duration > 0) {
         duration.value = el.duration
         evaluateResumePrompt()
       }
-      if (!autoplayAttempted) {
-        tryAutoplay()
-      }
-      if (blockedByAutoplay && el.readyState >= 2) {
-        done('ready')
-      } else if (!el.paused && el.readyState >= 2) {
-        done('playing')
-      }
+      if (!warmupStarted) startMutedWarmup()
+      armVideoFrameGate()
     }
 
-    const onPlaying = () => {
-      if (settled || seq !== runSeq) return
-      done('playing')
+    const onTimeUpdate = () => {
+      if (settled || finalizing || seq !== runSeq) return
+      // Audio-only / undecodable video codec guard: if the silent clock advances > 1.8s
+      // with zero decoded video frames, fall back cleanly to compatibility transcode with zero leaked audio.
+      if (warmupStarted && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
+        try { el.pause() } catch { /* ignore */ }
+        done('failed')
+        return
+      }
+      if (typeof video.requestVideoFrameCallback !== 'function' && el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2 && hasDecodedVideoFrame(el)) {
+        void commitSyncedStart()
+      }
     }
 
     const onError = () => {
-      if (settled || seq !== runSeq) return
+      if (settled || finalizing || seq !== runSeq) return
       done('failed')
     }
 
     const timer = setTimeout(() => {
-      if (settled || seq !== runSeq) return
-      if (el.readyState >= 2 && (el.videoWidth > 0 || el.readyState >= 3)) {
-        done(el.paused ? 'ready' : 'playing')
+      if (settled || finalizing || seq !== runSeq) return
+      if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2) {
+        void commitSyncedStart()
       } else {
+        try { el.pause() } catch { /* ignore */ }
         done('failed')
       }
     }, timeoutMs)
 
     el.addEventListener('loadedmetadata', onMetadata)
-    el.addEventListener('loadeddata', onFrameReady)
-    el.addEventListener('canplay', onFrameReady)
-    el.addEventListener('playing', onPlaying)
+    el.addEventListener('loadeddata', onMediaProgress)
+    el.addEventListener('canplay', onMediaProgress)
+    el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('error', onError)
 
     if (el.readyState >= 1) onMetadata()
-    if (el.readyState >= 2) onFrameReady()
+    if (el.readyState >= 2) onMediaProgress()
   })
 }
 
@@ -364,6 +453,7 @@ async function attachAndVerify(
   const useNativeHls = isHls && supportsNativeHls()
 
   try { el.pause() } catch { /* ignore */ }
+  el.muted = true
   el.playbackRate = currentRate.value
 
   if (isHls && !useNativeHls) {
@@ -563,6 +653,7 @@ async function handleRetryPlayback() {
 function playVideoNow() {
   const el = videoRef.value
   if (!el) return
+  el.muted = false
   el.playbackRate = currentRate.value
   const promise = el.play()
   if (promise && typeof promise.then === 'function') {
