@@ -1,3 +1,4 @@
+// Mobile preview, swipe carousel, and local media cache regression tests
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
