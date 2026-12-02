@@ -1604,13 +1604,14 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         )
         let status = (session["status"] as? String) ?? ""
         if status == "SKIPPED" && !state.isLive {
+            let currentUploaded = state.uploadedInRun
             recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: true)
             cleanupSessionDir(state.sessionDir)
             clearPendingUpload()
             workQueue.async {
                 self.isDispatching = false
                 self.consecutiveFailures = 0
-                self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+                self.startNextAsset(config: config, uploadedInRun: currentUploaded)
             }
             return
         }
@@ -1708,13 +1709,14 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     private func handleTrackCompleted(fileId: String, state: inout NativePendingUpload, config: NativeBackupConfig) async throws {
         if fileId.isEmpty && !state.isLive {
+            let currentUploaded = state.uploadedInRun
             recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: true)
             cleanupSessionDir(state.sessionDir)
             clearPendingUpload()
             workQueue.async {
                 self.isDispatching = false
                 self.consecutiveFailures = 0
-                self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+                self.startNextAsset(config: config, uploadedInRun: currentUploaded)
             }
             return
         }
@@ -1857,21 +1859,24 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             }
             self.savePendingUpload(state)
             self.isDispatching = true
+            let stateSnapshot = state
             Task { [weak self] in
                 guard let self = self else { return }
-                var nextState = state
+                var nextState = stateSnapshot
                 do {
                     try await self.scheduleNextChunk(state: &nextState, config: config)
                 } catch {
+                    let failedDir = nextState.sessionDir
+                    let failedCount = nextState.uploadedInRun
                     self.workQueue.async {
                         self.isDispatching = false
-                        self.cleanupSessionDir(nextState.sessionDir)
+                        self.cleanupSessionDir(failedDir)
                         self.clearPendingUpload()
                         self.consecutiveFailures += 1
                         if !self.isAppActive && self.consecutiveFailures < 3 && self.canRun(config) {
-                            self.startNextAsset(config: config, uploadedInRun: nextState.uploadedInRun)
+                            self.startNextAsset(config: config, uploadedInRun: failedCount)
                         } else {
-                            if nextState.uploadedInRun > 0 { self.notifyCompleted(config: config, count: nextState.uploadedInRun) }
+                            if failedCount > 0 { self.notifyCompleted(config: config, count: failedCount) }
                             self.finishBGTask(success: false)
                         }
                     }
