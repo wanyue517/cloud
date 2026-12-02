@@ -268,8 +268,9 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
 
   const filesView = read('../src/views/files/index.vue')
   assert.match(filesView, /m-icon-action-plain/)
-  assert.match(filesView, /goParentFolder/)
-  assert.match(filesView, /返回上一级/)
+  assert.match(filesView, /aria-label="目录路径"/)
+  assert.match(filesView, /@click="goBreadcrumb\(anc.id\)"/)
+  assert.doesNotMatch(filesView, /<ParentFolderIcon/)
 })
 
 test('persistent thumbnail store avoids redundant network fetches after memory eviction and clears on reset', async () => {
@@ -310,7 +311,8 @@ test('live photo blocks long-press until complete video loads, cache settings ro
   assert.match(router, /views\/settings\/cache\.vue/)
 
   const meView = read('../src/views/me/index.vue')
-  assert.match(meView, /to="\/settings\/cache"/)
+  assert.match(meView, /to="\/settings"/)
+  assert.match(read('../src/views/settings/index.vue'), /to: '\/settings\/cache'/)
 
   for (const rel of [
     '../src/views/search/index.vue',

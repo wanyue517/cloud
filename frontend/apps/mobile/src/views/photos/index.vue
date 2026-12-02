@@ -200,7 +200,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <MobileShell title="云端相册" fallback-path="/home">
+  <MobileShell title="相册" fallback-path="/home">
     <template #right>
       <button
         v-if="!selectMode && items.length > 0"
@@ -223,7 +223,11 @@ onMounted(() => {
     </template>
 
     <template #subheader>
-    <div class="flex items-center justify-between gap-2 border-b border-border bg-background/95 backdrop-blur px-4 py-2">
+    <div class="m-page pt-3">
+      <p class="m-eyebrow">YOUR MEMORIES</p>
+      <h2 class="m-page-heading">云端相册</h2>
+    </div>
+    <div class="m-photos-filter flex items-center justify-between gap-2 px-4 py-2">
       <div class="flex items-center gap-1.5">
         <button
           v-for="tab in ([
@@ -232,6 +236,7 @@ onMounted(() => {
             { id: 'VIDEO', label: '视频' },
           ] as const)"
           :key="tab.id"
+          :aria-pressed="filter === tab.id"
           type="button"
           class="mobile-option-control rounded-full px-3 text-xs font-medium transition-colors"
           :class="
@@ -248,7 +253,7 @@ onMounted(() => {
     </div>
 
     </template>
-    <div class="relative flex-1 min-h-0 px-2 py-3 pb-24">
+    <div class="relative flex-1 min-h-0 m-page py-3 pb-24">
       <DirectoryLoading v-if="loading && !items.length" label="正在加载相册" />
       <ErrorState v-else-if="errorText" :message="errorText" @retry="loadTimeline(true)" />
       <EmptyState
@@ -270,15 +275,17 @@ onMounted(() => {
             <span class="text-xs text-muted-foreground tabular-nums">{{ group.items.length }} 项</span>
           </div>
 
-          <div class="grid grid-cols-3 gap-1">
+          <div class="m-photos-grid grid grid-cols-3 gap-1">
             <button
               v-for="item in group.items"
               :key="item.id"
               type="button"
-              class="relative aspect-square overflow-hidden rounded-lg bg-muted active:opacity-85"
+              class="m-photo-tile relative aspect-square overflow-hidden rounded-lg bg-muted active:opacity-85"
+              :aria-label="item.name"
+              :aria-pressed="selectMode ? selectedIds.has(item.id) : undefined"
               @click="handleItemClick(item)"
             >
-              <NodeThumb :node="nodeForItem(item)" variant="grid" class="!w-full !h-full" />
+              <NodeThumb :node="nodeForItem(item)" variant="grid" aspect-ratio="1:1" class="!w-full !h-full" />
 
               <!-- 实况照片标志 -->
               <span

@@ -230,6 +230,7 @@ onBeforeUnmount(() => {
       props.variant === 'grid' ? 'w-full min-w-0 overflow-hidden' : 'h-10 w-10',
       props.node.nodeType === 'FOLDER' ? 'overflow-visible rounded-none' : props.variant === 'grid' ? 'overflow-hidden rounded-xl' : 'overflow-hidden rounded-md',
       thumbUrl ? 'bg-muted' : 'bg-transparent',
+      { 'm-file-placeholder': props.variant === 'grid' && props.aspectRatio === '1:1' && props.node.nodeType !== 'FOLDER' && !thumbUrl },
     ]"
   >
     <img
@@ -254,8 +255,8 @@ onBeforeUnmount(() => {
       v-else
       :name="props.node.name"
       :mime-type="props.node.mimeType"
-      :variant="props.variant === 'grid' ? 'card' : 'icon'"
-      :class="props.variant === 'grid' ? 'h-full w-full' : 'h-full w-full'"
+      :variant="props.variant === 'grid' && props.aspectRatio !== '1:1' ? 'card' : 'icon'"
+      :class="props.variant === 'grid' && props.aspectRatio === '1:1' ? 'h-[62%] w-[62%]' : 'h-full w-full'"
     />
 
     <span v-if="thumbUrl && !imageReady && !fromCache" class="absolute inset-0 bg-muted" aria-hidden="true" />

@@ -209,15 +209,18 @@ function linkStatusMeta(item: ShareLinkItem) {
 <template>
   <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <header class="ios-shared-header sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 pt-3 pb-2.5 safe-top space-y-2.5">
-      <h1 class="ios-large-title text-foreground">共享</h1>
+      <p class="m-eyebrow">SHARE &amp; CONNECT</p>
+      <h1 class="ios-large-title text-foreground">分享，让协作发生</h1>
+      <p class="m-page-description pb-2">一起整理文件，也分享生活里的珍贵。</p>
 
       <!-- 三段式 Tab -->
-      <div class="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1">
+      <div class="m-segmented grid grid-cols-3 gap-1 rounded-xl bg-muted p-1">
         <button
           type="button"
           class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
           :class="activeTab === 'received' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="activeTab = 'received'"
+          :aria-pressed="activeTab === 'received'"
         >
           与我共享 ({{ receivedShares.length }})
         </button>
@@ -226,6 +229,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
           :class="activeTab === 'sent' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="activeTab = 'sent'"
+          :aria-pressed="activeTab === 'sent'"
         >
           我发起的 ({{ sentShares.length }})
         </button>
@@ -234,6 +238,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
           :class="activeTab === 'links' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="activeTab = 'links'"
+          :aria-pressed="activeTab === 'links'"
         >
           分享链接 ({{ shareLinks.length }})
         </button>

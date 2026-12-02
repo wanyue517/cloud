@@ -35,7 +35,7 @@ function handleBack() {
 </script>
 
 <template>
-  <k-page class="ios-page flex-1 min-h-dvh flex flex-col !bg-background text-foreground">
+  <k-page class="ios-page flex-1 min-h-dvh flex flex-col !bg-background text-foreground" :class="{ 'm-root-page': !showBack }">
     <header class="ios-navbar sticky top-0 z-20 safe-top">
       <div class="m-navbar-row flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0 flex-1">
@@ -47,7 +47,7 @@ function handleBack() {
               aria-label="返回"
               @click="handleBack"
             >
-              <ChevronLeft :size="26" />
+              <ChevronLeft :size="22" />
             </button>
           </slot>
           <slot name="title">
@@ -65,7 +65,7 @@ function handleBack() {
       <slot />
     </main>
 
-    <div v-if="$slots.footer" class="ios-navbar sticky bottom-0 z-20 safe-bottom">
+    <div v-if="$slots.footer" class="m-page-footer ios-navbar sticky bottom-0 z-20 safe-bottom">
       <slot name="footer" />
     </div>
   </k-page>

@@ -578,7 +578,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
 
 <template>
   <PrivateExpiryOverlay :open="expiryOpen" @unlocked="loadOverview" @leave="expiryOpen = false; router.replace('/me')" />
-  <MobileShell title="私密空间与隐藏项" back-to="/me">
+  <MobileShell title="私密空间与隐藏项" fallback-path="/me">
     <template #right>
       <button
         v-if="unlocked"
@@ -600,16 +600,17 @@ function previewHiddenItem(item: PrivateNodeItem) {
         <IosButton size="small" plain @click="clearPrivateSpaceToken(); wipeAllPrivateMemory()">重新验证</IosButton>
       </template>
     </div>
-    <div v-else-if="!unlocked" class="flex-1 flex items-center justify-center px-5 py-10">
+    <div v-else-if="!unlocked" class="m-vault-lock flex-1 flex items-center justify-center px-5 py-10">
       <form
-        class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 shadow-xs space-y-4"
+        class="m-vault-form w-full max-w-sm space-y-4"
         @submit.prevent="activeUnlockMode === 'biometric' ? handleBiometricVaultCheck() : handleUnlock()"
       >
-        <div class="flex flex-col items-center text-center gap-2">
+        <div class="m-vault-intro flex flex-col items-center text-center gap-2">
           <CloudIllustration kind="vault" class="size-20" />
-          <h2 class="text-base font-semibold text-foreground">解锁私密保险箱</h2>
+          <p class="m-eyebrow">ONLY YOU CAN OPEN</p><h2 class="font-semibold text-foreground">只属于你的安心空间</h2><p>独立身份验证，为珍贵内容多一层保护。</p>
         </div>
 
+        <div class="m-vault-controls space-y-4">
         <div v-if="activeUnlockMode === 'password'">
           <input
             v-model="password"
@@ -674,6 +675,8 @@ function previewHiddenItem(item: PrivateNodeItem) {
             </button>
           </div>
         </div>
+        </div>
+        <p class="m-vault-notice">私密内容不会混入普通搜索与普通浏览</p>
       </form>
     </div>
 

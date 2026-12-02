@@ -19,7 +19,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  Folder,
   FolderInput,
   FolderPlus,
   LayoutGrid,
@@ -32,7 +31,7 @@ import {
   Upload,
   Users,
 } from '@lucide/vue'
-import { canWriteInRole, roleLabel } from '@repo/drive-core/categories'
+import { canWriteInRole } from '@repo/drive-core/categories'
 import { isConflictError, isLockedError, normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { clearPrivateSpaceToken, hasVaultToken, onPrivateSessionChange } from '@repo/session/request'
@@ -80,7 +79,6 @@ import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
-import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import SortSheet from '@/components/drive/SortSheet.vue'
 import SpaceFormSheet from '@/components/drive/SpaceFormSheet.vue'
@@ -651,11 +649,7 @@ function goBreadcrumb(folderId?: string) {
   void router.push(!folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`)
 }
 
-function goParentFolder() {
-  if (routeFolderId.value === '0') return
-  const parent = ancestors.value.length >= 2 ? ancestors.value[ancestors.value.length - 2] : null
-  goBreadcrumb(parent?.id)
-}
+
 
 function selectCategory(key: string) {
   if (activeCategory.value === key) return
@@ -1279,7 +1273,7 @@ async function confirmTrashNode(node: DriveNode) {
 <template>
   <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部空间切换栏 / 多选顶栏 -->
-    <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur safe-top">
+    <header class="m-files-header sticky top-0 z-20 safe-top">
       <div v-if="selecting" class="flex h-16 items-center justify-between gap-2 px-3.5 py-3">
         <button
           type="button"
@@ -1300,69 +1294,21 @@ async function confirmTrashNode(node: DriveNode) {
         </button>
       </div>
 
-      <div v-else class="flex h-16 items-center justify-between gap-2 px-3.5 py-2">
-        <button
-          type="button"
-          class="ios-space-switcher flex min-h-12 items-center gap-2.5 min-w-0 rounded-2xl px-2 py-1 -ml-2 active:bg-accent"
-          aria-label="切换空间"
-          @click="switcherOpen = true"
-        >
-          <span
-            class="flex h-10 w-10 items-center justify-center rounded-xl text-white shrink-0"
-            :style="{ backgroundColor: currentSpace?.color || '#2563eb' }"
-          >
-            <Users v-if="currentSpace?.kind === 'SHARED'" :size="22" />
-            <Folder v-else :size="22" />
-          </span>
-          <div class="min-w-0 text-left">
-            <div class="flex items-center gap-1">
-              <span class="text-base font-semibold truncate max-w-[160px]">
-                {{ currentSpace?.name || (spacesState.loading ? '加载中…' : '选择空间') }}
-              </span>
-              <ChevronDown :size="15" class="text-muted-foreground shrink-0" />
-            </div>
-            <p v-if="currentSpace?.kind === 'SHARED'" class="text-[12px] text-primary leading-tight">
-              共享 · {{ roleLabel(currentSpace.role) }}
-            </p>
-          </div>
-        </button>
-
-        <div class="flex items-center gap-1 shrink-0">
-          <button
-            v-if="nodes.length > 0"
-            type="button"
-            class="inline-flex h-9 w-9 items-center justify-center rounded-full text-foreground active:bg-accent"
-            aria-label="多选"
-            @click="enterSelectMode()"
-          >
-            <CheckSquare :size="18" />
+      <div v-else class="m-files-titlebar">
+        <p class="m-eyebrow">PERSONAL SPACE</p>
+        <div class="flex items-center justify-between gap-3 mt-1">
+          <h1>我的文件</h1>
+          <button type="button" class="ios-space-switcher flex items-center gap-2 min-w-0" aria-label="切换空间" @click="switcherOpen = true">
+            <Users v-if="currentSpace?.kind === 'SHARED'" :size="15" class="shrink-0 text-primary" />
+            <span class="truncate">{{ currentSpace?.name || (spacesState.loading ? '加载中…' : '选择空间') }}</span>
+            <ChevronDown :size="14" class="shrink-0 text-muted-foreground" />
           </button>
-          <button
-            v-if="currentSpace?.kind === 'SHARED'"
-            type="button"
-            class="inline-flex h-9 w-9 items-center justify-center rounded-full text-foreground active:bg-accent"
-            aria-label="空间成员"
-            @click="spaceMembersOpen = true"
-          >
-            <Users :size="18" />
-          </button>
-          <button
-            v-if="canEditSpace(currentSpace)"
-            type="button"
-            class="inline-flex h-9 w-9 items-center justify-center rounded-full text-foreground active:bg-accent"
-            aria-label="空间设置"
-            @click="currentSpace && openManageSpace(currentSpace)"
-          >
-            <Settings2 :size="18" />
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-9 w-9 items-center justify-center rounded-full text-foreground active:bg-accent"
-            aria-label="搜索"
-            @click="router.push('/search')"
-          >
-            <Search :size="18" />
-          </button>
+        </div>
+        <div class="flex items-center justify-end -mr-2">
+          <button v-if="nodes.length" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="多选" @click="enterSelectMode()"><CheckSquare :size="18" /></button>
+          <button v-if="currentSpace?.kind === 'SHARED'" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间成员" @click="spaceMembersOpen = true"><Users :size="18" /></button>
+          <button v-if="canEditSpace(currentSpace)" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间设置" @click="currentSpace && openManageSpace(currentSpace)"><Settings2 :size="18" /></button>
+          <button type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="搜索" @click="router.push('/search')"><Search :size="18" /></button>
         </div>
       </div>
 
@@ -1371,7 +1317,7 @@ async function confirmTrashNode(node: DriveNode) {
         v-if="ancestors.length > 0 || routeFolderId !== '0'"
         ref="breadcrumbRef"
         aria-label="目录路径"
-        class="flex items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 pb-2 text-xs text-muted-foreground no-scrollbar"
+        class="m-file-breadcrumb flex items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 pb-2 text-xs text-muted-foreground no-scrollbar"
       >
         <button
           type="button"
@@ -1402,6 +1348,7 @@ async function confirmTrashNode(node: DriveNode) {
         <button
           v-for="pill in categoryPills"
           :key="pill.key"
+          :aria-pressed="activeCategory === pill.key"
           type="button"
           class="file-filter-button relative inline-flex shrink-0 items-center justify-center rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors"
           :class="
@@ -1424,7 +1371,7 @@ async function confirmTrashNode(node: DriveNode) {
 
       <!-- 工具条：排序 / 隐藏项 / 视图切换 -->
       <div
-        class="flex min-h-11 items-center justify-between gap-2 px-3.5 py-1.5 border-t border-border/60 bg-muted/20 text-xs"
+        class="m-files-toolbar flex min-h-11 items-center justify-between gap-2 py-1.5 text-xs"
         :class="{ invisible: !currentSpace }"
       >
         <div class="flex items-center gap-2 min-w-0">
@@ -1521,23 +1468,7 @@ async function confirmTrashNode(node: DriveNode) {
         @load="onLoadMore"
       >
         <!-- 列表视图 -->
-        <div v-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
-          <div
-            v-if="routeFolderId !== '0'"
-            class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
-            role="button"
-            tabindex="0"
-            aria-label="返回上一级"
-            @click="goParentFolder"
-            @keydown.enter.self.prevent="goParentFolder"
-            @keydown.space.self.prevent="goParentFolder"
-          >
-            <ParentFolderIcon variant="list" />
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
-              <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
-            </div>
-          </div>
+        <div v-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-5 mt-3">
           <div
             v-for="node in nodes"
             :key="node.id"
@@ -1598,25 +1529,6 @@ async function confirmTrashNode(node: DriveNode) {
         <!-- 3 列网格视图 -->
         <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
           <div
-            v-if="routeFolderId !== '0'"
-            class="file-grid-card flex flex-col overflow-hidden rounded-2xl border border-transparent bg-transparent select-none active:opacity-80"
-            role="button"
-            tabindex="0"
-            aria-label="返回上一级"
-            @click="goParentFolder"
-            @keydown.enter.self.prevent="goParentFolder"
-            @keydown.space.self.prevent="goParentFolder"
-          >
-            <div class="flex w-full items-center justify-center" style="aspect-ratio: 4/3">
-              <ParentFolderIcon variant="grid" />
-            </div>
-            <div class="flex items-center gap-1 px-2.5 pb-2 pt-0 text-center">
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
-              </div>
-            </div>
-          </div>
-          <div
             v-for="node in nodes"
             :key="node.id"
             class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none"
@@ -1635,7 +1547,7 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
           >
             <div class="relative">
-              <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" :ephemeral="node.hidden" class="!rounded-none" />
+              <NodeThumb :node="node" variant="grid" aspect-ratio="1:1" :ephemeral="node.hidden" />
               <span
                 v-if="isMediaGridNode(node)"
                 class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white backdrop-blur-xs"

@@ -143,9 +143,14 @@ export const mobileRoutes: RouteRecordRaw[] = [
   },
   {
     path: '/settings',
-    redirect: '/settings/profile',
     meta: { requiresAuth: true },
     children: [
+      {
+        path: '',
+        name: 'mobile-settings',
+        meta: { requiresAuth: true, title: '设置' },
+        component: () => import('@/views/settings/index.vue'),
+      },
       {
         path: 'profile',
         name: 'mobile-settings-profile',

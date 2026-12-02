@@ -123,11 +123,11 @@ function trap(event: KeyboardEvent) {
 <style scoped>
 .private-expiry-cover {
   position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; overflow-y:auto;
-  padding:calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom)); background:var(--background); color:var(--foreground);
+  padding:calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom)); background:var(--m-page-bg); color:var(--foreground);
 }
 .private-expiry-panel.ios-sheet {
   position:relative; inset:auto; translate:none; transform:none; width:min(100%,360px); margin:auto; padding:24px;
   border:1px solid var(--border); border-radius:var(--m-radius-sheet)!important; background:var(--card)!important; outline:none;
-  visibility:visible; pointer-events:auto; box-shadow:none; backdrop-filter:none;
+  visibility:visible; pointer-events:auto; box-shadow:var(--soft-shadow-card); backdrop-filter:none;
 }
 </style>

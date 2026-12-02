@@ -10,7 +10,7 @@ import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { FolderOpen, Image as ImageIcon, RefreshCw, Trash2, Wifi } from '@lucide/vue'
 import { formatDateTime } from '@repo/drive-core/format'
-import { MobileShell } from '@/components/common'
+import { MobileShell, BottomSheet } from '@/components/common'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import { networkStatus } from '@/lib/network'
 import {
@@ -54,6 +54,8 @@ function refreshLedger() {
   skippedCount.value = skippedBackupCount(ledger)
 }
 const ledgerScope = computed(() => backupLedgerScope(scope.value, config.value.targetSpaceId, config.value.targetParentId))
+const policyOpen = ref(false)
+const albumsOpen = ref(false)
 const folderPickerOpen = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const backingUp = ref(false)
@@ -234,7 +236,8 @@ async function handleResetLedger() {
 </script>
 
 <template>
-  <MobileShell title="相册自动增量备份" fallback-path="/me" padded>
+  <MobileShell title="照片备份" fallback-path="/me" padded>
+    <p class="m-eyebrow">AUTO BACKUP</p><h1 class="m-page-heading">安心留住每个瞬间</h1>
     <div v-if="!backupSettings.config" class="m-panel space-y-3 text-sm text-muted-foreground">
       <p>正在初始化备份账号配置，请确认网络及登录状态。</p>
       <IosButton block plain @click="prepareMobileAccount">重新加载</IosButton>
@@ -327,6 +330,56 @@ async function handleResetLedger() {
         </div>
       </section>
 
+      <section class="m-record-group divide-y divide-border">
+        <button type="button" class="m-record-row w-full flex items-center justify-between text-left gap-3" @click="policyOpen = true">
+          <div><p class="text-sm font-semibold">备份策略</p><p class="text-xs text-muted-foreground mt-1">{{ conflictOptions.find(o => o.value === config.conflictPolicy)?.title }} · {{ config.order === 'OLDEST' ? '最早优先' : '最新优先' }}</p></div><span class="text-xs text-primary shrink-0">调整</span>
+        </button>
+        <button type="button" class="m-record-row w-full flex items-center justify-between text-left gap-3" @click="albumsOpen = true">
+          <div><p class="text-sm font-semibold">需要备份的相册</p><p class="text-xs text-muted-foreground mt-1">{{ config.selectedAlbums.includes('Camera') ? '所有照片与视频' : `已选择 ${config.selectedAlbums.length} 个相册` }}</p></div><span class="text-xs text-primary shrink-0">选择</span>
+        </button>
+      </section>
+      <p v-if="config.lastRunAt" class="text-xs text-muted-foreground">上次备份：{{ formatDateTime(config.lastRunAt) }}</p>
+      <!-- 立即增量备份操作 -->
+      <div class="space-y-2.5">
+
+        <input
+          ref="fileInputRef"
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          class="hidden"
+          @change="handleBackupFilesSelected"
+        />
+        <IosButton
+          block
+          round
+          type="primary"
+          :loading="backingUp"
+          :plain="autoSupported"
+          class="!h-11"
+          @click="triggerManualBackupPick"
+        >
+          <span class="inline-flex items-center gap-1.5">
+            <RefreshCw :size="15" />
+            <span>选择相册媒体立即增量备份</span>
+          </span>
+        </IosButton>
+
+        <IosButton block round plain type="default" class="!h-10" @click="handleResetLedger">
+          <span class="inline-flex items-center gap-1.5 text-xs">
+            <Trash2 :size="14" />
+            <span>重置本地增量指纹记录</span>
+          </span>
+        </IosButton>
+      </div>
+    </div>
+
+    <template v-if="autoSupported && backupSettings.config" #footer>
+      <IosButton v-if="backupRun.running" block plain @click="stopPhotoBackup">暂停备份</IosButton>
+      <IosButton v-else block :disabled="!config.enabled" @click="runPhotoBackup">立即扫描并备份</IosButton>
+    </template>
+    <BottomSheet v-model:open="policyOpen" title="备份策略" subtitle="修改后自动保存，将应用于后续备份任务">
+      <div class="space-y-4">
       <section class="m-panel space-y-3">
         <div>
           <h3 class="text-sm font-semibold text-foreground">同名文件处理</h3>
@@ -360,6 +413,10 @@ async function handleResetLedger() {
         <p class="text-xs text-muted-foreground">已开始的任务优先续传，无拍摄时间的媒体最后处理。</p>
       </section>
 
+      </div>
+      <template #footer><IosButton block @click="policyOpen = false">完成</IosButton></template>
+    </BottomSheet>
+    <BottomSheet v-model:open="albumsOpen" title="选择备份相册" subtitle="修改后自动保存，仅备份系统授权的内容">
       <!-- 本地相册范围 -->
       <section class="m-panel space-y-3">
         <div class="flex items-center gap-2">
@@ -392,40 +449,9 @@ async function handleResetLedger() {
         </p>
       </section>
 
-      <!-- 立即增量备份操作 -->
-      <div class="space-y-2.5">
-        <IosButton v-if="autoSupported" block :loading="backupRun.running" :disabled="!config.enabled" @click="runPhotoBackup">立即扫描并备份</IosButton>
-        <input
-          ref="fileInputRef"
-          type="file"
-          accept="image/*,video/*"
-          multiple
-          class="hidden"
-          @change="handleBackupFilesSelected"
-        />
-        <IosButton
-          block
-          round
-          type="primary"
-          :loading="backingUp"
-          class="!h-11"
-          @click="triggerManualBackupPick"
-        >
-          <span class="inline-flex items-center gap-1.5">
-            <RefreshCw :size="15" />
-            <span>选择相册媒体立即增量备份</span>
-          </span>
-        </IosButton>
 
-        <IosButton block round plain type="default" class="!h-10" @click="handleResetLedger">
-          <span class="inline-flex items-center gap-1.5 text-xs">
-            <Trash2 :size="14" />
-            <span>重置本地增量指纹记录</span>
-          </span>
-        </IosButton>
-      </div>
-    </div>
-
+      <template #footer><IosButton block @click="albumsOpen = false">完成选择</IosButton></template>
+    </BottomSheet>
     <FolderPickerSheet
       v-model:open="folderPickerOpen"
       mode="COPY"

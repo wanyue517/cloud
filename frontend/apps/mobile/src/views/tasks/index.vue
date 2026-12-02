@@ -133,10 +133,11 @@ const sessionLabels: Record<string, string> = {
     <div class="flex-1 min-h-0 flex flex-col">
       <!-- 顶部 Segmented Tab -->
       <div class="border-b border-border bg-background px-3 py-2">
-        <div class="grid grid-cols-4 gap-1 rounded-xl bg-muted p-1">
+        <div class="m-segmented grid grid-cols-4 gap-1 rounded-xl bg-muted p-1">
           <button
             v-for="tab in tabs"
             :key="tab.key"
+            :aria-pressed="activeTab === tab.key"
             type="button"
             class="mobile-option-control rounded-lg text-xs font-medium transition-colors"
             :class="

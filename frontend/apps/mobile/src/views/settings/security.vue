@@ -4,7 +4,7 @@ import { onMounted, reactive, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog } from '@/lib/feedback'
-import { Eye, EyeOff, Fingerprint, RefreshCw, Shield, Trash2 } from '@lucide/vue'
+import { ChevronRight, Eye, EyeOff, Fingerprint, KeyRound, Monitor, RefreshCw, Shield, Trash2 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
@@ -17,13 +17,15 @@ import {
   type BiometricAvailability,
 } from '@/native'
 import { supportsVaultBiometric, revokeVaultEnrollment } from '@/native/vault-biometric'
-import { DirectoryLoading, EmptyState, MobileShell } from '@/components/common'
+import { BottomSheet, DirectoryLoading, EmptyState, MobileShell } from '@/components/common'
 
 const pwdForm = reactive({
   currentPassword: '',
   newPassword: '',
   confirmPassword: '',
 })
+const passwordOpen = ref(false)
+const devicesOpen = ref(false)
 const showPwd = ref(false)
 const pwdSaving = ref(false)
 
@@ -89,6 +91,7 @@ async function handleChangePassword() {
     pwdForm.currentPassword = ''
     pwdForm.newPassword = ''
     pwdForm.confirmPassword = ''
+    passwordOpen.value = false
     toast.success('密码修改成功，旧设备会话已失效')
     await loadSessions()
   } catch (err) {
@@ -190,7 +193,21 @@ function clientBadge(clientType: string): string {
         </div>
       </section>
 
-      <!-- 修改密码 -->
+      <section class="space-y-3">
+        <h2 class="m-section-title">账户管理</h2>
+        <div class="m-record-group divide-y divide-border">
+          <button type="button" class="m-record-row w-full flex items-center gap-3 text-left" @click="passwordOpen = true">
+            <span class="m-record-icon bg-primary/8 text-primary"><KeyRound :size="20" /></span><span class="flex-1"><span class="block text-sm font-semibold">修改登录密码</span><span class="block text-xs text-muted-foreground mt-1">定期更新，保护账户安全</span></span><ChevronRight :size="16" class="text-muted-foreground" />
+          </button>
+          <button type="button" class="m-record-row w-full flex items-center gap-3 text-left" @click="devicesOpen = true">
+            <span class="m-record-icon bg-primary/8 text-primary"><Monitor :size="20" /></span><span class="flex-1"><span class="block text-sm font-semibold">登录设备</span><span class="block text-xs text-muted-foreground mt-1">{{ sessionsLoading ? '正在读取…' : `当前 ${sessions.length} 台设备在线` }}</span></span><ChevronRight :size="16" class="text-muted-foreground" />
+          </button>
+        </div>
+      </section>
+      <p class="m-page-description">管理密码与登录设备，及时下线不再使用的会话。</p>
+    </div>
+    <BottomSheet v-model:open="passwordOpen" title="修改登录密码" initial-focus="input" max-height="88dvh">
+            <!-- 修改密码 -->
       <section class="m-panel space-y-3.5">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold text-foreground">修改登录密码</h2>
@@ -207,6 +224,7 @@ function clientBadge(clientType: string): string {
 
         <input
           v-model="pwdForm.currentPassword"
+          aria-label="当前密码"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="current-password"
           placeholder="当前密码"
@@ -214,6 +232,7 @@ function clientBadge(clientType: string): string {
         />
         <input
           v-model="pwdForm.newPassword"
+          aria-label="新密码"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="new-password"
           placeholder="新密码（8–32 位）"
@@ -221,6 +240,7 @@ function clientBadge(clientType: string): string {
         />
         <input
           v-model="pwdForm.confirmPassword"
+          aria-label="确认新密码"
           :type="showPwd ? 'text' : 'password'"
           autocomplete="new-password"
           placeholder="确认新密码"
@@ -240,7 +260,10 @@ function clientBadge(clientType: string): string {
         </IosButton>
       </section>
 
-      <!-- 活跃登录设备 -->
+
+    </BottomSheet>
+    <BottomSheet v-model:open="devicesOpen" title="登录设备" height="76dvh">
+            <!-- 活跃登录设备 -->
       <section class="space-y-2.5">
         <div class="flex items-center justify-between px-1">
           <h2 class="text-sm font-semibold text-foreground">活跃登录设备 ({{ sessions.length }})</h2>
@@ -298,6 +321,6 @@ function clientBadge(clientType: string): string {
           </div>
         </div>
       </section>
-    </div>
+    </BottomSheet>
   </MobileShell>
 </template>
