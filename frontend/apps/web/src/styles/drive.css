@@ -5,7 +5,7 @@
   --line: var(--border);
   display: flex;
   min-height: 100vh;
-  background: var(--app-canvas);
+  background: var(--soft-ambient-bg, var(--app-canvas));
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: var(--app-font-base);
@@ -1093,24 +1093,26 @@
   border: 1px solid color-mix(in oklab, var(--border) 82%, transparent);
   border-radius: var(--radius-lg);
   background: var(--card);
+  border-radius: 14px;
+  box-shadow: var(--soft-shadow-card);
   padding: 0;
   gap: 0;
   position: relative;
   overflow: hidden;
-  transition: transform var(--app-duration-fast) ease, border-color var(--app-duration-fast) ease, box-shadow var(--app-duration-fast) ease, background var(--app-duration-fast) ease;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 180ms ease, background 150ms ease;
 }
 .grid .file-item:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in oklab, var(--primary) 42%, var(--border));
-  box-shadow: 0 6px 18px rgb(15 23 42 / 7%);
+  transform: translateY(-2px);
+  border-color: color-mix(in oklab, var(--primary) 34%, var(--border));
+  box-shadow: var(--soft-shadow-card-hover);
 }
 .dark .grid .file-item:hover {
-  box-shadow: 0 8px 22px rgb(0 0 0 / 32%);
+  box-shadow: var(--soft-shadow-card-hover);
 }
 .grid .file-item.selected {
-  background: color-mix(in oklab, var(--primary) 8%, var(--card));
-  border-color: color-mix(in oklab, var(--primary) 65%, var(--border));
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 28%, transparent);
+  background: color-mix(in oklab, var(--primary) 9%, var(--card));
+  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 24%, transparent), var(--soft-shadow-card);
 }
 .grid .file-thumb-stage {
   position: relative;
@@ -1141,9 +1143,11 @@
   z-index: 2;
   display: inline-flex;
   padding: 4px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--background) 84%, transparent);
-  backdrop-filter: blur(4px);
+  border-radius: 8px;
+  border: 1px solid var(--soft-glass-border, rgba(255, 255, 255, 0.55));
+  background: var(--soft-glass-bg, color-mix(in oklab, var(--background) 84%, transparent));
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
   opacity: 0;
   transition: opacity var(--app-duration-fast) ease;
 }
@@ -1157,9 +1161,11 @@
   top: 6px;
   right: 6px;
   z-index: 2;
-  border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--background) 84%, transparent);
-  backdrop-filter: blur(4px);
+  border-radius: 8px;
+  border: 1px solid var(--soft-glass-border, rgba(255, 255, 255, 0.55));
+  background: var(--soft-glass-bg, color-mix(in oklab, var(--background) 84%, transparent));
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
   opacity: 0;
   transition: opacity var(--app-duration-fast) ease;
 }

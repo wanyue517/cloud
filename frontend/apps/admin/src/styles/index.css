@@ -1,2 +1,11 @@
 @import "@repo/ui/styles.css";
 @source "../../../../packages/ui/src";
+
+/* Soft Minimalism 管理端画布与卡片轻浮层统一 */
+body {
+  background: var(--soft-ambient-bg, var(--background));
+}
+
+.bg-card {
+  box-shadow: var(--soft-shadow-card);
+}

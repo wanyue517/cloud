@@ -8,47 +8,49 @@
   --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
   --safe-left: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px));
   --safe-right: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px));
-  --background: #f2f2f7;
-  --foreground: #161619;
+  --background: #f5f6fa;
+  --foreground: #111827;
   --card: #ffffff;
-  --card-foreground: #161619;
-  --muted: #e8e8ed;
-  --muted-foreground: #76767e;
-  --border: #3c3c4317;
-  --input: #3c3c4324;
-  --accent: #e9e9f0;
-  --accent-foreground: #161619;
-  --glass: #f9f9fbd9;
+  --card-foreground: #111827;
+  --muted: #eef0f6;
+  --muted-foreground: #8a90a0;
+  --subtle-foreground: #a1a6b2;
+  --border: rgba(0, 0, 0, 0.06);
+  --input: rgba(15, 23, 42, 0.11);
+  --accent: rgba(37, 99, 235, 0.09);
+  --accent-foreground: #2563eb;
+  --glass: rgba(255, 255, 255, 0.78);
   --floating-bottom: calc(18px + var(--safe-bottom));
   --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-ease-balanced: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
 :root.dark {
-  --background: #000000;
-  --foreground: #f5f5f7;
-  --card: #1c1c1e;
-  --card-foreground: #f5f5f7;
-  --muted: #2c2c2e;
-  --muted-foreground: #a1a1a8;
-  --border: #ffffff17;
-  --input: #ffffff26;
-  --accent: #2c2c2e;
-  --accent-foreground: #f5f5f7;
-  --glass: #242426d9;
+  --background: #0e1015;
+  --foreground: #f3f4f6;
+  --card: #171a22;
+  --card-foreground: #f3f4f6;
+  --muted: #222632;
+  --muted-foreground: #94a3b8;
+  --subtle-foreground: #6b7280;
+  --border: rgba(255, 255, 255, 0.08);
+  --input: rgba(255, 255, 255, 0.14);
+  --accent: rgba(96, 165, 250, 0.13);
+  --accent-foreground: #60a5fa;
+  --glass: rgba(24, 27, 35, 0.8);
 }
 
 body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', sans-serif;
 }
 .mobile-app {
   min-height: 100dvh;
   isolation: isolate;
   overflow-x: clip;
-  background: var(--background);
+  background: var(--soft-ambient-bg, var(--background));
 }
 html {
   scroll-padding-top: calc(var(--safe-top) + 80px);
@@ -109,10 +111,16 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
 }
 .ios-navbar,
 .mobile-app header.sticky {
-  background: var(--background);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-bottom: 0.5px solid var(--border);
+  background: color-mix(in srgb, var(--background) 84%, transparent);
+  backdrop-filter: blur(20px) saturate(155%);
+  -webkit-backdrop-filter: blur(20px) saturate(155%);
+  border-bottom: 1px solid var(--border);
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .ios-navbar,
+  .mobile-app header.sticky {
+    background: var(--background);
+  }
 }
 .ios-tabbar {
   display: flex;
@@ -125,15 +133,25 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   right: max(16px, var(--safe-right));
   max-width: 480px;
   margin-inline: auto;
-  padding: 4px 8px;
+  padding: 5px 8px;
   border-radius: 30px;
-  border: 1px solid #ffffff55;
-  background: var(--glass);
+  border: 1px solid var(--soft-glass-border, rgba(255, 255, 255, 0.65));
+  background: var(--soft-glass-bg, var(--glass));
   box-shadow:
-    0 6px 28px #00000012,
-    inset 0 1px #ffffff55;
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
+    var(--soft-shadow-float, 0 8px 28px rgba(31, 41, 55, 0.08)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  backdrop-filter: var(--soft-glass-blur, blur(24px) saturate(160%));
+  -webkit-backdrop-filter: var(--soft-glass-blur, blur(24px) saturate(160%));
+}
+.dark .ios-tabbar {
+  box-shadow:
+    var(--soft-shadow-float, 0 10px 34px rgba(0, 0, 0, 0.44)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .ios-tabbar {
+    background: var(--card);
+  }
 }
 .ios-tabbar .ios-tab-item {
   display: flex;
@@ -149,9 +167,13 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   flex: 1;
   border-radius: 24px;
   cursor: pointer;
+  transition: background-color 180ms var(--motion-ease), color 180ms var(--motion-ease), transform 120ms ease;
+}
+.ios-tabbar .ios-tab-item:active {
+  transform: scale(0.95);
 }
 .ios-tabbar [aria-current='page'] {
-  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
   color: var(--primary);
 }
 .ios-tab-label { font-size: 11px; line-height: 14px; font-weight: 500; }
