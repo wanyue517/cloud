@@ -15,7 +15,7 @@ concurrency:
 jobs:
   deploy:
     name: 增量构建与发布
-    if: github.ref == 'refs/heads/fix/mobile-app-polish'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:

@@ -3,7 +3,7 @@ name: iOS 安装包构建（本地签名）
 on:
   workflow_dispatch:
   push:
-    branches: [feat/live-photo, feat/mobile-konsta-ios, fix/mobile-app-polish, feat/soft-minimalism-ui]
+    branches: [main]
     paths:
       - 'frontend/apps/mobile/**'
       - 'frontend/packages/**'
