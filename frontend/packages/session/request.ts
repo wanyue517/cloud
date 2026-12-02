@@ -178,7 +178,7 @@ async function normalizeError(error: unknown): Promise<RequestError> {
     return new RequestError(error instanceof Error ? error.message : '未知错误')
 }
 
-function refreshOnce() {
+export function refreshSessionSingleFlight(): Promise<string | null> {
     if (!refreshPromise) {
         refreshPromise = Promise.resolve()
             .then(() => hooks.refreshAccessToken?.() ?? null)
@@ -187,6 +187,10 @@ function refreshOnce() {
             })
     }
     return refreshPromise
+}
+
+function refreshOnce() {
+    return refreshSessionSingleFlight()
 }
 
 /** 统一错误处理、Token 单飞刷新、至多重试一次，且保留每次请求独立的泛型。 */
@@ -240,8 +244,10 @@ async function send<T>(options: RequestOptions): Promise<T> {
                 }
             } catch (refreshError) {
                 const normalizedRefresh = await normalizeError(refreshError)
-                // 仅当刷新接口因断网/超时失败（无 HTTP 状态码）时不误清登录态，避免后台刚唤醒被踢回登录页
-                if (!normalizedRefresh.httpStatus && normalizedRefresh.code !== 401 && normalizedRefresh.code !== 403) {
+                // 断网、超时、限流(429)或服务端临时 5xx 绝不误清本地登录态；仅明确的 401/403 才判定会话失效
+                const status = normalizedRefresh.httpStatus
+                const transient = !status || status >= 500 || status === 429
+                if (transient && normalizedRefresh.code !== 401 && normalizedRefresh.code !== 403) {
                     refreshNetworkError = true
                 }
             }

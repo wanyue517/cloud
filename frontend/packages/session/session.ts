@@ -1,9 +1,36 @@
-import { request, setApiBaseUrl, setupRequest } from './request'
+import { refreshSessionSingleFlight, request, setApiBaseUrl, setupRequest } from './request'
 import { resetPrivateSession } from './private-session'
+
+const LAST_REFRESH_AT_KEY = 'cloudlane.lastSessionRefreshAt'
+let lastRefreshAtMemory = 0
+
+function readLastRefreshAt(): number {
+  if (lastRefreshAtMemory > 0) return lastRefreshAtMemory
+  try {
+    const raw = Number(globalThis.localStorage?.getItem(LAST_REFRESH_AT_KEY) ?? 0)
+    if (Number.isFinite(raw) && raw > 0) {
+      lastRefreshAtMemory = raw
+      return raw
+    }
+  } catch { /* ignore */ }
+  return 0
+}
+
+function markSessionRefreshed(now = Date.now()) {
+  lastRefreshAtMemory = now
+  try { globalThis.localStorage?.setItem(LAST_REFRESH_AT_KEY, String(now)) } catch { /* ignore */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('cloudlane-token-refreshed'))
+}
+
+function clearLastRefreshAt() {
+  lastRefreshAtMemory = 0
+  try { globalThis.localStorage?.removeItem(LAST_REFRESH_AT_KEY) } catch { /* ignore */ }
+}
 
 export function clearLocalSession() {
   clearAccessToken()
   clearRefreshToken()
+  clearLastRefreshAt()
   clearSessionState()
 }
 
@@ -64,15 +91,37 @@ export function setupSession(onUnauthorized: () => void, options: SetupSessionOp
       if (options.useHeaderRefresh && result.refreshToken) {
         saveRefreshToken(result.refreshToken)
       }
+      markSessionRefreshed()
       return result.accessToken
     },
     onUnauthorized: () => {
       clearAccessToken()
       clearRefreshToken()
+      clearLastRefreshAt()
       clearSessionState()
       onUnauthorized()
     },
   })
+}
+
+/**
+ * 移动端主动静默续登：
+ * 只要用户在 7 天滑动窗口内打开或切回前台，距离上次续登超过 minIntervalMs（默认 6 小时）
+ * 或本地 Access Token 缺失时，通过单飞刷新锁静默刷新令牌，自动顺延 7 天有效期。
+ * 遇到断网或服务端 5xx 时静默忽略，绝不踢下线。
+ */
+export async function keepSessionAlive(minIntervalMs = 6 * 60 * 60 * 1000): Promise<boolean> {
+  const refreshToken = getRefreshToken()
+  if (!refreshToken) return false
+  const accessToken = getAccessToken()
+  const elapsed = Date.now() - readLastRefreshAt()
+  if (accessToken && elapsed < minIntervalMs) return true
+  try {
+    const token = await refreshSessionSingleFlight()
+    return Boolean(token)
+  } catch {
+    return false
+  }
 }
 
 export async function logout() {

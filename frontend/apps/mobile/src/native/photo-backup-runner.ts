@@ -76,7 +76,7 @@ export async function syncNativeBackupSettings(includeLedger = true) {
   }).catch(() => {})
 }
 
-async function mergeNativeBackgroundCompletions() {
+export async function mergeNativeBackgroundCompletions() {
   if (!supportsNativeLivePhoto()) return
   try {
     const drained = await drainNativeBackupCompletions()
@@ -249,9 +249,11 @@ export function startPhotoBackupRunner() {
   })
   const reset = () => { retryAfter = 0; resetBackupScan(); rescanRequested = false; void setBackupNotifications(false).catch(() => {}); void clearNativeBackupConfig().catch(() => {}); stopPhotoBackup() }
   const expired = () => { backgroundExpired = true; controller?.abort(); backupRun.message = '已转入系统后台继续备份' }
+  const tokenRefreshed = () => { void syncNativeBackupSettings(false) }
   window.addEventListener('cloudlane-session-reset', reset)
   window.addEventListener('cloudlane-backup-expired', expired)
+  window.addEventListener('cloudlane-token-refreshed', tokenRefreshed)
   const timer = setInterval(() => { if (active) void runPhotoBackup() }, 120_000)
   void runPhotoBackup()
-  return () => { active = false; stopPhotoBackup(); clearInterval(timer); unsubscribe(); window.removeEventListener('cloudlane-session-reset', reset); window.removeEventListener('cloudlane-backup-expired', expired) }
+  return () => { active = false; stopPhotoBackup(); clearInterval(timer); unsubscribe(); window.removeEventListener('cloudlane-session-reset', reset); window.removeEventListener('cloudlane-backup-expired', expired); window.removeEventListener('cloudlane-token-refreshed', tokenRefreshed) }
 }

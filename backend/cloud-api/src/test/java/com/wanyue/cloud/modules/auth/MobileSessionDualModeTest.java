@@ -116,4 +116,28 @@ class MobileSessionDualModeTest {
                 .andExpect(jsonPath("$.data[0].deviceName").value("iPhone 16 Pro"))
                 .andExpect(jsonPath("$.data[0].current").value(true));
     }
+
+    @Test
+    void iosSessionSlidesSevenDayWindowOnEachRefresh() {
+        String refresh = sessions.start(user, "Cloudlane-iOS/1.0", "10.0.0.10", "IOS", "iPhone 16 Pro");
+        // Simulate a session that is 5 days old (only 2 days left before 7-day inactivity expiry)
+        db.update(
+                "UPDATE auth_session SET refresh_expires_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 2 DAY) WHERE user_id=? AND client_type='IOS'",
+                user);
+        var before = db.queryForObject(
+                "SELECT TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(3), refresh_expires_at) FROM auth_session WHERE user_id=? AND client_type='IOS'",
+                Long.class, user);
+        assertNotNull(before);
+        assertTrue(before <= 49, "Expected ~48h remaining before sliding refresh, got " + before);
+
+        var rotated = sessions.refresh(refresh);
+        assertNotNull(rotated.refreshToken());
+        assertNotEquals(refresh, rotated.refreshToken());
+
+        var after = db.queryForObject(
+                "SELECT TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(3), refresh_expires_at) FROM auth_session WHERE user_id=? AND client_type='IOS'",
+                Long.class, user);
+        assertNotNull(after);
+        assertTrue(after >= 166 && after <= 169, "Expected sliding renewal to ~168h (7 days), got " + after);
+    }
 }

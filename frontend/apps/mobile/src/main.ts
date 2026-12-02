@@ -5,7 +5,7 @@ import App from './App.vue'
 import router from './router'
 import { initMobileTheme, isDarkTheme } from '@/lib/theme-sync'
 import { initNetworkGuard } from '@/lib/network'
-import { setupSession } from '@repo/session/session'
+import { keepSessionAlive, setupSession } from '@repo/session/session'
 import { mobileLoginUrl, safeMobileReturnPath } from '@repo/session/navigation'
 import {
   buildApiBaseUrl,
@@ -15,8 +15,10 @@ import {
   hydrateNativeTokenStorage,
   hydrateServerOriginFromNative,
   isNativeApp,
+  onAppStateChange,
   syncNativeStatusBar,
 } from '@/native'
+import { mergeNativeBackgroundCompletions } from '@/native/photo-backup-runner'
 
 import { clearPersistentCache, mobileThumbCache } from '@/lib/thumb-cache'
 import { clearImagePreviewCaches } from '@/lib/image-preview-cache'
@@ -72,6 +74,20 @@ async function bootstrap() {
   void syncNativeStatusBar(isDarkTheme.value)
   watch(isDarkTheme, dark => { void syncNativeStatusBar(dark) })
   initNetworkGuard()
+
+  // 移动端 7 天滑动续登保活：冷启动与每次切回前台时先同步原生后台可能轮换的新令牌，
+  // 再按需静默续登（6 小时节流），保证 1 周内使用过持续续期、永不下线。
+  const renewMobileSession = async () => {
+    if (!isNativeApp()) return
+    await mergeNativeBackgroundCompletions()
+    await keepSessionAlive()
+  }
+  if (isNativeApp()) {
+    void renewMobileSession()
+    onAppStateChange(active => {
+      if (active) void renewMobileSession()
+    })
+  }
 
   // Start account bootstrap before the router renders the first authenticated view.
   // The route guard and background runner share the same in-flight profile request.

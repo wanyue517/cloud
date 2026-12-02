@@ -77,6 +77,9 @@ public class WebSessionService {
         return start(user, userAgent, ipAddress, "WEB", null);
     }
 
+    private static final int MOBILE_SLIDING_TTL_DAYS = 7;
+    private static final int WEB_SESSION_TTL_DAYS = 30;
+
     @Transactional
     public String start(long user, String userAgent, String ipAddress, String clientType, String explicitDeviceName) {
         String refresh = random();
@@ -85,10 +88,11 @@ public class WebSessionService {
         String ip = ipAddress == null ? null : ipAddress.substring(0, Math.min(ipAddress.length(), 45));
         String normalizedClient = normalizeClientType(clientType);
         String deviceName = resolveDeviceName(explicitDeviceName, ua, normalizedClient);
+        int ttlDays = isMobileAppClient(normalizedClient) ? MOBILE_SLIDING_TTL_DAYS : WEB_SESSION_TTL_DAYS;
         db.update(
                 "INSERT INTO auth_session(id,user_id,refresh_token_hash,refresh_expires_at,device_name,client_type,user_agent,ip_address,last_used_at,session_version) "
-                        + "VALUES (?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 30 DAY),?,?,?,?,UTC_TIMESTAMP(3),?)",
-                IdWorker.getId(), user, hash(refresh), deviceName, normalizedClient, ua, ip, version);
+                        + "VALUES (?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? DAY),?,?,?,?,UTC_TIMESTAMP(3),?)",
+                IdWorker.getId(), user, hash(refresh), ttlDays, deviceName, normalizedClient, ua, ip, version);
         return refresh;
     }
 
@@ -96,7 +100,7 @@ public class WebSessionService {
     public SessionTokens refresh(String refresh) {
         if (refresh == null || refresh.length() > 200) throw BizException.unauthorized("会话已失效");
         var sessions = db.queryForList(
-                "SELECT s.id,s.user_id,s.session_version FROM auth_session s JOIN sys_user u ON u.id=s.user_id JOIN auth_user_security sec ON sec.user_id=u.id "
+                "SELECT s.id,s.user_id,s.session_version,s.client_type FROM auth_session s JOIN sys_user u ON u.id=s.user_id JOIN auth_user_security sec ON sec.user_id=u.id "
                         + "WHERE s.refresh_token_hash=? AND s.deleted=0 AND s.revoked_at IS NULL AND s.refresh_expires_at>UTC_TIMESTAMP(3) "
                         + "AND u.status=1 AND u.deleted=0 AND sec.deleted=0 AND sec.session_version=s.session_version FOR UPDATE",
                 hash(refresh));
@@ -105,9 +109,18 @@ public class WebSessionService {
         String next = random();
         long user = ((Number) session.get("user_id")).longValue();
         int version = ((Number) session.get("session_version")).intValue();
-        db.update(
-                "UPDATE auth_session SET refresh_token_hash=?,rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
-                hash(next), session.get("id"));
+        String clientType = session.get("client_type") == null ? "WEB" : String.valueOf(session.get("client_type"));
+        if (isMobileAppClient(clientType)) {
+            // Sliding 7-day inactivity window: active mobile app users stay signed in indefinitely.
+            db.update(
+                    "UPDATE auth_session SET refresh_token_hash=?,refresh_expires_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? DAY),"
+                            + "rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                    hash(next), MOBILE_SLIDING_TTL_DAYS, session.get("id"));
+        } else {
+            db.update(
+                    "UPDATE auth_session SET refresh_token_hash=?,rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                    hash(next), session.get("id"));
+        }
         return new SessionTokens(tokens.createAccessToken(user, version), tokens.getAccessTokenTtlSeconds(), next);
     }
 
