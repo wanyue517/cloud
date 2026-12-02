@@ -85,11 +85,16 @@ async function fetchThumbnail(width: number, node = { ...props.node }, requested
   try {
     blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, width, node.currentVersionId ?? undefined)
   } catch (error) {
-    // Busy, timeout and network failures are temporary; retry with a small bounded backoff.
+    // Busy, gateway timeout and network failures are temporary; retry with progressive backoff + jitter
+    // so a full screen of large photos staggers retries instead of thundering-herding together.
     const status = (error as { httpStatus?: number })?.httpStatus
-    if ((!status || status === 429 || status === 503) && !disposed && requestedIdentity === identity.value && ++thumbnailAttempts < 4) {
+    const retryable = !status || status === 429 || status === 502 || status === 503 || status === 504
+    if (retryable && !disposed && requestedIdentity === identity.value && ++thumbnailAttempts <= 5) {
+      const delays = [1500, 3000, 5000, 8000, 12000]
+      const baseDelay = delays[Math.min(thumbnailAttempts - 1, delays.length - 1)] ?? 5000
+      const jitter = Math.round(Math.random() * 600)
       clearTimeout(thumbnailRetry)
-      thumbnailRetry = setTimeout(() => { void loadThumb() }, 1500 * thumbnailAttempts)
+      thumbnailRetry = setTimeout(() => { void loadThumb() }, baseDelay + jitter)
     }
     return null
   }

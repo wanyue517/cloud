@@ -47,10 +47,22 @@ class ThumbnailMemorySafetyTest {
     @Test
     void rejectsOversizedHeaderWithoutDecodingPixels() throws Exception {
         ImageReader reader = mock(ImageReader.class);
-        when(reader.getWidth(0)).thenReturn(8000);
-        when(reader.getHeight(0)).thenReturn(6000);
+        when(reader.getWidth(0)).thenReturn(16000);
+        when(reader.getHeight(0)).thenReturn(10000);
         assertNull(ThumbnailService.readSampledImage(reader, 480));
         verify(reader, never()).read(anyInt(), any());
+    }
+
+    @Test
+    void accepts48MegapixelPhotoWithSubsampling() throws Exception {
+        ImageReader reader = mock(ImageReader.class);
+        when(reader.getWidth(0)).thenReturn(8064);
+        when(reader.getHeight(0)).thenReturn(6048);
+        var param = new ImageReadParam();
+        when(reader.getDefaultReadParam()).thenReturn(param);
+        ThumbnailService.readSampledImage(reader, 480);
+        assertTrue(param.getSourceXSubsampling() >= 16);
+        verify(reader).read(0, param);
     }
 
     @Test
@@ -106,7 +118,7 @@ class ThumbnailMemorySafetyTest {
         var calls = new AtomicInteger();
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);
-        var service = new ThumbnailService(temp.toString(), "ffmpeg") {
+        var service = new ThumbnailService(temp.toString(), "ffmpeg", 2, 5) {
             @Override Optional<Path> generateImageThumb(Path src, Path target, int width) {
                 calls.incrementAndGet();
                 peak.accumulateAndGet(running.incrementAndGet(), Math::max);
@@ -161,7 +173,7 @@ class ThumbnailMemorySafetyTest {
     void queuedGenerationTimesOutAndCanRetry() throws Exception {
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);
-        var service = new ThumbnailService(temp.toString(), "ffmpeg") {
+        var service = new ThumbnailService(temp.toString(), "ffmpeg", 2, 5) {
             @Override Optional<Path> generateImageThumb(Path src, Path target, int width) {
                 entered.countDown();
                 try {

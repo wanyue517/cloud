@@ -69,32 +69,44 @@ public class ThumbnailService {
     private static final Set<String> TEXT_EXTS = Set.of("md", "markdown", "mdx", "txt", "log", "env");
 
     public static final String IMAGE_CACHE_REVISION = "orientation-v2";
-    private static final long MAX_IMAGE_PIXELS = 40_000_000L;
+    // Allow 48MP–108MP smartphone photos (readSampledImage subsamples before decoding pixels).
+    private static final long MAX_IMAGE_PIXELS = 120_000_000L;
     private static final long MAX_PDF_BYTES = 100L * 1024 * 1024;
     private static final long MAX_OFFICE_BYTES = 50L * 1024 * 1024;
 
     private final Path thumbDir;
     private final String ffmpegBin;
     // Bound both working decoders and request threads waiting for generation.
-    private final Semaphore generationSlots = new Semaphore(2, true);
-    private final Semaphore admissionSlots = new Semaphore(18, true);
+    private final Semaphore generationSlots;
+    private final long slotAcquireTimeoutSeconds;
+    private final Semaphore admissionSlots = new Semaphore(32, true);
     private final ConcurrentHashMap<Path, CompletableFuture<Optional<Path>>> inFlight = new ConcurrentHashMap<>();
     private final java.util.concurrent.ThreadPoolExecutor videoWorkers = new java.util.concurrent.ThreadPoolExecutor(
             2, 2, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(16),
             r -> { var t = new Thread(r, "video-thumbnail"); t.setDaemon(true); return t; });
-    // One background image worker leaves a decode slot for interactive requests.
+    // Background image warm worker keeps interactive slots responsive while pre-warming batch uploads.
     private final java.util.concurrent.ThreadPoolExecutor imageWarmWorker = new java.util.concurrent.ThreadPoolExecutor(
-            1, 1, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32),
+            1, 1, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(128),
             r -> { var thread = new Thread(r, "image-preview-warm"); thread.setDaemon(true); return thread; });
     private final Set<Path> pendingVideo = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Path, Long> videoCooldown = new ConcurrentHashMap<>();
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ThumbnailService(
             @Value("${cloud.storage.preview-root:data/previews}") String previewRoot,
-            @Value("${cloud.preview.ffmpeg-bin:ffmpeg}") String ffmpegBin) throws IOException {
+            @Value("${cloud.preview.ffmpeg-bin:ffmpeg}") String ffmpegBin,
+            @Value("${cloud.preview.thumb-concurrency:4}") int concurrency,
+            @Value("${cloud.preview.thumb-wait-seconds:12}") long slotAcquireTimeoutSeconds) throws IOException {
         this.thumbDir = Path.of(previewRoot, "thumbs").toAbsolutePath().normalize();
         Files.createDirectories(this.thumbDir);
         this.ffmpegBin = ffmpegBin;
+        int boundedConcurrency = Math.max(1, Math.min(8, concurrency));
+        this.generationSlots = new Semaphore(boundedConcurrency, true);
+        this.slotAcquireTimeoutSeconds = Math.max(1L, slotAcquireTimeoutSeconds);
+    }
+
+    public ThumbnailService(String previewRoot, String ffmpegBin) throws IOException {
+        this(previewRoot, ffmpegBin, 4, 12);
     }
 
     private static int normalizedWidth(int requestedWidth) {
@@ -115,10 +127,8 @@ public class ThumbnailService {
     }
 
     public Optional<Path> getOrGenerateLazy(long versionId, java.util.function.Supplier<DriveModels.Content> loader, int requestedWidth) {
-        return generateCached(versionId, requestedWidth, false, (target, width) -> {
-            var source = loader.get();
-            return generate(source.name(), source.path(), source.path().toAbsolutePath().toString(), target, width);
-        });
+        return generateCached(versionId, requestedWidth, false, loader, (source, target, width) ->
+                generate(source.name(), source.path(), source.path().toAbsolutePath().toString(), target, width));
     }
 
     public Optional<Path> getOrGenerateVideo(long versionId, String fileName, String input, int requestedWidth) {
@@ -161,11 +171,22 @@ public class ThumbnailService {
 
     @PreDestroy public void close() { videoWorkers.shutdownNow(); imageWarmWorker.shutdownNow(); }
 
-    private Optional<Path> getOrGenerate(long versionId, String fileName, Path localPath, String input, int requestedWidth) {
-        return generateCached(versionId, requestedWidth, VIDEO_EXTS.contains(extensionOf(fileName)), (target, width) -> generate(fileName, localPath, input, target, width));
+    @FunctionalInterface
+    private interface ContentGenerator<T> {
+        Optional<Path> generate(T source, Path target, int width);
     }
 
-    private Optional<Path> generateCached(long versionId, int requestedWidth, boolean video, java.util.function.BiFunction<Path, Integer, Optional<Path>> generator) {
+    private Optional<Path> getOrGenerate(long versionId, String fileName, Path localPath, String input, int requestedWidth) {
+        return generateCached(versionId, requestedWidth, VIDEO_EXTS.contains(extensionOf(fileName)), null,
+                (unused, target, width) -> generate(fileName, localPath, input, target, width));
+    }
+
+    private <T> Optional<Path> generateCached(
+            long versionId,
+            int requestedWidth,
+            boolean video,
+            java.util.function.Supplier<T> preloader,
+            ContentGenerator<T> generator) {
         int width = normalizedWidth(requestedWidth);
         Path cached = cachedPath(versionId, width, video);
         if (Files.isRegularFile(cached)) {
@@ -176,12 +197,20 @@ public class ThumbnailService {
         var existing = inFlight.putIfAbsent(cached, task);
         boolean acquired = false;
         try {
-            if (existing != null) return existing.get(10, TimeUnit.SECONDS);
-            acquired = generationSlots.tryAcquire(5, TimeUnit.SECONDS);
+            if (existing != null) return existing.get(slotAcquireTimeoutSeconds + 8, TimeUnit.SECONDS);
+            // Materialize remote object-storage blobs BEFORE acquiring a CPU decode slot
+            // so slow S3/OSS downloads do not stall concurrent image decoders.
+            T prepared = preloader != null ? preloader.get() : null;
+            if (Files.isRegularFile(cached)) {
+                Optional<Path> hit = Optional.of(cached);
+                task.complete(hit);
+                return hit;
+            }
+            acquired = generationSlots.tryAcquire(slotAcquireTimeoutSeconds, TimeUnit.SECONDS);
             if (!acquired) throw busy();
             // Another generation may have completed between the first cache check and admission.
             Optional<Path> result = Files.isRegularFile(cached)
-                    ? Optional.of(cached) : generator.apply(cached, width);
+                    ? Optional.of(cached) : generator.generate(prepared, cached, width);
             task.complete(result);
             return result;
         } catch (InterruptedException e) {
@@ -446,7 +475,7 @@ public class ThumbnailService {
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                         .redirectError(ProcessBuilder.Redirect.DISCARD)
                         .start();
-                boolean ok = proc.waitFor(12, TimeUnit.SECONDS);
+                boolean ok = proc.waitFor(25, TimeUnit.SECONDS);
                 if (!ok) {
                     proc.destroyForcibly();
                     return Optional.empty();
