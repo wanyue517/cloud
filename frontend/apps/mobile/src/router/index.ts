@@ -2,7 +2,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { nextTick } from 'vue'
 import { capturePageScroll, restorePageScroll } from '@/lib/page-scroll'
 import { prepareMobileAccount } from '@/stores/account-settings'
-import { getAccessToken } from '@repo/session/auth'
+import { getAccessToken, getRefreshToken } from '@repo/session/auth'
 import { resolveMobileRouteGuard } from './guard'
 import { navigation, beginNavigation, finishNavigation, failNavigation } from './navigation'
 
@@ -238,7 +238,7 @@ router.beforeEach((to, from) => {
       },
       query: to.query as Record<string, unknown>,
     },
-    Boolean(getAccessToken()),
+    Boolean(getAccessToken() || getRefreshToken()),
   )
 })
 

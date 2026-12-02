@@ -794,10 +794,10 @@ function previewHiddenItem(item: PrivateNodeItem) {
                 @click="goPrivateParent"
                 @keydown.enter.self.prevent="goPrivateParent"
               >
-                <div class="flex w-full items-center justify-center" style="aspect-ratio: 4/3">
+                <div class="flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
                   <ParentFolderIcon variant="grid" />
                 </div>
-                <div class="w-full min-w-0 px-2.5 pb-2 pt-1.5 text-center">
+                <div class="w-full min-w-0 px-2.5 pb-2 pt-0.5 text-center">
                   <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
                 </div>
               </div>

@@ -3,6 +3,7 @@ import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'v
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
+import folderFilledIllustration from '@/assets/illustrations/folder-filled.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
 import { acquireCachedNodeThumbnail, mobileThumbCache, setDefaultPersistentThumbStore, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
 import { mobileMediaCache } from '@/lib/media-cache'
@@ -21,6 +22,7 @@ export interface ThumbNodeLike {
   mimeType?: string
   currentVersionId?: string | null
   revision?: number
+  hasChildren?: boolean
 }
 
 const props = withDefaults(
@@ -271,7 +273,7 @@ onBeforeUnmount(() => {
   >
     <img
       v-if="props.node.nodeType === 'FOLDER'"
-      :src="folderIllustration"
+      :src="props.node.hasChildren ? folderFilledIllustration : folderIllustration"
       alt="" aria-hidden="true" draggable="false"
       class="absolute inset-0 m-auto object-contain pointer-events-none select-none"
       :class="props.variant === 'grid' ? 'h-[94%] w-[94%]' : 'h-full w-full'"

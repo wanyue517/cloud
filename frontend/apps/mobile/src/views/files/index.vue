@@ -1586,10 +1586,10 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.enter.self.prevent="goParentFolder"
             @keydown.space.self.prevent="goParentFolder"
           >
-            <div class="flex w-full items-center justify-center" style="aspect-ratio: 4/3">
+            <div class="flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
               <ParentFolderIcon variant="grid" />
             </div>
-            <div class="flex items-center gap-1 px-2.5 pb-2 pt-1.5 text-center">
+            <div class="flex items-center gap-1 px-2.5 pb-2 pt-0.5 text-center">
               <div class="min-w-0 flex-1">
                 <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
               </div>

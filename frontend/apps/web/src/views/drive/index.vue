@@ -21,6 +21,7 @@ import {
 } from '@repo/ui/dropdown-menu'
 import MoveDialog from '@/components/drive/MoveDialog.vue'
 import folderIllustration from '@/assets/illustrations/folder.svg'
+import folderFilledIllustration from '@/assets/illustrations/folder-filled.svg'
 import FolderTree from '@/components/drive/FolderTree.vue'
 import PreviewDialog from '@/components/drive/PreviewDialog.vue'
 import TaskCenterPanel from '@/components/drive/TaskCenterPanel.vue'
@@ -1549,7 +1550,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         :alt="node.name"
                         class="file-thumb-img"
                       />
-                      <img v-else-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
+                      <img v-else-if="node.nodeType === 'FOLDER'" :src="node.hasChildren ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
                       <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
                     </span>
                     <span class="item-more-wrap" @click.stop @dblclick.stop>
@@ -1626,7 +1627,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         :alt="node.name"
                         class="file-thumb-img"
                       />
-                      <img v-else-if="node.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
+                      <img v-else-if="node.nodeType === 'FOLDER'" :src="node.hasChildren ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
                       <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
                     </span>
                     <input
