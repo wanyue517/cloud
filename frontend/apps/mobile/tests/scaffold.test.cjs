@@ -24,10 +24,17 @@ test('M001: mobile vite.config.ts mounts at /m/ on port 3002', () => {
   assert.match(content, /strictPort:\s*true/)
 })
 
-test('M001: mobile index.html includes viewport-fit=cover and favicon.svg', () => {
+test('M001: mobile index.html includes viewport-fit=cover and bundled brand icons', () => {
   const html = fs.readFileSync(path.join(mobileRoot, 'index.html'), 'utf8')
   assert.match(html, /viewport-fit=cover/)
-  assert.match(html, /\/favicon\.svg/)
+  for (const rel of ['icon', 'apple-touch-icon']) {
+    const href = html.match(new RegExp(`<link\\s+rel="${rel}"[^>]*href="([^"]+)"`))?.[1]
+    assert.ok(href, `${rel} must be present`)
+    const relativePath = href.replace('%BASE_URL%', '')
+    assert.ok(!relativePath.startsWith('/'), 'icons must respect the build base')
+    const bytes = fs.readFileSync(path.join(mobileRoot, 'public', relativePath))
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  }
 })
 
 test('M001: web proxy, nginx, Dockerfile, and release script include mobile target', () => {

@@ -6,16 +6,32 @@ const { pathToFileURL } = require('node:url')
 
 const mobileRoot = path.resolve(__dirname, '..')
 
-test('M005: PWA manifest is valid JSON and referenced in index.html', () => {
+test('M005: branded PWA manifest resolves its entry and icons for H5 and native builds', () => {
   const manifestPath = path.join(mobileRoot, 'public/manifest.webmanifest')
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
-  assert.equal(manifest.start_url, '/m/home')
-  assert.equal(manifest.scope, '/m/')
+  assert.equal(manifest.name, '挽月云盘')
+  assert.equal(manifest.short_name, '挽月云盘')
   assert.equal(manifest.display, 'standalone')
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length > 0)
 
   const html = fs.readFileSync(path.join(mobileRoot, 'index.html'), 'utf8')
-  assert.match(html, /rel="manifest"\s+href="\/manifest\.webmanifest"/)
+  const manifestHref = html.match(/rel="manifest"\s+href="([^"]+)"/)?.[1]
+  assert.ok(manifestHref, 'index.html must reference the manifest')
+  for (const base of ['/m/', '/']) {
+    const manifestUrl = new URL(manifestHref.replace('%BASE_URL%', base), 'https://wanyue.test')
+    assert.equal(manifestUrl.pathname, `${base}manifest.webmanifest`)
+    assert.equal(new URL(manifest.start_url, manifestUrl).pathname, `${base}home`)
+    assert.equal(new URL(manifest.scope, manifestUrl).pathname, base)
+    for (const icon of manifest.icons) {
+      const iconUrl = new URL(icon.src, manifestUrl)
+      assert.equal(iconUrl.origin, manifestUrl.origin)
+      assert.ok(iconUrl.pathname.startsWith(`${base}brand/`))
+      const bytes = fs.readFileSync(path.join(mobileRoot, 'public', iconUrl.pathname.slice(base.length)))
+      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      assert.equal(icon.type, 'image/png')
+      assert.equal(icon.sizes, `${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}`)
+    }
+  }
   assert.match(html, /rel="apple-touch-icon"/)
 })
 
