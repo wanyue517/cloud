@@ -221,6 +221,17 @@ const shareLinkNode = ref<DriveNode>()
 const detailNode = ref<DriveNode>()
 const batchRenameOpen = ref(false)
 
+const parentFolderId = computed(() => {
+  if (parentId.value === '0') return '0'
+  if (ancestors.value.length > 1) return ancestors.value[ancestors.value.length - 2]?.id || '0'
+  return '0'
+})
+
+function goParentFolder() {
+  if (parentId.value === '0') return
+  navigate(parentFolderId.value)
+}
+
 function openSearch(scope: 'space' | 'global' = 'space', initial = '') {
   searchInitialScope.value = scope
   searchInitialQuery.value = initial
@@ -1367,6 +1378,17 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
       <section v-else class="drive-content">
         <div class="drive-heading">
           <nav v-if="mode === 'files'" class="breadcrumbs" aria-label="目录路径">
+            <Button
+              v-if="parentId !== '0'"
+              variant="ghost"
+              size="icon-sm"
+              class="crumb-back-btn"
+              aria-label="返回上一级"
+              title="返回上一级"
+              @click="goParentFolder"
+            >
+              <ArrowLeft :size="16" />
+            </Button>
             <Button variant="ghost" size="sm" class="crumb-root px-2" @click="navigate('0')">{{ currentSpace?.name || '我的文件' }}</Button>
             <template v-if="breadcrumbParts.collapsed.length">
               <ChevronRight :size="13" class="text-muted-foreground" />
@@ -1396,8 +1418,8 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
             <Button v-if="currentSpace" variant="ghost" size="icon-sm" aria-label="空间设置与成员" title="空间设置与成员" @click="openSpaceSettings('general')">
               <Settings :size="16" />
             </Button>
-            <Button variant="outline" size="sm" @click="newFolder"><FolderPlus :size="15" /> 新建文件夹</Button>
-            <Button variant="outline" size="sm" :disabled="!spaceId" @click="folderInput?.click()">
+            <Button variant="ghost" size="sm" @click="newFolder"><FolderPlus :size="15" /> 新建文件夹</Button>
+            <Button variant="ghost" size="sm" :disabled="!spaceId" @click="folderInput?.click()">
               <FolderUp :size="15" /> 上传文件夹
             </Button>
             <Button variant="default" size="sm" :disabled="!spaceId" @click="fileInput?.click()">
@@ -1436,42 +1458,42 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
           </div>
 
           <div v-if="selected.size" class="toolbar-actions" role="toolbar" aria-label="已选文件操作">
-            <Button v-if="selected.size === 1" variant="outline" size="sm" @click="open(currentSelection[0]!)">
+            <Button v-if="selected.size === 1" variant="ghost" size="sm" @click="open(currentSelection[0]!)">
               <Eye v-if="currentSelection[0]?.nodeType === 'FILE'" :size="14" />
               <Folder v-else :size="14" />
               {{ currentSelection[0]?.nodeType === 'FILE' ? '预览' : '打开' }}
             </Button>
-            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FILE'" variant="outline" size="sm" @click="download(currentSelection[0]!)">
+            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FILE'" variant="ghost" size="sm" @click="download(currentSelection[0]!)">
               <Download :size="14" /> 下载
             </Button>
-            <Button v-if="selected.size === 1" variant="outline" size="sm" @click="detailNode = currentSelection[0]">
+            <Button v-if="selected.size === 1" variant="ghost" size="sm" @click="detailNode = currentSelection[0]">
               <Info :size="14" /> 详情
             </Button>
-            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FILE'" variant="outline" size="sm" @click="showVersions(currentSelection[0]!)">
+            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FILE'" variant="ghost" size="sm" @click="showVersions(currentSelection[0]!)">
               <History :size="14" /> 历史版本
             </Button>
-            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FILE'" variant="outline" size="sm" @click="replacing = currentSelection[0]; replacement?.click()">
+            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FILE'" variant="ghost" size="sm" @click="replacing = currentSelection[0]; replacement?.click()">
               替换文件
             </Button>
-            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FOLDER'" variant="outline" size="sm" @click="sharingNode = currentSelection[0]">
+            <Button v-if="selected.size === 1 && currentSelection[0]?.nodeType === 'FOLDER'" variant="ghost" size="sm" @click="sharingNode = currentSelection[0]">
               <Share2 :size="14" /> 共享
             </Button>
-            <Button v-if="selected.size === 1" variant="outline" size="sm" @click="shareLinkNode = currentSelection[0]">
+            <Button v-if="selected.size === 1" variant="ghost" size="sm" @click="shareLinkNode = currentSelection[0]">
               <Link2 :size="14" /> 链接
             </Button>
-            <Button v-if="selected.size === 1" variant="outline" size="sm" @click="rename(currentSelection[0]!)">重命名</Button>
-            <Button v-if="selected.size > 1 && mode === 'files'" variant="outline" size="sm" @click="batchRenameOpen = true">
+            <Button v-if="selected.size === 1" variant="ghost" size="sm" @click="rename(currentSelection[0]!)">重命名</Button>
+            <Button v-if="selected.size > 1 && mode === 'files'" variant="ghost" size="sm" @click="batchRenameOpen = true">
               <Wand2 :size="14" /> 批量重命名
             </Button>
-            <Button v-if="selected.size > 1 && mode === 'files'" variant="outline" size="sm" @click="downloadZipSelection">
+            <Button v-if="selected.size > 1 && mode === 'files'" variant="ghost" size="sm" @click="downloadZipSelection">
               <FileArchive :size="14" /> 打包下载
             </Button>
-            <Button variant="outline" size="sm" @click="moveSelection">移动</Button>
-            <Button variant="outline" size="sm" @click="openTransfer([...currentSelection], 'COPY')">复制</Button>
-            <Button variant="outline" size="sm" @click="batch(node => drive.favorite(node, mode !== 'favorites'))">
+            <Button variant="ghost" size="sm" @click="moveSelection">移动</Button>
+            <Button variant="ghost" size="sm" @click="openTransfer([...currentSelection], 'COPY')">复制</Button>
+            <Button variant="ghost" size="sm" @click="batch(node => drive.favorite(node, mode !== 'favorites'))">
               {{ mode === 'favorites' ? '取消收藏' : '收藏' }}
             </Button>
-            <Button variant="outline" size="sm" class="danger" @click="deleteSelection">移到回收站</Button>
+            <Button variant="ghost" size="sm" class="danger text-destructive hover:text-destructive" @click="deleteSelection">移到回收站</Button>
           </div>
 
         </div>
@@ -1550,8 +1572,8 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         :alt="node.name"
                         class="file-thumb-img"
                       />
-                      <img v-else-if="node.nodeType === 'FOLDER'" :src="node.hasChildren ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
+                      <img v-else-if="node.nodeType === 'FOLDER'" :src="(node.hasContent ?? node.hasChildren) ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
+                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" variant="card" class="file-type-illustration" />
                     </span>
                     <span class="item-more-wrap" @click.stop @dblclick.stop>
                       <DropdownMenu>
@@ -1627,7 +1649,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
                         :alt="node.name"
                         class="file-thumb-img"
                       />
-                      <img v-else-if="node.nodeType === 'FOLDER'" :src="node.hasChildren ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
+                      <img v-else-if="node.nodeType === 'FOLDER'" :src="(node.hasContent ?? node.hasChildren) ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
                       <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
                     </span>
                     <input

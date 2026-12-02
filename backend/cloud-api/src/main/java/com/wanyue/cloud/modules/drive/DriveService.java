@@ -61,12 +61,14 @@ public class DriveService {
         }
     }
     private static final String NODE_SELECT = "SELECT n.*,COALESCE(b.size_bytes,0)+COALESCE((SELECT SUM(cb.size_bytes) FROM file_node cn JOIN file_version cv ON cv.id=cn.current_version_id JOIN blob_object cb ON cb.id=cv.blob_id WHERE cn.live_photo_owner_id=n.id),0) size_bytes,COALESCE(v.mime_type,'') mime_type,"
-            + "EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.node_type='FOLDER') has_children "
+            + "EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.node_type='FOLDER') has_children,"
+            + "EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.live_photo_owner_id IS NULL) has_content "
             + "FROM file_node n LEFT JOIN file_version v ON v.id=n.current_version_id LEFT JOIN blob_object b ON b.id=v.blob_id ";
     private static final RowMapper<Node> NODE_MAPPER = (r,i) -> new Node(r.getString("id"),r.getString("space_id"),
             r.getString("parent_id"),r.getString("name"),r.getString("node_type"),r.getString("current_version_id"),
             r.getLong("revision"),r.getLong("size_bytes"),r.getString("mime_type"),r.getBoolean("hidden"),
-            r.getObject("updated_at",java.time.LocalDateTime.class).toInstant(java.time.ZoneOffset.UTC).toString(),r.getBoolean("has_children"));
+            r.getObject("updated_at",java.time.LocalDateTime.class).toInstant(java.time.ZoneOffset.UTC).toString(),
+            r.getBoolean("has_children"),r.getBoolean("has_content"));
     public static String validName(String name) {
         if (name == null || name.isBlank() || name.length()>255 || !name.equals(name.strip())
                 || name.equals(".") || name.equals("..") || name.chars().anyMatch(Character::isISOControl)

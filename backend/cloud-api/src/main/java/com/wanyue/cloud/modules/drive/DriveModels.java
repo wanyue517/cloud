@@ -23,7 +23,13 @@ public final class DriveModels {
     }
     public record Node(String id, String spaceId, String parentId, String name, String nodeType,
                        String currentVersionId, long revision, long size, String mimeType,
-                       boolean hidden, String updatedAt, boolean hasChildren) {}
+                       boolean hidden, String updatedAt, boolean hasChildren, boolean hasContent) {
+        public Node(String id, String spaceId, String parentId, String name, String nodeType,
+                    String currentVersionId, long revision, long size, String mimeType,
+                    boolean hidden, String updatedAt, boolean hasChildren) {
+            this(id, spaceId, parentId, name, nodeType, currentVersionId, revision, size, mimeType, hidden, updatedAt, hasChildren, hasChildren);
+        }
+    }
     public record NodeInput(@NotBlank @Size(max=255) String name, @PositiveOrZero long parentId) {}
     public record ChangeInput(@NotBlank @Size(max=255) String name, @PositiveOrZero long parentId,
                               @PositiveOrZero long revision) {}

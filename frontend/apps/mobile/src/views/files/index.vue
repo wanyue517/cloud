@@ -701,6 +701,27 @@ function onHiddenUnlocked() {
   void loadDirectory(true)
 }
 
+function isMediaGridNode(node: DriveNode): boolean {
+  if (node.nodeType !== 'FILE') return false
+  const mime = (node.mimeType || '').toLowerCase()
+  const ext = node.name.includes('.') ? node.name.split('.').pop()?.toLowerCase() || '' : ''
+  return (
+    mime.startsWith('image/') ||
+    mime.startsWith('video/') ||
+    /^(png|jpe?g|gif|webp|heic|heif|avif|bmp|mp4|mov|mkv|avi|webm|m4v|flv|wmv|ogv)$/.test(ext)
+  )
+}
+
+function formatGridDate(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 function openNode(node: DriveNode) {
   if (longPressTriggered) {
     longPressTriggered = false
@@ -1586,10 +1607,10 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.enter.self.prevent="goParentFolder"
             @keydown.space.self.prevent="goParentFolder"
           >
-            <div class="flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
+            <div class="flex w-full items-center justify-center" style="aspect-ratio: 4/3">
               <ParentFolderIcon variant="grid" />
             </div>
-            <div class="flex items-center gap-1 px-2.5 pb-2 pt-0.5 text-center">
+            <div class="flex items-center gap-1 px-2.5 pb-2 pt-0 text-center">
               <div class="min-w-0 flex-1">
                 <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
               </div>
@@ -1616,8 +1637,8 @@ async function confirmTrashNode(node: DriveNode) {
             <div class="relative">
               <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" :ephemeral="node.hidden" class="!rounded-none" />
               <span
-                v-if="node.nodeType !== 'FOLDER'"
-                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white backdrop-blur-sm"
+                v-if="isMediaGridNode(node)"
+                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white backdrop-blur-xs"
               >
                 {{ formatBytes(node.size) }}
               </span>
@@ -1640,12 +1661,15 @@ async function confirmTrashNode(node: DriveNode) {
               />
             </div>
             <div
-              class="flex items-center gap-1 px-2.5 pb-2"
+              class="flex items-center gap-1 px-2 pb-2"
               :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'"
             >
               <div class="min-w-0 flex-1">
                 <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
                   {{ node.name }}
+                </p>
+                <p v-if="node.nodeType !== 'FOLDER'" class="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
+                  {{ isMediaGridNode(node) ? formatGridDate(node.updatedAt) : `${formatGridDate(node.updatedAt)} · ${formatBytes(node.size)}` }}
                 </p>
               </div>
             </div>

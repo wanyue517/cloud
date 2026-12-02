@@ -1142,14 +1142,15 @@
   left: 8px;
   z-index: 2;
   display: inline-flex;
-  padding: 4px;
-  border-radius: 8px;
-  border: 1px solid var(--soft-glass-border, rgba(255, 255, 255, 0.55));
-  background: var(--soft-glass-bg, color-mix(in oklab, var(--background) 84%, transparent));
-  backdrop-filter: blur(12px) saturate(150%);
-  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.2));
   opacity: 0;
-  transition: opacity var(--app-duration-fast) ease;
+  transition: opacity var(--app-duration-fast) ease, transform var(--app-duration-fast) ease;
+}
+.grid .file-card-check:hover {
+  transform: scale(1.06);
 }
 .grid .file-item:hover .file-card-check,
 .grid .file-item.selected .file-card-check,
@@ -1161,13 +1162,21 @@
   top: 6px;
   right: 6px;
   z-index: 2;
-  border-radius: 8px;
-  border: 1px solid var(--soft-glass-border, rgba(255, 255, 255, 0.55));
-  background: var(--soft-glass-bg, color-mix(in oklab, var(--background) 84%, transparent));
-  backdrop-filter: blur(12px) saturate(150%);
-  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  border: 0;
+  background: transparent;
   opacity: 0;
   transition: opacity var(--app-duration-fast) ease;
+}
+.grid .item-more-wrap [data-slot="button"] {
+  background: transparent;
+  border: 0;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.grid .item-more-wrap [data-slot="button"]:hover {
+  background: color-mix(in oklab, var(--background) 82%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transform: scale(1.05);
 }
 .grid .file-item:hover .item-more-wrap,
 .grid .file-item.selected .item-more-wrap,
@@ -1659,5 +1668,39 @@
 
 .file-icon.illustrated-file { background:transparent; box-shadow:none; }
 .file-icon .file-type-illustration { width:100%; height:100%; }
-.grid .file-icon .file-type-illustration { width:78%; height:78%; max-width:108px; }
+.grid .file-icon .file-type-illustration { width:100%; height:100%; max-width:none; }
 .drive-empty .cloud-illustration { width:112px; height:112px; }
+
+/* PC 端无边框图标按钮统一悬停动效（去除多余底框，仅保留图标与悬停轻反馈） */
+.crumb-back-btn {
+  margin-right: 2px;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: 0;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.crumb-back-btn:hover {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  transform: translateX(-1px);
+}
+.drive-topbar [data-slot="button"][data-variant="ghost"],
+.file-view-controls [data-slot="button"],
+.heading-actions [data-slot="button"][data-variant="ghost"],
+.drive-toolbar .toolbar-actions [data-slot="button"][data-variant="ghost"] {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.drive-topbar [data-slot="button"][data-variant="ghost"]:hover,
+.file-view-controls [data-slot="button"]:hover,
+.heading-actions [data-slot="button"][data-variant="ghost"]:hover,
+.drive-toolbar .toolbar-actions [data-slot="button"][data-variant="ghost"]:hover {
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+.file-view-controls [data-slot="button"][aria-pressed="true"] {
+  background: var(--app-selected);
+  color: var(--drive-accent);
+}

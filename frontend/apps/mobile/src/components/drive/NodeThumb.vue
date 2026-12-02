@@ -23,6 +23,7 @@ export interface ThumbNodeLike {
   currentVersionId?: string | null
   revision?: number
   hasChildren?: boolean
+  hasContent?: boolean
 }
 
 const props = withDefaults(
@@ -123,46 +124,6 @@ const isVideo = computed(() => {
   const mime = (props.node.mimeType || '').toLowerCase()
   const ext = props.node.name.includes('.') ? props.node.name.split('.').pop()?.toLowerCase() || '' : ''
   return mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'flv', 'wmv', 'ogv'].includes(ext)
-})
-
-const iconMeta = computed(() => {
-  if (props.node.nodeType === 'FOLDER') {
-    return { badge: '' }
-  }
-  const mime = (props.node.mimeType || '').toLowerCase()
-  const ext = props.node.name.includes('.') ? props.node.name.split('.').pop()?.toLowerCase() || '' : ''
-
-  if (mime.startsWith('image/')) {
-    return { badge: '图片' }
-  }
-  if (mime.startsWith('video/') || isVideo.value) {
-    return { badge: '视频' }
-  }
-  if (mime.startsWith('audio/')) {
-    return { badge: '音频' }
-  }
-  if (mime === 'application/pdf' || ext === 'pdf') {
-    return { badge: 'PDF' }
-  }
-  if (['xls', 'xlsx', 'csv'].includes(ext) || mime.includes('spreadsheet')) {
-    return { badge: '表格' }
-  }
-  if (['zip', 'tar', 'gz', 'tgz', 'rar', '7z'].includes(ext) || mime.includes('zip') || mime.includes('archive')) {
-    return { badge: '压缩' }
-  }
-  if (
-    ['ts', 'tsx', 'js', 'jsx', 'vue', 'java', 'py', 'go', 'rs', 'json', 'yml', 'yaml', 'md', 'html', 'css', 'sql', 'sh'].includes(ext) ||
-    mime.startsWith('text/')
-  ) {
-    return { badge: ext ? ext.toUpperCase().slice(0, 4) : '文本' }
-  }
-  if (['doc', 'docx'].includes(ext)) {
-    return { badge: 'DOC' }
-  }
-  if (['ppt', 'pptx'].includes(ext)) {
-    return { badge: 'PPT' }
-  }
-  return { badge: ext ? ext.toUpperCase().slice(0, 4) : '文件' }
 })
 
 async function loadThumb() {
@@ -273,7 +234,7 @@ onBeforeUnmount(() => {
   >
     <img
       v-if="props.node.nodeType === 'FOLDER'"
-      :src="props.node.hasChildren ? folderFilledIllustration : folderIllustration"
+      :src="(props.node.hasContent ?? props.node.hasChildren) ? folderFilledIllustration : folderIllustration"
       alt="" aria-hidden="true" draggable="false"
       class="absolute inset-0 m-auto object-contain pointer-events-none select-none"
       :class="props.variant === 'grid' ? 'h-[94%] w-[94%]' : 'h-full w-full'"
@@ -289,34 +250,46 @@ onBeforeUnmount(() => {
       loading="eager"
       @error="releaseDisplayed(); thumbUrl = null; imageReady = false"
     />
-    <CloudIllustration v-else :name="props.node.name" :mime-type="props.node.mimeType" :class="props.variant === 'grid' ? 'h-[76%] w-[76%]' : 'h-full w-full'" />
+    <CloudIllustration
+      v-else
+      :name="props.node.name"
+      :mime-type="props.node.mimeType"
+      :variant="props.variant === 'grid' ? 'card' : 'icon'"
+      :class="props.variant === 'grid' ? 'h-full w-full' : 'h-full w-full'"
+    />
 
     <span v-if="thumbUrl && !imageReady && !fromCache" class="absolute inset-0 bg-muted" aria-hidden="true" />
-    <!-- 视频缩略图播放角标 -->
+    <!-- 网格媒体缩略图底部轻渐变与类型图标（参考图样式） -->
     <span
-      v-if="thumbUrl && isVideo"
+      v-if="props.variant === 'grid' && thumbUrl && imageReady"
+      class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/55 via-black/20 to-transparent"
+      aria-hidden="true"
+    />
+    <span
+      v-if="props.variant === 'grid' && thumbUrl && imageReady"
+      class="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 text-white drop-shadow-xs"
+      aria-hidden="true"
+    >
+      <svg v-if="isVideo" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="6" width="14" height="12" rx="2.5" />
+        <path d="m16 10 5-3v10l-5-3Z" />
+      </svg>
+      <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <circle cx="9" cy="9" r="1.5" />
+        <path d="m21 15-4.5-4.5L7 20" />
+      </svg>
+    </span>
+    <!-- 列表模式视频播放角标 -->
+    <span
+      v-if="props.variant !== 'grid' && thumbUrl && isVideo"
       class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20"
     >
-      <span
-        class="flex items-center justify-center rounded-full bg-black/60 text-white"
-        :class="props.variant === 'grid' ? 'h-8 w-8' : 'h-5 w-5'"
-      >
-        <svg
-          :width="props.variant === 'grid' ? 14 : 10"
-          :height="props.variant === 'grid' ? 14 : 10"
-          viewBox="0 0 16 16" fill="currentColor" class="shrink-0 text-white" aria-hidden="true"
-        >
-          <!-- Triangle's visual center of mass sits at (8, 8). -->
+      <span class="flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" class="shrink-0 text-white" aria-hidden="true">
           <path d="M5 3 14 8 5 13Z" />
         </svg>
       </span>
-    </span>
-
-    <span
-      v-if="props.variant === 'grid' && iconMeta.badge && !thumbUrl"
-      class="absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[12px] font-medium text-foreground shadow-xs"
-    >
-      {{ iconMeta.badge }}
     </span>
   </div>
 </template>

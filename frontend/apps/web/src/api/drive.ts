@@ -10,6 +10,7 @@ export type Space = Required<ApiSchemas['DriveModels_Space']>
 export type DriveNode = Omit<Required<ApiSchemas['DriveModels_Node']>, 'nodeType' | 'currentVersionId'> & {
   nodeType: 'FILE' | 'FOLDER'
   currentVersionId: ResourceId | null
+  hasContent?: boolean
 }
 export type DirectoryStats = { folders: number; files: number; categories: Record<string, number> }
 export type TextChunk = { content: string; offset: number; bytesRead: number; totalBytes: number; hasMore: boolean; binaryDetected: boolean }
