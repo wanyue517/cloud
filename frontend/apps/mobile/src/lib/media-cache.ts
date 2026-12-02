@@ -22,7 +22,10 @@ const MAX_LIMIT_MB = 4096
 interface StoredMediaRecord {
   key: string
   category: MediaCacheCategory
-  blob: Blob
+  buffer?: ArrayBuffer
+  mimeType?: string
+  /** Legacy v1 field kept optional only for defensive size calculation during migration */
+  blob?: Blob
   bytes: number
   lastAccessed: number
 }
@@ -70,9 +73,14 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
     if (dbPromise) return dbPromise
     dbPromise = new Promise<IDBDatabase | null>((resolve) => {
       try {
-        const req = indexedDB.open(dbName, 1)
-        req.onupgradeneeded = () => {
+        const req = indexedDB.open(dbName, 2)
+        req.onupgradeneeded = (event) => {
           const db = req.result
+          // v1 stored raw Blob instances which iOS WKWebView can corrupt on readback.
+          // Recreate the store on v2 so cached entries use ArrayBuffer + mimeType cleanly.
+          if (event.oldVersion > 0 && event.oldVersion < 2 && db.objectStoreNames.contains(storeName)) {
+            db.deleteObjectStore(storeName)
+          }
           if (!db.objectStoreNames.contains(storeName)) {
             const store = db.createObjectStore(storeName, { keyPath: 'key' })
             store.createIndex('by_accessed', 'lastAccessed', { unique: false })
@@ -158,14 +166,34 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
           req.onsuccess = () => resolve(req.result as StoredMediaRecord | undefined)
           req.onerror = () => resolve(undefined)
         })
-        if (!record?.blob || record.blob.size === 0) return null
+        if (!record) return null
+        let resultBlob: Blob | null = null
+        if (record.buffer && record.buffer.byteLength > 0) {
+          resultBlob = new Blob([record.buffer], { type: record.mimeType || 'application/octet-stream' })
+        }
+        if (!resultBlob || resultBlob.size === 0) {
+          try {
+            const delTx = db.transaction(storeName, 'readwrite')
+            delTx.objectStore(storeName).delete(id)
+          } catch {
+            // ignore cleanup failures
+          }
+          return null
+        }
         try {
           const touchTx = db.transaction(storeName, 'readwrite')
-          touchTx.objectStore(storeName).put({ ...record, lastAccessed: Date.now() })
+          touchTx.objectStore(storeName).put({
+            key: record.key,
+            category: record.category,
+            buffer: record.buffer,
+            mimeType: record.mimeType,
+            bytes: record.buffer!.byteLength,
+            lastAccessed: Date.now(),
+          } satisfies StoredMediaRecord)
         } catch {
           // ignore touch failures
         }
-        return record.blob
+        return resultBlob
       } catch {
         return null
       }
@@ -177,13 +205,19 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
       if (!db) return
       const id = fullKey(category, key)
       try {
+        // Convert to ArrayBuffer before opening the IDB transaction (iOS WKWebView
+        // cannot reliably round-trip raw Blob objects through IndexedDB).
+        const buffer = await blob.arrayBuffer()
+        if (!buffer || buffer.byteLength === 0 || buffer.byteLength > maxBytes) return
+        const mimeType = blob.type || 'application/octet-stream'
         await new Promise<void>((resolve) => {
           const tx = db.transaction(storeName, 'readwrite')
           const record: StoredMediaRecord = {
             key: id,
             category,
-            blob,
-            bytes: blob.size,
+            buffer,
+            mimeType,
+            bytes: buffer.byteLength,
             lastAccessed: Date.now(),
           }
           tx.objectStore(storeName).put(record)
@@ -194,6 +228,24 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
         void pruneToLimit(db).then(() => notifyChange(category))
       } catch {
         // Ignore storage quota errors gracefully
+      }
+    },
+    async remove(category: MediaCacheCategory, key: string): Promise<void> {
+      if (!key) return
+      const db = await openDb()
+      if (!db) return
+      const id = fullKey(category, key)
+      try {
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction(storeName, 'readwrite')
+          tx.objectStore(storeName).delete(id)
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
+        })
+        notifyChange(category)
+      } catch {
+        // ignore
       }
     },
     async clearCategory(category: MediaCacheCategory): Promise<void> {

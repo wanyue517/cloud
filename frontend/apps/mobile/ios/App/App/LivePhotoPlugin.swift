@@ -10,6 +10,8 @@ import CryptoKit
 import Security
 import AVKit
 import AVFoundation
+import BackgroundTasks
+import Network
 
 @objc(LivePhotoPlugin)
 public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
@@ -33,6 +35,9 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupEnd", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupCancelTransfers", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupPutPart", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupSyncConfig", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupDrainCompleted", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "backupClearConfig", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
@@ -309,6 +314,21 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
 
     @objc func backupPutPart(_ call: CAPPluginCall) {
         DispatchQueue.main.async { BackupBackgroundTransfer.shared.put(call) }
+    }
+
+    @objc func backupSyncConfig(_ call: CAPPluginCall) {
+        NativeBackgroundBackupManager.shared.syncConfig(from: call)
+        call.resolve()
+    }
+
+    @objc func backupDrainCompleted(_ call: CAPPluginCall) {
+        let payload = NativeBackgroundBackupManager.shared.drainCompleted()
+        call.resolve(payload)
+    }
+
+    @objc func backupClearConfig(_ call: CAPPluginCall) {
+        NativeBackgroundBackupManager.shared.clearConfig()
+        call.resolve()
     }
 
     private func backupAuthorized() -> Bool {
@@ -780,7 +800,6 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
     }
     func enteredBackground() {
         guard running else { return }
-        notify("Cloudlane · 后台备份进行中", "系统将继续已开始的传输。")
         acquireLease()
     }
     private func acquireLease() {
@@ -790,7 +809,6 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
                 guard let self = self else { return }
                 self.expiration?()
                 self.running = false
-                self.notify("Cloudlane · 后台备份已暂停", "已调度分片可能继续传输，打开 App 后自动恢复。")
                 self.releaseLease()
             }
         }
@@ -799,14 +817,9 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
         if lease != .invalid { UIApplication.shared.endBackgroundTask(lease); lease = .invalid }
     }
     func end(state: String) {
-        let wasRunning = running
         running = false
         expiration = nil
         releaseLease()
-        if UIApplication.shared.applicationState != .active && wasRunning {
-            notify(state == "finished" ? "Cloudlane · 本轮备份结束" : "Cloudlane · 后台备份已中断",
-                   state == "finished" ? "打开 App 可继续扫描剩余相册。" : "打开 App 后将从原上传会话继续。")
-        }
     }
     func cancel() {
         cancelledGeneration += 1
@@ -874,10 +887,6 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
         let ok = error == nil && (200..<300).contains(code)
         let call = calls.removeValue(forKey: key)
         if ok { call?.resolve() } else { call?.reject("后台分片传输失败（HTTP \(code)）") }
-        if UIApplication.shared.applicationState != .active && (!running || !ok) {
-            notify(ok ? "Cloudlane · 后台分片已上传" : "Cloudlane · 后台备份已中断",
-                   "打开 App 后继续剩余分片及入库处理。")
-        }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let handler = completion
@@ -965,5 +974,1209 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
     deinit {
         if let obs = endObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = failObserver { NotificationCenter.default.removeObserver(obs) }
+    }
+}
+
+// MARK: - Native Background & Screen-Locked Photo Backup Engine
+
+private struct NativeBackupConfig: Codable {
+    var enabled: Bool
+    var serverOrigin: String
+    var targetSpaceId: String
+    var targetParentId: String
+    var albums: [String]
+    var order: String
+    var conflictPolicy: String
+    var wifiOnly: Bool
+    var chargingOnly: Bool
+    var includeLocation: Bool
+    var notificationsEnabled: Bool
+    var ledgerScope: String
+}
+
+private struct NativeCompletedStore: Codable {
+    var ledgerScope: String
+    var completedKeys: [String]
+    var skippedKeys: [String]
+    var uploadedCount: Int
+}
+
+private struct NativePendingUpload: Codable {
+    var assetId: String
+    var assetKey: String
+    var isLive: Bool
+    var sessionDir: String
+    var stem: String
+    var currentRole: String
+    var filePath: String
+    var fileName: String
+    var mimeType: String
+    var fileSize: Int
+    var sha256: String
+    var uploadId: String
+    var uploadMode: String
+    var chunkSize: Int
+    var chunkCount: Int
+    var currentChunk: Int
+    var received: [Int]
+    var photoNodeId: String?
+    var photoVersionId: String?
+    var photoSha256: String?
+    var videoNodeId: String?
+    var photoPath: String?
+    var photoName: String?
+    var photoMime: String?
+    var videoPath: String?
+    var posterPath: String?
+    var uploadedInRun: Int
+    var tempUploadFile: String?
+}
+
+final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
+    static let shared = NativeBackgroundBackupManager()
+    static let processingTaskId = "com.wanyue.cloudlane.photo-backup.processing"
+    static let refreshTaskId = "com.wanyue.cloudlane.photo-backup.refresh"
+    static let sessionIdentifier = "com.wanyue.cloudlane.photo-backup.native"
+
+    private static let configKey = "cloudlane.native.bgBackup.config.v1"
+    private static let tokenRefreshedKey = "cloudlane.native.bgBackup.tokenRefreshed.v1"
+    private static let keychainService = "com.wanyue.cloudlane.photo-backup-auth.v1"
+
+    private let workQueue = DispatchQueue(label: "com.wanyue.cloudlane.native-backup", qos: .utility)
+    private var isAppActive = true
+    private var isDispatching = false
+    private var activeBGTask: BGTask?
+    private var bgLease: UIBackgroundTaskIdentifier = .invalid
+    private var bgSessionCompletion: (() -> Void)?
+    private var consecutiveFailures = 0
+
+    private lazy var uploadSession: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.timeoutIntervalForResource = 3600
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+
+    private lazy var apiSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 90
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config)
+    }()
+
+    // MARK: - App Lifecycle & BGTask Registration
+
+    func registerBackgroundTasks() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.processingTaskId, using: nil) { [weak self] task in
+            self?.handleBGTask(task)
+        }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskId, using: nil) { [weak self] task in
+            self?.handleBGTask(task)
+        }
+        _ = uploadSession
+    }
+
+    func reconnect(_ completionHandler: @escaping () -> Void) {
+        workQueue.async {
+            self.bgSessionCompletion = completionHandler
+            _ = self.uploadSession
+        }
+    }
+
+    func handleBecameActive() {
+        workQueue.async {
+            self.isAppActive = true
+            self.consecutiveFailures = 0
+            self.endLease()
+        }
+    }
+
+    func handleEnteredBackground() {
+        workQueue.async {
+            self.isAppActive = false
+            self.consecutiveFailures = 0
+            guard let config = self.loadConfig(), self.canRun(config) else {
+                self.cancelScheduledBGTasks()
+                return
+            }
+            self.scheduleBackgroundTasks(for: config)
+            self.beginLease()
+            self.kickoffIfIdle(uploadedInRun: 0)
+        }
+    }
+
+    // MARK: - JS Bridge Config & Ledger Sync
+
+    func syncConfig(from call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? false
+        let serverOrigin = (call.getString("serverOrigin") ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let targetSpaceId = call.getString("targetSpaceId") ?? ""
+        let targetParentId = call.getString("targetParentId") ?? "0"
+        let albums = call.getArray("albums", String.self) ?? []
+        let order = call.getString("order") == "OLDEST" ? "OLDEST" : "NEWEST"
+        let conflictPolicy = call.getString("conflictPolicy") ?? "KEEP_BOTH"
+        let wifiOnly = call.getBool("wifiOnly") ?? true
+        let chargingOnly = call.getBool("chargingOnly") ?? false
+        let includeLocation = call.getBool("includeLocation") ?? false
+        let notificationsEnabled = call.getBool("notificationsEnabled") ?? false
+        let ledgerScope = call.getString("ledgerScope") ?? ""
+        let accessToken = call.getString("accessToken") ?? ""
+        let refreshToken = call.getString("refreshToken") ?? ""
+        let backedUpKeys = call.getArray("backedUpKeys", String.self)
+
+        workQueue.async {
+            let config = NativeBackupConfig(
+                enabled: enabled,
+                serverOrigin: serverOrigin,
+                targetSpaceId: targetSpaceId,
+                targetParentId: targetParentId.isEmpty ? "0" : targetParentId,
+                albums: albums,
+                order: order,
+                conflictPolicy: conflictPolicy,
+                wifiOnly: wifiOnly,
+                chargingOnly: chargingOnly,
+                includeLocation: includeLocation,
+                notificationsEnabled: notificationsEnabled,
+                ledgerScope: ledgerScope
+            )
+            self.saveConfig(config)
+            if !accessToken.isEmpty { self.storeSecret(accessToken, account: "accessToken") }
+            if !refreshToken.isEmpty { self.storeSecret(refreshToken, account: "refreshToken") }
+            if let keys = backedUpKeys, !ledgerScope.isEmpty {
+                self.saveKnownLedger(scope: ledgerScope, keys: keys)
+            }
+            if enabled && !serverOrigin.isEmpty && !targetSpaceId.isEmpty && !albums.isEmpty {
+                self.scheduleBackgroundTasks(for: config)
+            } else {
+                self.cancelScheduledBGTasks()
+            }
+        }
+    }
+
+    func drainCompleted() -> [String: Any] {
+        return workQueue.sync {
+            let store = loadCompletedStore()
+            let refreshed = UserDefaults.standard.bool(forKey: Self.tokenRefreshedKey)
+            var result: [String: Any] = [
+                "ledgerScope": store?.ledgerScope ?? "",
+                "completedKeys": store?.completedKeys ?? [],
+                "skippedKeys": store?.skippedKeys ?? [],
+                "uploadedCount": store?.uploadedCount ?? 0
+            ]
+            if refreshed {
+                if let access = readSecret(account: "accessToken"), !access.isEmpty { result["accessToken"] = access }
+                if let refresh = readSecret(account: "refreshToken"), !refresh.isEmpty { result["refreshToken"] = refresh }
+                UserDefaults.standard.set(false, forKey: Self.tokenRefreshedKey)
+            }
+            if let store = store, !store.completedKeys.isEmpty || !store.skippedKeys.isEmpty || store.uploadedCount > 0 {
+                // Merge into knownLedger before clearing completed buffer.
+                var merged = loadKnownLedger(scope: store.ledgerScope)
+                for key in store.completedKeys { merged.insert(key) }
+                for key in store.skippedKeys { merged.insert("skip:" + key) }
+                saveKnownLedger(scope: store.ledgerScope, keys: Array(merged))
+                clearCompletedStore()
+            }
+            return result
+        }
+    }
+
+    func clearConfig() {
+        workQueue.async {
+            UserDefaults.standard.removeObject(forKey: Self.configKey)
+            UserDefaults.standard.removeObject(forKey: Self.tokenRefreshedKey)
+            self.deleteSecret(account: "accessToken")
+            self.deleteSecret(account: "refreshToken")
+            self.cancelScheduledBGTasks()
+            self.uploadSession.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+            self.clearPendingUpload()
+            self.clearCompletedStore()
+            self.endLease()
+        }
+    }
+
+    // MARK: - BGTaskScheduler
+
+    private func scheduleBackgroundTasks(for config: NativeBackupConfig) {
+        guard config.enabled, !config.serverOrigin.isEmpty, !config.targetSpaceId.isEmpty, !config.albums.isEmpty else { return }
+        let processing = BGProcessingTaskRequest(identifier: Self.processingTaskId)
+        processing.requiresNetworkConnectivity = true
+        processing.requiresExternalPower = config.chargingOnly
+        processing.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        try? BGTaskScheduler.shared.submit(processing)
+
+        let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
+        refresh.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(refresh)
+    }
+
+    private func cancelScheduledBGTasks() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingTaskId)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId)
+    }
+
+    private func handleBGTask(_ task: BGTask) {
+        workQueue.async {
+            self.activeBGTask = task
+            task.expirationHandler = { [weak self] in
+                self?.workQueue.async {
+                    self?.finishBGTask(success: true)
+                }
+            }
+            guard let config = self.loadConfig(), self.canRun(config) else {
+                self.finishBGTask(success: true)
+                return
+            }
+            self.scheduleBackgroundTasks(for: config)
+            self.kickoffIfIdle(uploadedInRun: 0)
+        }
+    }
+
+    private func finishBGTask(success: Bool) {
+        if let task = activeBGTask {
+            activeBGTask = nil
+            task.setTaskCompleted(success: success)
+        }
+        endLease()
+    }
+
+    private func beginLease() {
+        DispatchQueue.main.async {
+            guard self.bgLease == .invalid else { return }
+            self.bgLease = UIApplication.shared.beginBackgroundTask(withName: "Cloudlane native backup handoff") { [weak self] in
+                self?.endLease()
+            }
+        }
+    }
+
+    private func endLease() {
+        DispatchQueue.main.async {
+            if self.bgLease != .invalid {
+                UIApplication.shared.endBackgroundTask(self.bgLease)
+                self.bgLease = .invalid
+            }
+        }
+    }
+
+    // MARK: - Eligibility & Environment Guards
+
+    private func photoAuthorized() -> Bool {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        return status == .authorized || status == .limited
+    }
+
+    private func isCharging() -> Bool {
+        var charging = false
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.main.async {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let state = UIDevice.current.batteryState
+            charging = (state == .charging || state == .full)
+            group.leave()
+        }
+        group.wait()
+        return charging
+    }
+
+    private func checkNetwork(wifiOnly: Bool, completion: @escaping (Bool) -> Void) {
+        let monitor = NWPathMonitor()
+        var resolved = false
+        let lock = NSLock()
+        monitor.pathUpdateHandler = { path in
+            lock.lock()
+            let already = resolved
+            resolved = true
+            lock.unlock()
+            guard !already else { return }
+            monitor.cancel()
+            let ok = path.status == .satisfied && (!wifiOnly || !path.isExpensive)
+            completion(ok)
+        }
+        monitor.start(queue: workQueue)
+        workQueue.asyncAfter(deadline: .now() + 1.5) {
+            lock.lock()
+            let already = resolved
+            resolved = true
+            lock.unlock()
+            guard !already else { return }
+            monitor.cancel()
+            // Fallback to URLRequest.allowsCellularAccess enforcement.
+            completion(true)
+        }
+    }
+
+    private func canRun(_ config: NativeBackupConfig) -> Bool {
+        guard config.enabled,
+              !config.serverOrigin.isEmpty,
+              !config.targetSpaceId.isEmpty,
+              !config.albums.isEmpty,
+              photoAuthorized(),
+              let token = readSecret(account: "accessToken"), !token.isEmpty else {
+            return false
+        }
+        if config.chargingOnly && !isCharging() { return false }
+        return true
+    }
+
+    // MARK: - Native Upload Pipeline
+
+    private func kickoffIfIdle(uploadedInRun: Int) {
+        guard !isDispatching else { return }
+        uploadSession.getAllTasks { [weak self] tasks in
+            guard let self = self else { return }
+            self.workQueue.async {
+                if tasks.contains(where: { $0.state == .running || $0.state == .suspended }) {
+                    // Background URLSession already has an active upload in flight.
+                    return
+                }
+                guard let config = self.loadConfig(), self.canRun(config) else {
+                    self.finishBGTask(success: true)
+                    return
+                }
+                self.checkNetwork(wifiOnly: config.wifiOnly) { [weak self] netOk in
+                    guard let self = self else { return }
+                    self.workQueue.async {
+                        guard netOk else {
+                            self.finishBGTask(success: true)
+                            return
+                        }
+                        self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
+                    }
+                }
+            }
+        }
+    }
+
+    private func startNextAsset(config: NativeBackupConfig, uploadedInRun: Int) {
+        guard !isDispatching, !isAppActive, consecutiveFailures < 3 else {
+            if uploadedInRun > 0 { notifyCompleted(config: config, count: uploadedInRun) }
+            finishBGTask(success: true)
+            return
+        }
+        guard let asset = findNextUnbackedAsset(config: config) else {
+            if uploadedInRun > 0 { notifyCompleted(config: config, count: uploadedInRun) }
+            finishBGTask(success: true)
+            return
+        }
+        isDispatching = true
+        let key = assetKey(asset)
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                try await self.exportAndSchedule(asset: asset, key: key, config: config, uploadedInRun: uploadedInRun)
+            } catch {
+                self.workQueue.async {
+                    self.isDispatching = false
+                    self.consecutiveFailures += 1
+                    if self.consecutiveFailures < 3 && !self.isAppActive {
+                        self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
+                    } else {
+                        if uploadedInRun > 0 { self.notifyCompleted(config: config, count: uploadedInRun) }
+                        self.finishBGTask(success: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func assetKey(_ asset: PHAsset) -> String {
+        asset.localIdentifier + "::" + String(asset.modificationDate?.timeIntervalSince1970 ?? 0)
+    }
+
+    private func findNextUnbackedAsset(config: NativeBackupConfig) -> PHAsset? {
+        var ledger = loadKnownLedger(scope: config.ledgerScope)
+        if let completed = loadCompletedStore(), completed.ledgerScope == config.ledgerScope {
+            for k in completed.completedKeys { ledger.insert(k) }
+            for k in completed.skippedKeys { ledger.insert("skip:" + k) }
+        }
+        let isSkipped = { (key: String) -> Bool in
+            ledger.contains(key) || (config.conflictPolicy == "SKIP" && ledger.contains("skip:" + key))
+        }
+
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = false
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+
+        var found: [String: PHAsset] = [:]
+        func collect(_ result: PHFetchResult<PHAsset>) {
+            result.enumerateObjects { asset, _, _ in
+                let key = self.assetKey(asset)
+                if !isSkipped(key) { found[asset.localIdentifier] = asset }
+            }
+        }
+        if config.albums.contains("Camera") {
+            collect(PHAsset.fetchAssets(with: options))
+        } else {
+            for type: PHAssetCollectionType in [.smartAlbum, .album] {
+                let result = PHAssetCollection.fetchAssetCollections(with: type, subtype: .any, options: nil)
+                for idx in 0..<result.count {
+                    let col = result.object(at: idx)
+                    if col.assetCollectionSubtype == .smartAlbumAllHidden { continue }
+                    let id = "album:" + col.localIdentifier
+                    let legacy = col.assetCollectionSubtype == .smartAlbumScreenshots ? "Screenshots"
+                        : col.assetCollectionType == .album ? col.localizedTitle : nil
+                    if config.albums.contains(id) || (legacy.map { config.albums.contains($0) } ?? false) {
+                        collect(PHAsset.fetchAssets(in: col, options: options))
+                    }
+                }
+            }
+        }
+        guard !found.isEmpty else { return nil }
+        let newest = config.order != "OLDEST"
+        let sorted = found.values.sorted { lhs, rhs in
+            let l = lhs.creationDate?.timeIntervalSince1970
+            let r = rhs.creationDate?.timeIntervalSince1970
+            switch (l, r) {
+            case let (lv?, rv?) where lv != rv: return newest ? lv > rv : lv < rv
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.localIdentifier < rhs.localIdentifier
+            }
+        }
+        return sorted.first
+    }
+
+    private func exportResource(_ resource: PHAssetResource, to url: URL) async throws {
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                if let error = error { cont.resume(throwing: error) }
+                else {
+                    try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+                    cont.resume(returning: ())
+                }
+            }
+        }
+    }
+
+    private func sha256File(_ url: URL) throws -> (String, Int) {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var total = 0
+        while true {
+            let chunk = try handle.read(upToCount: 512 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            total += chunk.count
+            hasher.update(data: chunk)
+        }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (hex, total)
+    }
+
+    private func buildMetadata(_ asset: PHAsset, filename: String, includeLocation: Bool) -> [String: Any] {
+        let deviceKey = "cloudlane.native.mediaSourceDevice"
+        let deviceId = UserDefaults.standard.string(forKey: deviceKey) ?? UUID().uuidString.lowercased()
+        UserDefaults.standard.set(deviceId, forKey: deviceKey)
+        func hashed(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        var subtype = asset.mediaType == .video ? "VIDEO" : "PHOTO"
+        if asset.mediaSubtypes.contains(.photoLive) { subtype = "LIVE" }
+        else if asset.mediaSubtypes.contains(.photoScreenshot) { subtype = "SCREENSHOT" }
+        else if asset.mediaSubtypes.contains(.photoPanorama) { subtype = "PANORAMA" }
+        var metadata: [String: Any] = [
+            "platform": "IOS", "deviceId": deviceId, "assetId": hashed(asset.localIdentifier),
+            "originalFilename": String(filename.prefix(200)), "favorite": asset.isFavorite,
+            "mediaSubtype": subtype, "nativeFlags": Int64(asset.mediaSubtypes.rawValue)
+        ]
+        if asset.pixelWidth > 0 { metadata["width"] = asset.pixelWidth }
+        if asset.pixelHeight > 0 { metadata["height"] = asset.pixelHeight }
+        if let date = asset.creationDate { metadata["takenAtMs"] = Int64(date.timeIntervalSince1970 * 1000) }
+        if let date = asset.modificationDate { metadata["modifiedAtMs"] = Int64(date.timeIntervalSince1970 * 1000) }
+        if asset.duration.isFinite && asset.duration >= 0 { metadata["durationMs"] = Int64(asset.duration * 1000) }
+        if includeLocation, let loc = asset.location, loc.coordinate.latitude.isFinite, loc.coordinate.longitude.isFinite,
+           abs(loc.coordinate.latitude) <= 90, abs(loc.coordinate.longitude) <= 180 {
+            metadata["latitude"] = loc.coordinate.latitude
+            metadata["longitude"] = loc.coordinate.longitude
+            if loc.verticalAccuracy >= 0 && loc.altitude.isFinite && abs(loc.altitude) <= 100000 {
+                metadata["altitude"] = loc.altitude
+            }
+        }
+        let collections = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+        var albums: [[String: String]] = []
+        for i in 0..<min(collections.count, 200) {
+            let col = collections.object(at: i)
+            if let title = col.localizedTitle, !title.isEmpty {
+                albums.append(["id": hashed(col.localIdentifier), "title": String(title.prefix(120))])
+            }
+        }
+        metadata["albums"] = albums
+        return metadata
+    }
+
+    private func exportAndSchedule(asset: PHAsset, key: String, config: NativeBackupConfig, uploadedInRun: Int) async throws {
+        let sessionDir = try stagingDirectory().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        do {
+            let resources = PHAssetResource.assetResources(for: asset)
+            let isLive = asset.mediaSubtypes.contains(.photoLive)
+            var state: NativePendingUpload
+            var metadata: [String: Any]
+
+            if isLive,
+               let photo = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
+               let video = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) {
+                let photoType = UTType(photo.uniformTypeIdentifier)
+                let ext = photoType?.preferredFilenameExtension ?? "heic"
+                let photoURL = sessionDir.appendingPathComponent("photo." + ext)
+                let videoURL = sessionDir.appendingPathComponent("paired.mov")
+                let posterURL = sessionDir.appendingPathComponent("poster.jpg")
+                try await exportResource(photo, to: photoURL)
+                try await exportResource(video, to: videoURL)
+                try LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
+                try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: posterURL.path)
+                let stemHash = SHA256.hash(data: Data((config.ledgerScope + "|" + key).utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+                let stem = "Live-" + stemHash
+                metadata = buildMetadata(asset, filename: photo.originalFilename, includeLocation: config.includeLocation)
+                let (sha, size) = try sha256File(photoURL)
+                state = NativePendingUpload(
+                    assetId: asset.localIdentifier, assetKey: key, isLive: true, sessionDir: sessionDir.path,
+                    stem: stem, currentRole: "photo", filePath: photoURL.path, fileName: "\(stem).\(ext)",
+                    mimeType: photoType?.preferredMIMEType ?? "image/heic", fileSize: size, sha256: sha,
+                    uploadId: "", uploadMode: "CHUNKED", chunkSize: 5 * 1024 * 1024, chunkCount: 1,
+                    currentChunk: 0, received: [], photoNodeId: nil, photoVersionId: nil, photoSha256: sha,
+                    videoNodeId: nil, photoPath: photoURL.path, photoName: "\(stem).\(ext)",
+                    photoMime: photoType?.preferredMIMEType ?? "image/heic",
+                    videoPath: videoURL.path, posterPath: posterURL.path,
+                    uploadedInRun: uploadedInRun, tempUploadFile: nil
+                )
+            } else {
+                guard let original = resources.first(where: { asset.mediaType == .video
+                    ? ($0.type == .video || $0.type == .fullSizeVideo)
+                    : ($0.type == .photo || $0.type == .fullSizePhoto) }) else {
+                    throw NSError(domain: "CloudlaneBackup", code: 1, userInfo: [NSLocalizedDescriptionKey: "找不到原件"])
+                }
+                let type = UTType(original.uniformTypeIdentifier)
+                let ext = type?.preferredFilenameExtension ?? "bin"
+                let url = sessionDir.appendingPathComponent("media." + ext)
+                try await exportResource(original, to: url)
+                let fileName = (original.originalFilename as NSString).lastPathComponent
+                let mime = type?.preferredMIMEType ?? "application/octet-stream"
+                metadata = buildMetadata(asset, filename: original.originalFilename, includeLocation: config.includeLocation)
+                let (sha, size) = try sha256File(url)
+                state = NativePendingUpload(
+                    assetId: asset.localIdentifier, assetKey: key, isLive: false, sessionDir: sessionDir.path,
+                    stem: "", currentRole: "file", filePath: url.path, fileName: fileName,
+                    mimeType: mime, fileSize: size, sha256: sha,
+                    uploadId: "", uploadMode: "CHUNKED", chunkSize: 5 * 1024 * 1024, chunkCount: 1,
+                    currentChunk: 0, received: [], photoNodeId: nil, photoVersionId: nil, photoSha256: nil,
+                    videoNodeId: nil, photoPath: nil, photoName: nil, photoMime: nil,
+                    videoPath: nil, posterPath: nil,
+                    uploadedInRun: uploadedInRun, tempUploadFile: nil
+                )
+            }
+
+            let metaData = try JSONSerialization.data(withJSONObject: metadata)
+            let metaURL = sessionDir.appendingPathComponent("metadata.json")
+            try metaData.write(to: metaURL, options: .completeFileProtectionUntilFirstUserAuthentication)
+            try await prepareAndScheduleTrack(state: &state, config: config)
+        } catch {
+            try? FileManager.default.removeItem(at: sessionDir)
+            throw error
+        }
+    }
+
+    private func prepareAndScheduleTrack(state: inout NativePendingUpload, config: NativeBackupConfig) async throws {
+        let conflict = state.isLive ? "LIVE" : config.conflictPolicy
+        let reqBody: [String: Any] = [
+            "spaceId": config.targetSpaceId,
+            "parentId": config.targetParentId,
+            "name": state.fileName,
+            "size": state.fileSize,
+            "mimeType": state.mimeType,
+            "expectedSha256": state.sha256
+        ]
+        let session = try await apiRequest(
+            config: config,
+            method: "POST",
+            path: "/v1/uploads",
+            query: ["backupConflict": conflict],
+            jsonBody: reqBody
+        )
+        let status = (session["status"] as? String) ?? ""
+        if status == "SKIPPED" && !state.isLive {
+            recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: true)
+            cleanupSessionDir(state.sessionDir)
+            clearPendingUpload()
+            workQueue.async {
+                self.isDispatching = false
+                self.consecutiveFailures = 0
+                self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+            }
+            return
+        }
+        if status == "COMPLETED", let fileId = stringId(session["fileId"]) {
+            try await handleTrackCompleted(fileId: fileId, state: &state, config: config)
+            return
+        }
+        guard let uploadId = stringId(session["id"]) else {
+            throw NSError(domain: "CloudlaneBackup", code: 2, userInfo: [NSLocalizedDescriptionKey: "缺少上传会话 ID"])
+        }
+        state.uploadId = uploadId
+        state.uploadMode = (session["uploadMode"] as? String) ?? "CHUNKED"
+        state.chunkSize = max(1, (session["chunkSize"] as? Int) ?? (5 * 1024 * 1024))
+        state.chunkCount = max(1, (session["chunkCount"] as? Int) ?? 1)
+        state.received = (session["received"] as? [Int]) ?? []
+
+        if status == "QUEUED" || status == "PROCESSING" {
+            let fileId = try await finalizeUpload(uploadId: uploadId, sha256: state.sha256, conflict: conflict, config: config)
+            try await handleTrackCompleted(fileId: fileId, state: &state, config: config)
+            return
+        }
+
+        if state.uploadMode == "DIRECT" {
+            do {
+                let info = try await apiRequest(config: config, method: "POST", path: "/v1/uploads/\(uploadId)/direct")
+                if let rec = info["received"] as? [Int] { state.received = rec }
+            } catch {
+                // Fallback to chunked proxy upload if direct init fails.
+                if let fb = try? await apiRequest(config: config, method: "POST", path: "/v1/uploads/\(uploadId)/fallback") {
+                    state.uploadMode = (fb["uploadMode"] as? String) ?? "CHUNKED"
+                    if let cs = fb["chunkSize"] as? Int, cs > 0 { state.chunkSize = cs }
+                    if let cc = fb["chunkCount"] as? Int, cc > 0 { state.chunkCount = cc }
+                    state.received = (fb["received"] as? [Int]) ?? []
+                }
+            }
+        }
+
+        try await scheduleNextChunk(state: &state, config: config)
+    }
+
+    private func scheduleNextChunk(state: inout NativePendingUpload, config: NativeBackupConfig) async throws {
+        let receivedSet = Set(state.received)
+        guard let nextIndex = (0..<state.chunkCount).first(where: { !receivedSet.contains($0) }) else {
+            let conflict = state.isLive ? "LIVE" : config.conflictPolicy
+            let fileId = try await finalizeUpload(uploadId: state.uploadId, sha256: state.sha256, conflict: conflict, config: config)
+            try await handleTrackCompleted(fileId: fileId, state: &state, config: config)
+            return
+        }
+
+        state.currentChunk = nextIndex
+        let start = nextIndex * state.chunkSize
+        let end = min(state.fileSize, (nextIndex + 1) * state.chunkSize)
+        let sourceURL = URL(fileURLWithPath: state.filePath)
+        let partDir = try partDirectory()
+        let tempFile = partDir.appendingPathComponent("bg-\(state.uploadId)-\(nextIndex)-\(UUID().uuidString.prefix(6))")
+
+        var request: URLRequest
+        if state.uploadMode == "DIRECT" {
+            let signed = try await apiRequest(config: config, method: "GET", path: "/v1/uploads/\(state.uploadId)/direct/parts/\(nextIndex)")
+            guard let rawUrl = signed["uploadUrl"] as? String, let url = URL(string: rawUrl) else {
+                throw NSError(domain: "CloudlaneBackup", code: 3, userInfo: [NSLocalizedDescriptionKey: "直传签名 URL 无效"])
+            }
+            try writeSlice(from: sourceURL, start: start, end: end, to: tempFile)
+            request = URLRequest(url: url)
+            request.httpMethod = "PUT"
+            request.httpShouldHandleCookies = false
+        } else {
+            let boundary = "CloudlaneBG-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            try writeMultipartChunk(from: sourceURL, start: start, end: end, fileName: state.fileName, mimeType: state.mimeType, boundary: boundary, to: tempFile)
+            guard let url = buildApiURL(config: config, path: "/v1/uploads/\(state.uploadId)/chunks/\(nextIndex)") else {
+                throw NSError(domain: "CloudlaneBackup", code: 4, userInfo: [NSLocalizedDescriptionKey: "分片上传地址无效"])
+            }
+            request = URLRequest(url: url)
+            request.httpMethod = "PUT"
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            request.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
+            if let token = readSecret(account: "accessToken"), !token.isEmpty {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+            request.httpShouldHandleCookies = false
+        }
+        request.allowsCellularAccess = !config.wifiOnly
+
+        state.tempUploadFile = tempFile.path
+        savePendingUpload(state)
+
+        let task = uploadSession.uploadTask(with: request, fromFile: tempFile)
+        task.taskDescription = "\(state.uploadId):\(nextIndex)"
+        task.resume()
+        workQueue.async {
+            self.isDispatching = false
+            self.endLease()
+        }
+    }
+
+    private func handleTrackCompleted(fileId: String, state: inout NativePendingUpload, config: NativeBackupConfig) async throws {
+        if fileId.isEmpty && !state.isLive {
+            recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: true)
+            cleanupSessionDir(state.sessionDir)
+            clearPendingUpload()
+            workQueue.async {
+                self.isDispatching = false
+                self.consecutiveFailures = 0
+                self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+            }
+            return
+        }
+
+        if state.isLive {
+            if state.currentRole == "photo" {
+                state.photoNodeId = fileId
+                let versionsArr = try await apiArrayRequest(config: config, method: "GET", path: "/v1/spaces/\(config.targetSpaceId)/nodes/\(fileId)/versions")
+                guard let first = versionsArr.first, let verId = stringId(first["id"]) else {
+                    throw NSError(domain: "CloudlaneBackup", code: 5, userInfo: [NSLocalizedDescriptionKey: "缺少照片版本"])
+                }
+                state.photoVersionId = verId
+                guard let videoPath = state.videoPath else {
+                    throw NSError(domain: "CloudlaneBackup", code: 6, userInfo: [NSLocalizedDescriptionKey: "缺少实况视频"])
+                }
+                let (sha, size) = try sha256File(URL(fileURLWithPath: videoPath))
+                state.currentRole = "video"
+                state.filePath = videoPath
+                state.fileName = "\(state.stem).MOV"
+                state.mimeType = "video/quicktime"
+                state.fileSize = size
+                state.sha256 = sha
+                state.uploadId = ""
+                state.received = []
+                try await prepareAndScheduleTrack(state: &state, config: config)
+                return
+            } else if state.currentRole == "video" {
+                state.videoNodeId = fileId
+                guard let posterPath = state.posterPath else {
+                    throw NSError(domain: "CloudlaneBackup", code: 7, userInfo: [NSLocalizedDescriptionKey: "缺少实况封面"])
+                }
+                let (sha, size) = try sha256File(URL(fileURLWithPath: posterPath))
+                state.currentRole = "poster"
+                state.filePath = posterPath
+                state.fileName = "\(state.stem).preview.jpg"
+                state.mimeType = "image/jpeg"
+                state.fileSize = size
+                state.sha256 = sha
+                state.uploadId = ""
+                state.received = []
+                try await prepareAndScheduleTrack(state: &state, config: config)
+                return
+            } else if state.currentRole == "poster" {
+                guard let photoId = state.photoNodeId, let verId = state.photoVersionId, let videoId = state.videoNodeId else {
+                    throw NSError(domain: "CloudlaneBackup", code: 8, userInfo: [NSLocalizedDescriptionKey: "实况绑定参数不完整"])
+                }
+                try? await saveMediaSource(sessionDir: state.sessionDir, spaceId: config.targetSpaceId, nodeId: photoId, versionId: verId, sha256: state.photoSha256 ?? "", config: config)
+                _ = try await apiRequest(
+                    config: config,
+                    method: "POST",
+                    path: "/v1/spaces/\(config.targetSpaceId)/nodes/\(photoId)/live-photo",
+                    jsonBody: ["versionId": verId, "videoNodeId": videoId, "posterNodeId": fileId]
+                )
+            }
+        } else {
+            try? await saveMediaSource(sessionDir: state.sessionDir, spaceId: config.targetSpaceId, nodeId: fileId, versionId: nil, sha256: state.sha256, config: config)
+        }
+
+        let nextCount = state.uploadedInRun + 1
+        recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: false)
+        cleanupSessionDir(state.sessionDir)
+        clearPendingUpload()
+
+        workQueue.async {
+            self.isDispatching = false
+            self.consecutiveFailures = 0
+            if !self.isAppActive {
+                self.startNextAsset(config: config, uploadedInRun: nextCount)
+            } else {
+                self.finishBGTask(success: true)
+            }
+        }
+    }
+
+    private func saveMediaSource(sessionDir: String, spaceId: String, nodeId: String, versionId: String?, sha256: String, config: NativeBackupConfig) async throws {
+        let metaURL = URL(fileURLWithPath: sessionDir).appendingPathComponent("metadata.json")
+        guard let data = try? Data(contentsOf: metaURL),
+              var payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        payload["spaceId"] = spaceId
+        payload["nodeId"] = nodeId
+        if let versionId = versionId { payload["versionId"] = versionId }
+        if !sha256.isEmpty { payload["sha256"] = sha256 }
+        if !config.includeLocation {
+            payload.removeValue(forKey: "latitude")
+            payload.removeValue(forKey: "longitude")
+            payload.removeValue(forKey: "altitude")
+        }
+        _ = try await apiRequest(config: config, method: "POST", path: "/v1/media/source", jsonBody: payload)
+    }
+
+    private func finalizeUpload(uploadId: String, sha256: String, conflict: String, config: NativeBackupConfig) async throws -> String {
+        var session = try await apiRequest(
+            config: config,
+            method: "POST",
+            path: "/v1/uploads/\(uploadId)/finalize",
+            query: ["expectedSha256": sha256, "backupConflict": conflict]
+        )
+        for _ in 0..<25 {
+            let status = (session["status"] as? String) ?? ""
+            if status == "COMPLETED" { return stringId(session["fileId"]) ?? "" }
+            if status == "SKIPPED" { return "" }
+            if status == "FAILED" || status == "CANCELLED" || status == "EXPIRED" {
+                throw NSError(domain: "CloudlaneBackup", code: 9, userInfo: [NSLocalizedDescriptionKey: "服务端合并失败"])
+            }
+            try await Task.sleep(nanoseconds: 1_200_000_000)
+            session = try await apiRequest(config: config, method: "GET", path: "/v1/uploads/\(uploadId)")
+        }
+        return stringId(session["fileId"]) ?? ""
+    }
+
+    // MARK: - URLSessionTaskDelegate (Runs Even While Screen Locked)
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        workQueue.async {
+            guard var state = self.loadPendingUpload(), let config = self.loadConfig() else {
+                self.finishBGTask(success: true)
+                return
+            }
+            if let temp = state.tempUploadFile {
+                try? FileManager.default.removeItem(atPath: temp)
+                state.tempUploadFile = nil
+            }
+            let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+            let ok = error == nil && (200..<300).contains(code)
+            guard ok else {
+                self.cleanupSessionDir(state.sessionDir)
+                self.clearPendingUpload()
+                self.consecutiveFailures += 1
+                if !self.isAppActive && self.consecutiveFailures < 3 && self.canRun(config) {
+                    self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+                } else {
+                    if state.uploadedInRun > 0 { self.notifyCompleted(config: config, count: state.uploadedInRun) }
+                    self.finishBGTask(success: false)
+                }
+                return
+            }
+
+            if !state.received.contains(state.currentChunk) {
+                state.received.append(state.currentChunk)
+            }
+            self.savePendingUpload(state)
+            self.isDispatching = true
+            Task { [weak self] in
+                guard let self = self else { return }
+                var nextState = state
+                do {
+                    try await self.scheduleNextChunk(state: &nextState, config: config)
+                } catch {
+                    self.workQueue.async {
+                        self.isDispatching = false
+                        self.cleanupSessionDir(nextState.sessionDir)
+                        self.clearPendingUpload()
+                        self.consecutiveFailures += 1
+                        if !self.isAppActive && self.consecutiveFailures < 3 && self.canRun(config) {
+                            self.startNextAsset(config: config, uploadedInRun: nextState.uploadedInRun)
+                        } else {
+                            if nextState.uploadedInRun > 0 { self.notifyCompleted(config: config, count: nextState.uploadedInRun) }
+                            self.finishBGTask(success: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        workQueue.async {
+            let handler = self.bgSessionCompletion
+            self.bgSessionCompletion = nil
+            DispatchQueue.main.async { handler?() }
+        }
+    }
+
+    // MARK: - HTTP Helpers & Automatic Token Refresh
+
+    private func buildApiURL(config: NativeBackupConfig, path: String, query: [String: String] = [:]) -> URL? {
+        guard var comps = URLComponents(string: config.serverOrigin + "/api" + path) else { return nil }
+        if !query.isEmpty {
+            comps.queryItems = query.compactMap { $0.value.isEmpty ? nil : URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        return comps.url
+    }
+
+    private func rawApiData(config: NativeBackupConfig, method: String, path: String, query: [String: String] = [:], jsonBody: [String: Any]? = nil, allowRefresh: Bool = true) async throws -> Any {
+        guard let url = buildApiURL(config: config, path: path, query: query) else {
+            throw NSError(domain: "CloudlaneBackup", code: 10, userInfo: [NSLocalizedDescriptionKey: "服务器地址无效"])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.allowsCellularAccess = !config.wifiOnly
+        req.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
+        if let token = readSecret(account: "accessToken"), !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body = jsonBody {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await apiSession.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 && allowRefresh {
+            if await refreshAccessToken(config: config) {
+                return try await rawApiData(config: config, method: method, path: path, query: query, jsonBody: jsonBody, allowRefresh: false)
+            }
+            throw NSError(domain: "CloudlaneBackup", code: 401, userInfo: [NSLocalizedDescriptionKey: "登录已过期"])
+        }
+        guard (200..<300).contains(status) else {
+            throw NSError(domain: "CloudlaneBackup", code: status, userInfo: [NSLocalizedDescriptionKey: "HTTP \(status)"])
+        }
+        if data.isEmpty { return [String: Any]() }
+        let obj = try JSONSerialization.jsonObject(with: data)
+        if let dict = obj as? [String: Any], let code = dict["code"] as? Int {
+            guard code == 0 else {
+                throw NSError(domain: "CloudlaneBackup", code: code, userInfo: [NSLocalizedDescriptionKey: (dict["msg"] as? String) ?? "接口失败"])
+            }
+            return dict["data"] ?? [String: Any]()
+        }
+        return obj
+    }
+
+    private func apiRequest(config: NativeBackupConfig, method: String, path: String, query: [String: String] = [:], jsonBody: [String: Any]? = nil) async throws -> [String: Any] {
+        let data = try await rawApiData(config: config, method: method, path: path, query: query, jsonBody: jsonBody)
+        return (data as? [String: Any]) ?? [:]
+    }
+
+    private func apiArrayRequest(config: NativeBackupConfig, method: String, path: String, query: [String: String] = [:]) async throws -> [[String: Any]] {
+        let data = try await rawApiData(config: config, method: method, path: path, query: query)
+        return (data as? [[String: Any]]) ?? []
+    }
+
+    private func refreshAccessToken(config: NativeBackupConfig) async -> Bool {
+        guard let refresh = readSecret(account: "refreshToken"), !refresh.isEmpty,
+              let url = buildApiURL(config: config, path: "/v1/auth/refresh") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.allowsCellularAccess = !config.wifiOnly
+        req.setValue("Cloudlane", forHTTPHeaderField: "X-Requested-With")
+        req.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
+        req.setValue(refresh, forHTTPHeaderField: "X-Refresh-Token")
+        guard let (data, response) = try? await apiSession.data(for: req),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["code"] as? Int) == 0,
+              let payload = json["data"] as? [String: Any],
+              let newAccess = payload["accessToken"] as? String, !newAccess.isEmpty else {
+            return false
+        }
+        storeSecret(newAccess, account: "accessToken")
+        if let newRefresh = payload["refreshToken"] as? String, !newRefresh.isEmpty {
+            storeSecret(newRefresh, account: "refreshToken")
+        }
+        UserDefaults.standard.set(true, forKey: Self.tokenRefreshedKey)
+        return true
+    }
+
+    private func stringId(_ value: Any?) -> String? {
+        if let s = value as? String, !s.isEmpty { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    // MARK: - File Slicing & Multipart Builder
+
+    private func writeSlice(from source: URL, start: Int, end: Int, to destination: URL) throws {
+        try? FileManager.default.removeItem(at: destination)
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+            throw NSError(domain: "CloudlaneBackup", code: 11, userInfo: [NSLocalizedDescriptionKey: "无法创建分片文件"])
+        }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try input.seek(toOffset: UInt64(start))
+        var remaining = end - start
+        while remaining > 0 {
+            let data = try input.read(upToCount: min(remaining, 256 * 1024)) ?? Data()
+            if data.isEmpty { break }
+            try output.write(contentsOf: data)
+            remaining -= data.count
+        }
+    }
+
+    private func writeMultipartChunk(from source: URL, start: Int, end: Int, fileName: String, mimeType: String, boundary: String, to destination: URL) throws {
+        try? FileManager.default.removeItem(at: destination)
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+            throw NSError(domain: "CloudlaneBackup", code: 12, userInfo: [NSLocalizedDescriptionKey: "无法创建上传分片"])
+        }
+        let safeName = fileName.replacingOccurrences(of: "\"", with: "_")
+        let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: \(mimeType)\r\n\r\n"
+        let footer = "\r\n--\(boundary)--\r\n"
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try output.write(contentsOf: Data(header.utf8))
+        try input.seek(toOffset: UInt64(start))
+        var remaining = end - start
+        while remaining > 0 {
+            let data = try input.read(upToCount: min(remaining, 256 * 1024)) ?? Data()
+            if data.isEmpty { break }
+            try output.write(contentsOf: data)
+            remaining -= data.count
+        }
+        try output.write(contentsOf: Data(footer.utf8))
+    }
+
+    // MARK: - Persistence & Keychain (Readable While Locked After First Unlock)
+
+    private func baseDirectory() throws -> URL {
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var dir = root.appendingPathComponent("cloudlane-native-backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        return dir
+    }
+
+    private func stagingDirectory() throws -> URL {
+        let dir = try baseDirectory().appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        return dir
+    }
+
+    private func partDirectory() throws -> URL {
+        let dir = try baseDirectory().appendingPathComponent("parts", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        return dir
+    }
+
+    private func cleanupSessionDir(_ path: String) {
+        guard !path.isEmpty else { return }
+        try? FileManager.default.removeItem(atPath: path)
+    }
+
+    private func saveConfig(_ config: NativeBackupConfig) {
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: Self.configKey)
+        }
+    }
+
+    private func loadConfig() -> NativeBackupConfig? {
+        guard let data = UserDefaults.standard.data(forKey: Self.configKey) else { return nil }
+        return try? JSONDecoder().decode(NativeBackupConfig.self, from: data)
+    }
+
+    private func ledgerFileURL() -> URL? {
+        try? baseDirectory().appendingPathComponent("ledger.json")
+    }
+
+    private func saveKnownLedger(scope: String, keys: [String]) {
+        guard let url = ledgerFileURL() else { return }
+        let payload: [String: Any] = ["scope": scope, "keys": keys]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            try? data.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+        }
+    }
+
+    private func loadKnownLedger(scope: String) -> Set<String> {
+        guard let url = ledgerFileURL(),
+              let data = try? Data(contentsOf: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (dict["scope"] as? String) == scope,
+              let arr = dict["keys"] as? [String] else {
+            return []
+        }
+        return Set(arr)
+    }
+
+    private func completedFileURL() -> URL? {
+        try? baseDirectory().appendingPathComponent("completed.json")
+    }
+
+    private func loadCompletedStore() -> NativeCompletedStore? {
+        guard let url = completedFileURL(), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(NativeCompletedStore.self, from: data)
+    }
+
+    private func clearCompletedStore() {
+        if let url = completedFileURL() { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private func recordAssetResult(scope: String, key: String, skipped: Bool) {
+        guard let url = completedFileURL() else { return }
+        var store = loadCompletedStore()
+        if store?.ledgerScope != scope {
+            store = NativeCompletedStore(ledgerScope: scope, completedKeys: [], skippedKeys: [], uploadedCount: 0)
+        }
+        if var current = store {
+            if skipped {
+                if !current.skippedKeys.contains(key) { current.skippedKeys.append(key) }
+            } else {
+                if !current.completedKeys.contains(key) { current.completedKeys.append(key) }
+                current.uploadedCount += 1
+            }
+            if let data = try? JSONEncoder().encode(current) {
+                try? data.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+            }
+        }
+    }
+
+    private func pendingFileURL() -> URL? {
+        try? baseDirectory().appendingPathComponent("pending.json")
+    }
+
+    private func savePendingUpload(_ state: NativePendingUpload) {
+        guard let url = pendingFileURL(), let data = try? JSONEncoder().encode(state) else { return }
+        try? data.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+    }
+
+    private func loadPendingUpload() -> NativePendingUpload? {
+        guard let url = pendingFileURL(), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(NativePendingUpload.self, from: data)
+    }
+
+    private func clearPendingUpload() {
+        if let url = pendingFileURL() { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private func storeSecret(_ value: String, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecValueData as String] = Data(value.utf8)
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    private func readSecret(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func deleteSecret(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    private func notifyCompleted(config: NativeBackupConfig, count: Int) {
+        guard config.notificationsEnabled, count > 0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Cloudlane · 后台备份完成"
+        content.body = "已在后台自动备份 \(count) 项照片或视频。"
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: ["cloudlane-backup-state"])
+        center.add(UNNotificationRequest(identifier: "cloudlane-backup-state", content: content, trigger: nil))
     }
 }

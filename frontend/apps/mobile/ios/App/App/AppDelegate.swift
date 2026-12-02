@@ -7,7 +7,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        NativeBackgroundBackupManager.shared.registerBackgroundTasks()
         return true
     }
 
@@ -31,6 +31,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         if identifier == BackupBackgroundTransfer.identifier { BackupBackgroundTransfer.shared.reconnect(completionHandler) }
+        else if identifier == NativeBackgroundBackupManager.sessionIdentifier { NativeBackgroundBackupManager.shared.reconnect(completionHandler) }
         else { completionHandler() }
     }
 

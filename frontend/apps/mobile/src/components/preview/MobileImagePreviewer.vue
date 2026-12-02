@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { cachedNodeThumbnail } from '@/lib/thumb-cache'
@@ -97,19 +97,89 @@ function seedThumbnail() {
   imageUrl.value = URL.createObjectURL(thumbnail)
   displayedQuality = 'thumbnail'
 }
+let isMounted = false
+let resolveMount: (() => void) | null = null
+const mountedPromise = new Promise<void>((resolve) => { resolveMount = resolve })
+onMounted(() => {
+  isMounted = true
+  resolveMount?.()
+  resolveMount = null
+})
+
+function isRenderableImageBlob(blob: Blob | null | undefined): blob is Blob {
+  if (!blob || blob.size === 0) return false
+  const type = (blob.type || '').toLowerCase()
+  if (type.startsWith('application/json') || type.startsWith('application/problem+json') || type.startsWith('text/')) {
+    return false
+  }
+  return true
+}
+
+async function decodeImageElement(element: HTMLImageElement, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return
+  try {
+    await element.decode()
+    if (element.naturalWidth > 0) return
+  } catch {
+    if (signal.aborted) return
+    if (element.complete && element.naturalWidth > 0) return
+  }
+  if (element.complete) {
+    if (element.naturalWidth > 0) return
+    throw new Error('图片解码失败')
+  }
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      element.removeEventListener('load', onLoad)
+      element.removeEventListener('error', onError)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onLoad = () => {
+      cleanup()
+      if (element.naturalWidth > 0) resolve()
+      else reject(new Error('图片解码失败'))
+    }
+    const onError = () => {
+      cleanup()
+      reject(new Error('图片解码失败'))
+    }
+    const onAbort = () => {
+      cleanup()
+      resolve()
+    }
+    element.addEventListener('load', onLoad, { once: true })
+    element.addEventListener('error', onError, { once: true })
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function onImageElementError(url: string) {
+  if (url === imageUrl.value) {
+    URL.revokeObjectURL(url)
+    imageUrl.value = null
+    displayedQuality = undefined
+  }
+}
+
 // Mount the next image as an invisible layer, decode the actual DOM element,
 // then keep the previous layer painted underneath for two compositor frames
 // after the new layer becomes visible so WebKit never flashes black on promotion.
 async function replaceImage(blob: Blob, seq: number, signal: AbortSignal) {
   if (seq !== loadSeq || signal.aborted) return false
+  if (!isRenderableImageBlob(blob)) throw new Error('图片数据无效')
+  if (!isMounted) {
+    await mountedPromise
+    if (seq !== loadSeq || signal.aborted) return false
+  }
   const url = URL.createObjectURL(blob)
   if (pendingUrl.value) URL.revokeObjectURL(pendingUrl.value)
   pendingUrl.value = url
   try {
     await nextTick()
+    if (seq !== loadSeq || signal.aborted || pendingUrl.value !== url) return false
     const element = stageRef.value?.querySelector<HTMLImageElement>('img[data-pending-image]')
     if (!element) throw new Error('图片渲染失败')
-    await element.decode()
+    await decodeImageElement(element, signal)
     if (seq !== loadSeq || signal.aborted || pendingUrl.value !== url) return false
     const previous = imageUrl.value
     clearRetiring()
@@ -313,25 +383,79 @@ async function loadImage(original = false) {
         cachedScreen = persistedScreen
       }
     }
-    const quality = original || cachedOriginal || !isJpeg(node) || node.size <= 512 * 1024 ? 'original' : 'screen'
+    let quality: 'original' | 'screen' = original || cachedOriginal || !isJpeg(node) || node.size <= 512 * 1024 ? 'original' : 'screen'
     let blob = cachedOriginal ?? (quality === 'screen' ? cachedScreen : undefined)
-    if (!blob) blob = quality === 'original'
-      ? await mobileDriveApi.imagePreview(node, version, abort.signal)
-      : await fetchScreen(node, version, abort.signal)
+    let fromCache = Boolean(blob)
+    if (blob && !isRenderableImageBlob(blob)) {
+      if (quality === 'original' && originalKey) {
+        originalImageCache.remove(originalKey)
+        void mobileMediaCache.remove('image', originalKey)
+      }
+      if (quality === 'screen' && screenKey) {
+        imagePreviewCache.remove(screenKey)
+        void mobileMediaCache.remove('image', screenKey)
+      }
+      blob = undefined
+      fromCache = false
+    }
+    const fetchFresh = async (targetQuality: 'original' | 'screen'): Promise<Blob> => {
+      if (targetQuality === 'original') {
+        return mobileDriveApi.imagePreview(node, version, abort.signal)
+      }
+      try {
+        const screenBlob = await fetchScreen(node, version, abort.signal)
+        if (isRenderableImageBlob(screenBlob)) return screenBlob
+      } catch (screenErr) {
+        if (stale()) throw screenErr
+        if (screenErr instanceof RequestError && [401, 403, 404].some(status => status === screenErr.httpStatus || status === screenErr.code)) {
+          throw screenErr
+        }
+      }
+      quality = 'original'
+      return mobileDriveApi.imagePreview(node, version, abort.signal)
+    }
+    if (!blob) blob = await fetchFresh(quality)
     if (stale()) return
-    // Cache immediately after the authorized transfer; leaving the page while
-    // its DOM image decodes must not discard the downloaded bytes.
-    if (allowed) {
-      if (quality === 'original' && originalKey && !cachedOriginal) {
+    let rendered = false
+    try {
+      rendered = await replaceImage(blob, seq, abort.signal)
+    } catch (decodeErr) {
+      if (stale()) return
+      if (fromCache) {
+        // Cached bytes failed to decode (e.g. stale/corrupt local cache) -> evict and retry from network.
+        if (quality === 'original' && originalKey) {
+          originalImageCache.remove(originalKey)
+          void mobileMediaCache.remove('image', originalKey)
+        }
+        if (quality === 'screen' && screenKey) {
+          imagePreviewCache.remove(screenKey)
+          void mobileMediaCache.remove('image', screenKey)
+        }
+        fromCache = false
+        blob = await fetchFresh(quality)
+        if (stale()) return
+        rendered = await replaceImage(blob, seq, abort.signal)
+      } else if (quality === 'screen') {
+        quality = 'original'
+        blob = await mobileDriveApi.imagePreview(node, version, abort.signal)
+        if (stale()) return
+        rendered = await replaceImage(blob, seq, abort.signal)
+      } else {
+        throw decodeErr
+      }
+    }
+    if (!rendered || stale()) return
+    // Cache only verified, successfully decoded image bytes.
+    if (allowed && !fromCache && isRenderableImageBlob(blob)) {
+      if (quality === 'original' && originalKey) {
         originalImageCache.set(originalKey, blob, originalGeneration)
         void mobileMediaCache.set('image', originalKey, blob)
       }
-      if (quality === 'screen' && screenKey && !cachedScreen) {
+      if (quality === 'screen' && screenKey) {
         imagePreviewCache.set(screenKey, blob, screenGeneration)
         void mobileMediaCache.set('image', screenKey, blob)
       }
     }
-    if (!await replaceImage(blob, seq, abort.signal) || stale()) return
     displayedQuality = quality
     originalReady.value = quality === 'original'
     liveInspectReady.value = true
@@ -378,6 +502,8 @@ watch(() => props.active, active => {
 
 onBeforeUnmount(() => {
   loadSeq += 1
+  resolveMount?.()
+  resolveMount = null
   imageAbort?.abort()
   prefetchAbort?.abort()
   clearTimeout(loadingTimer)
@@ -647,6 +773,7 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
           }"
           :style="imageStyle"
           draggable="false"
+          @error="onImageElementError(url)"
         />
     </div>
 

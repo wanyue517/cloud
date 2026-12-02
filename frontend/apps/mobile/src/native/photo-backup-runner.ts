@@ -1,13 +1,25 @@
 import { reactive } from 'vue'
 import { Network } from '@capacitor/network'
-import { getAccessToken } from '@repo/session/auth'
+import { getAccessToken, getRefreshToken, saveAccessToken, saveRefreshToken } from '@repo/session/auth'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import { accountBackupScope, prepareMobileAccount, updateBackupSettings } from '@/stores/account-settings'
 export { accountBackupScope } from '@/stores/account-settings'
 import { mobileDriveApi } from '@/api/drive'
 import { getServerOrigin } from './server-config'
 import { onAppStateChange } from './lifecycle'
-import { supportsNativeLivePhoto, listBackupAssets, readBackupStatus, uploadBackupAsset, beginNativeBackup, endNativeBackup, cancelNativeBackupTransfers, setBackupNotifications } from './live-photo'
+import {
+  supportsNativeLivePhoto,
+  listBackupAssets,
+  readBackupStatus,
+  uploadBackupAsset,
+  beginNativeBackup,
+  endNativeBackup,
+  cancelNativeBackupTransfers,
+  setBackupNotifications,
+  syncNativeBackupConfig,
+  drainNativeBackupCompletions,
+  clearNativeBackupConfig,
+} from './live-photo'
 import { listPendingBackupKeys, removeBackupJournal } from './backup-journal'
 import type { BackupAsset, BackupCursor } from './live-photo'
 import { failureRecord, globalBackupDelay, loadBackupFailures, priorityBackupKeys, saveBackupFailures } from './backup-schedule'
@@ -32,6 +44,61 @@ export function stopPhotoBackup() {
   if (supportsNativeLivePhoto()) void cancelNativeBackupTransfers().catch(() => {})
 }
 
+export async function syncNativeBackupSettings(includeLedger = true) {
+  if (!supportsNativeLivePhoto()) return
+  const token = getAccessToken()
+  if (!token) {
+    await clearNativeBackupConfig().catch(() => {})
+    return
+  }
+  const profile = await prepareMobileAccount().catch(() => null)
+  if (!profile) return
+  const scope = accountBackupScope(profile.id)
+  const config = loadPhotoBackupConfig(scope)
+  const ledgerScope = backupLedgerScope(scope, config.targetSpaceId, config.targetParentId)
+  const backedUpKeys = includeLedger && config.targetSpaceId ? [...loadBackedUpLedger(ledgerScope)] : undefined
+  await syncNativeBackupConfig({
+    enabled: config.enabled,
+    serverOrigin: getServerOrigin(),
+    targetSpaceId: config.targetSpaceId,
+    targetParentId: config.targetParentId || '0',
+    albums: config.selectedAlbums,
+    order: config.order,
+    conflictPolicy: config.conflictPolicy,
+    wifiOnly: config.wifiOnly,
+    chargingOnly: config.chargingOnly,
+    includeLocation: config.includeLocation,
+    notificationsEnabled: config.notificationsEnabled,
+    ledgerScope,
+    accessToken: token,
+    refreshToken: getRefreshToken() ?? '',
+    backedUpKeys,
+  }).catch(() => {})
+}
+
+async function mergeNativeBackgroundCompletions() {
+  if (!supportsNativeLivePhoto()) return
+  try {
+    const drained = await drainNativeBackupCompletions()
+    if (drained.accessToken) saveAccessToken(drained.accessToken)
+    if (drained.refreshToken) saveRefreshToken(drained.refreshToken)
+    const keys = [
+      ...(drained.completedKeys ?? []),
+      ...(drained.skippedKeys ?? []).map(skippedBackupKey),
+    ]
+    if (drained.ledgerScope && keys.length > 0) {
+      markBackedUpFingerprints(keys, drained.ledgerScope)
+      const profile = await prepareMobileAccount().catch(() => null)
+      if (profile && drained.uploadedCount > 0) {
+        updateBackupSettings({ lastRunAt: new Date().toISOString() }, accountBackupScope(profile.id))
+      }
+      backupRun.revision++
+    }
+  } catch {
+    // Best-effort sync from native background runner
+  }
+}
+
 export async function runPhotoBackup() {
   const token = getAccessToken()
   if (!active || !token || backupRun.running || Date.now() < retryAfter || !supportsNativeLivePhoto()) return
@@ -47,8 +114,10 @@ export async function runPhotoBackup() {
   try {
     const profile = await prepareMobileAccount()
     if (!profile || !sameSession()) return
+    await mergeNativeBackgroundCompletions()
     const scope = accountBackupScope(profile.id)
     const config = loadPhotoBackupConfig(scope)
+    void syncNativeBackupSettings(true)
     if (!config.enabled || !config.targetSpaceId || config.selectedAlbums.length === 0) return
     const allowed = async () => {
       if (!sameSession() || backgroundExpired) return false
@@ -106,6 +175,7 @@ export async function runPhotoBackup() {
         else uploaded++
         consecutiveFailures = 0
         backupRun.revision++
+        void syncNativeBackupSettings(true)
       } catch (error) {
         if (abort.signal.aborted || !sameSession()) return false
         failed++
@@ -171,10 +241,14 @@ export function startPhotoBackupRunner() {
   active = true
   const unsubscribe = onAppStateChange(value => {
     active = value
-    if (value) void runPhotoBackup()
+    if (value) {
+      void mergeNativeBackgroundCompletions().then(() => runPhotoBackup())
+    } else {
+      void syncNativeBackupSettings(true)
+    }
   })
-  const reset = () => { retryAfter = 0; resetBackupScan(); rescanRequested = false; void setBackupNotifications(false).catch(() => {}); stopPhotoBackup() }
-  const expired = () => { backgroundExpired = true; controller?.abort(); backupRun.message = '后台执行时间已结束，返回 App 后自动续传' }
+  const reset = () => { retryAfter = 0; resetBackupScan(); rescanRequested = false; void setBackupNotifications(false).catch(() => {}); void clearNativeBackupConfig().catch(() => {}); stopPhotoBackup() }
+  const expired = () => { backgroundExpired = true; controller?.abort(); backupRun.message = '已转入系统后台继续备份' }
   window.addEventListener('cloudlane-session-reset', reset)
   window.addEventListener('cloudlane-backup-expired', expired)
   const timer = setInterval(() => { if (active) void runPhotoBackup() }, 120_000)

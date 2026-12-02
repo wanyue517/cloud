@@ -23,6 +23,32 @@ interface LivePhotoBridge {
   backupEnd(options: { state: string }): Promise<void>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
+  backupSyncConfig(options: {
+    enabled: boolean
+    serverOrigin: string
+    targetSpaceId: string
+    targetParentId: string
+    albums: string[]
+    order: BackupOrder
+    conflictPolicy: BackupConflict
+    wifiOnly: boolean
+    chargingOnly: boolean
+    includeLocation: boolean
+    notificationsEnabled: boolean
+    ledgerScope: string
+    accessToken: string
+    refreshToken: string
+    backedUpKeys?: string[]
+  }): Promise<void>
+  backupDrainCompleted(): Promise<{
+    ledgerScope: string
+    completedKeys: string[]
+    skippedKeys: string[]
+    uploadedCount: number
+    accessToken?: string
+    refreshToken?: string
+  }>
+  backupClearConfig(): Promise<void>
   backupStatus(): Promise<{ authorized: boolean; charging: boolean }>
   backupAlbums(): Promise<{ albums: BackupAlbum[]; limited: boolean }>
   backupList(options: { albums: string[]; order: BackupOrder; cursor?: BackupCursor; pendingKeys?: string[]; limit: number }): Promise<BackupPage>
@@ -298,6 +324,15 @@ export function setBackupNotifications(enabled: boolean) { return bridge.backupS
 export function beginNativeBackup(notificationsEnabled: boolean) { return bridge.backupBegin({ notificationsEnabled }) }
 export function endNativeBackup(state: string) { return bridge.backupEnd({ state }) }
 export function cancelNativeBackupTransfers() { return bridge.backupCancelTransfers() }
+export function syncNativeBackupConfig(options: Parameters<LivePhotoBridge['backupSyncConfig']>[0]) {
+  return bridge.backupSyncConfig(options)
+}
+export function drainNativeBackupCompletions() {
+  return bridge.backupDrainCompleted()
+}
+export function clearNativeBackupConfig() {
+  return bridge.backupClearConfig()
+}
 export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH', includeLocation = false): Promise<'backed-up' | 'skipped'> {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true

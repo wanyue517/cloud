@@ -40,6 +40,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         wasBackgrounded = true
         recoveryReloadAttempted = false
         BackupBackgroundTransfer.shared.enteredBackground()
+        NativeBackgroundBackupManager.shared.handleEnteredBackground()
         coverWindow()
         (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
     }
@@ -51,6 +52,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         // The web layer must first render any startup/vault lock, then acknowledge.
         inForeground = true
+        NativeBackgroundBackupManager.shared.handleBecameActive()
         privacyGeneration += 1
         notifyWebActive(generation: privacyGeneration, attempt: 0)
     }

@@ -3,7 +3,7 @@ import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { backupSettings, prepareMobileAccount, updateBackupSettings } from '@/stores/account-settings'
 import { Network } from '@capacitor/network'
-import { backupRun, resetBackupScan, restartPhotoBackup, runPhotoBackup, stopPhotoBackup } from '@/native/photo-backup-runner'
+import { backupRun, resetBackupScan, restartPhotoBackup, runPhotoBackup, stopPhotoBackup, syncNativeBackupSettings } from '@/native/photo-backup-runner'
 import { readBackupStatus, listBackupAlbums, type BackupAlbum, requestBackupPermission, requestBackupNotifications, setBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
@@ -104,6 +104,7 @@ function updateConfig(patch: Partial<typeof config.value>) {
   if (!scope.value) return
   updateBackupSettings(patch, scope.value)
   refreshLedger()
+  void syncNativeBackupSettings(true)
   if (patch.enabled === false) stopPhotoBackup()
   if (patch.includeLocation !== undefined || patch.conflictPolicy !== undefined || patch.order !== undefined || patch.selectedAlbums !== undefined || patch.targetSpaceId !== undefined || patch.targetParentId !== undefined) restartPhotoBackup()
 }
