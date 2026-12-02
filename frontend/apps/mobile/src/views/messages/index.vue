@@ -71,7 +71,7 @@ async function openMessage(msg: MessageItem) {
         description="共享邀请、系统公告与协作提醒会实时推送到这里"
       />
 
-      <div v-else class="m-record-list m-page pb-16">
+      <div v-else class="m-record-list m-page pt-3 pb-16">
         <button
           v-for="msg in messagesState.items"
           :key="msg.id"
