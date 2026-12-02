@@ -15,6 +15,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 
 /**
@@ -97,6 +98,14 @@ public class GlobalExceptionHandler {
         errorReportService.record(req, 400, 400, "请求参数校验失败", e);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(R.fail(400, "请求参数校验失败"));
+    }
+
+    @ExceptionHandler(AsyncRequestTimeoutException.class)
+    public ResponseEntity<Void> handleAsyncTimeout(AsyncRequestTimeoutException e, HttpServletRequest req) {
+        // SSE / long-lived async connections naturally expire after their configured TTL;
+        // clients reconnect automatically, so do not log as HTTP 500 or pollute sys_error_report.
+        log.debug("异步长连接自然超时断开 path={}", req != null ? req.getRequestURI() : "");
+        return ResponseEntity.noContent().build();
     }
 
     @ExceptionHandler(Exception.class)

@@ -22,7 +22,10 @@ public class MessageEventHub {
             if (list.isEmpty()) emitters.remove(userId, list);
         };
         emitter.onCompletion(cleanup);
-        emitter.onTimeout(cleanup);
+        emitter.onTimeout(() -> {
+            cleanup.run();
+            emitter.complete();
+        });
         emitter.onError(ex -> cleanup.run());
         try {
             emitter.send(SseEmitter.event().name("connected").data(Map.of("ok", true)));
