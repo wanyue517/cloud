@@ -122,18 +122,18 @@ watch([mode, prefix, suffix, find, replace, template, startNumber, keepExtension
 
       <div v-if="mode === 'PREFIX'" class="space-y-1 text-xs">
         <span>前缀文本</span>
-        <Input v-model="prefix" placeholder="例如 2026_" />
+        <Input v-model="prefix" placeholder="输入要添加的前缀" />
       </div>
       <div v-else-if="mode === 'SUFFIX'" class="space-y-1 text-xs">
         <span>后缀文本</span>
-        <Input v-model="suffix" placeholder="例如 _final" />
+        <Input v-model="suffix" placeholder="输入要添加的后缀" />
       </div>
       <div v-else-if="mode === 'REPLACE'" class="grid gap-3 md:grid-cols-2 text-xs">
         <label class="space-y-1"><span>查找内容</span><Input v-model="find" placeholder="旧关键词" /></label>
         <label class="space-y-1"><span>替换为</span><Input v-model="replace" placeholder="新关键词" /></label>
       </div>
       <div v-else class="grid gap-3 md:grid-cols-2 text-xs">
-        <label class="space-y-1"><span>名称模板（{n} 表示序号）</span><Input v-model="template" placeholder="项目资料_{n}" /></label>
+        <label class="space-y-1"><span>名称模板（{n} 表示序号）</span><Input v-model="template" placeholder="输入名称模板（{n} 代表序号）" /></label>
         <label class="space-y-1"><span>起始编号</span><Input v-model="startNumber" type="number" min="0" /></label>
       </div>
 

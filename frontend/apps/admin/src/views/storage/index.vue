@@ -521,33 +521,33 @@ onMounted(() => { void load() })
 
           <label class="block space-y-1.5 text-sm">
             <span>实例名称</span>
-            <Input v-model="formName" aria-label="实例名称" placeholder="例如：MinIO 归档桶 / 本地数据盘" :disabled="saving || formTesting" />
+            <Input v-model="formName" aria-label="实例名称" placeholder="请输入存储实例名称" :disabled="saving || formTesting" />
           </label>
 
           <label v-if="formProvider === 'LOCAL'" class="block space-y-1.5 text-sm">
             <span>目录路径</span>
-            <Input v-model="formRootPath" aria-label="目录路径" placeholder="data/objects-extra" :disabled="saving || formTesting" />
+            <Input v-model="formRootPath" aria-label="目录路径" placeholder="请输入本地存储目录路径" :disabled="saving || formTesting" />
           </label>
 
           <template v-else-if="formProvider === 'S3'">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="block space-y-1 text-sm">
                 <span>Endpoint</span>
-                <Input v-model="formEndpoint" placeholder="https://s3.example.com 或 http://127.0.0.1:9000" :disabled="saving || formTesting" />
+                <Input v-model="formEndpoint" placeholder="请输入对象存储访问地址（Endpoint）" :disabled="saving || formTesting" />
               </label>
               <label class="block space-y-1 text-sm">
                 <span>Bucket</span>
-                <Input v-model="formBucket" placeholder="cloudlane" :disabled="saving || formTesting" />
+                <Input v-model="formBucket" placeholder="请输入存储桶名称（Bucket）" :disabled="saving || formTesting" />
               </label>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="block space-y-1 text-sm">
                 <span>Region</span>
-                <Input v-model="formRegion" placeholder="us-east-1" :disabled="saving || formTesting" />
+                <Input v-model="formRegion" placeholder="请输入区域标识（Region）" :disabled="saving || formTesting" />
               </label>
               <label class="block space-y-1 text-sm">
                 <span>Access Key</span>
-                <Input v-model="formAccessKey" placeholder="AKIA..." :disabled="saving || formTesting" />
+                <Input v-model="formAccessKey" placeholder="请输入 Access Key" :disabled="saving || formTesting" />
               </label>
             </div>
             <label class="block space-y-1 text-sm">

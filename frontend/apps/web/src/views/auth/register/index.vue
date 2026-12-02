@@ -146,7 +146,7 @@ watch(() => form.values.email?.trim().toLowerCase(), (email, previous) => {
                   v-bind="componentField"
                   type="email"
                   autocomplete="email"
-                  placeholder="name@example.com"
+                  placeholder="请输入邮箱地址"
                   class="h-11 rounded-lg"
               />
             </FormControl>

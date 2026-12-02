@@ -145,7 +145,7 @@ onMounted(() => { void load() })
         </div>
         <label class="block space-y-1 text-sm">
           <span>禁止上传的文件后缀黑名单（逗号分隔，留空不限制）</span>
-          <Input v-model="form.blockedExtensions" placeholder="例如：exe,bat,cmd,sh" :disabled="saving" />
+          <Input v-model="form.blockedExtensions" placeholder="多个后缀用英文逗号分隔" :disabled="saving" />
         </label>
       </section>
 

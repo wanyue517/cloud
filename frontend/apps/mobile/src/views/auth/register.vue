@@ -134,7 +134,7 @@ async function handleSubmit() {
             inputmode="email"
             autocomplete="email"
             autocapitalize="off"
-            placeholder="name@example.com"
+            placeholder="请输入邮箱地址"
             class="flex-1 min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
             @input="fieldErrors.email = ''"
           />

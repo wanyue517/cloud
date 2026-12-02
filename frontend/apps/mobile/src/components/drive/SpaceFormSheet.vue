@@ -167,7 +167,7 @@ async function handleDelete() {
           v-model="form.name"
           type="text"
           maxlength="64"
-          placeholder="例如：工作资料、项目协作"
+          placeholder="请输入空间名称"
           class="w-full h-11 rounded-xl border border-input bg-background px-3 text-sm text-foreground outline-none"
         />
       </div>

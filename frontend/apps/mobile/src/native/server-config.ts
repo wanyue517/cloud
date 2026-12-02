@@ -15,7 +15,7 @@ export function normalizeServerOrigin(raw: string): string {
   try {
     parsed = new URL(withProto)
   } catch {
-    throw new Error('服务器地址格式无效，请输入如 https://cloud.example.com 或 http://192.168.1.10:8000')
+    throw new Error('服务器地址格式无效，请输入以 http:// 或 https:// 开头的完整地址')
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('仅支持 http:// 或 https:// 协议')

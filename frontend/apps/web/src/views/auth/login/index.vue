@@ -194,7 +194,7 @@ onBeforeUnmount(() => { stopQrPolling() })
                   v-bind="componentField"
                   type="email"
                   autocomplete="username"
-                  placeholder="name@example.com"
+                  placeholder="请输入邮箱地址"
                   class="h-11 rounded-lg"
                 />
               </FormControl>

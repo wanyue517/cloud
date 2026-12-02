@@ -210,7 +210,7 @@ onMounted(() => { void load() })
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <label class="sm:col-span-2 block space-y-1 text-sm">
             <span>SMTP 主机</span>
-            <Input v-model="form.smtpHost" placeholder="smtp.example.com" :disabled="loading || savingAuth" />
+            <Input v-model="form.smtpHost" placeholder="请输入 SMTP 服务器地址" :disabled="loading || savingAuth" />
           </label>
           <label class="block space-y-1 text-sm">
             <span>端口</span>
@@ -221,11 +221,11 @@ onMounted(() => { void load() })
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label class="block space-y-1 text-sm">
             <span>发信账号</span>
-            <Input v-model="form.smtpUsername" placeholder="noreply@example.com" :disabled="loading || savingAuth" />
+            <Input v-model="form.smtpUsername" placeholder="请输入发件账号或邮箱" :disabled="loading || savingAuth" />
           </label>
           <label class="block space-y-1 text-sm">
             <span>发件人地址 (From)</span>
-            <Input v-model="form.smtpFrom" placeholder="Cloudlane <noreply@example.com>" :disabled="loading || savingAuth" />
+            <Input v-model="form.smtpFrom" placeholder="请输入发件人显示名称与邮箱" :disabled="loading || savingAuth" />
           </label>
         </div>
 

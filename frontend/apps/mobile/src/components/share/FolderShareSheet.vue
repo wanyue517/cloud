@@ -81,7 +81,7 @@ async function submit() {
         <input
           v-model="target"
           type="text"
-          placeholder="例如 user@example.com"
+          placeholder="请输入对方邮箱或用户 ID"
           class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none"
         />
       </div>

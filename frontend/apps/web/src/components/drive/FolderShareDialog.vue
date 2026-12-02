@@ -45,7 +45,7 @@ async function submit() {
       <form class="space-y-3" @submit.prevent="submit">
         <label class="block space-y-1 text-sm">
           <span>目标用户（邮箱或 ID）</span>
-          <Input v-model="target" placeholder="user@example.com" :disabled="busy" />
+          <Input v-model="target" placeholder="请输入对方邮箱或用户 ID" :disabled="busy" />
         </label>
         <div class="block space-y-1 text-sm">
           <span>访问权限</span>

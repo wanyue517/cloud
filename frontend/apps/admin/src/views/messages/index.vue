@@ -118,15 +118,15 @@ onMounted(() => { void load() })
         </div>
         <label v-if="scope === 'DIRECT'" class="block space-y-1 text-xs">
           <span>目标用户（邮箱或 ID）</span>
-          <Input v-model="target" placeholder="user@example.com" />
+          <Input v-model="target" placeholder="请输入接收人邮箱或用户 ID" />
         </label>
         <label class="block space-y-1 text-xs">
           <span>消息标题</span>
-          <Input v-model="title" placeholder="例如：系统升级公告" />
+          <Input v-model="title" placeholder="请输入通知标题" />
         </label>
         <label class="block space-y-1 text-xs">
           <span>点击跳转路径（可选）</span>
-          <Input v-model="actionUrl" placeholder="/app" />
+          <Input v-model="actionUrl" placeholder="可选，点击通知后跳转的站内路径" />
         </label>
       </div>
       <label class="block space-y-1 text-xs">

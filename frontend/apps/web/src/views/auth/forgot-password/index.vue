@@ -113,7 +113,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
         <fieldset :disabled="submitting" class="space-y-4">
           <label class="block space-y-1.5 text-sm">
             <span>邮箱地址</span>
-            <Input v-model="email" type="email" autocomplete="email" placeholder="name@example.com" class="h-11 rounded-lg" />
+            <Input v-model="email" type="email" autocomplete="email" placeholder="请输入邮箱地址" class="h-11 rounded-lg" />
           </label>
 
           <label class="block space-y-1.5 text-sm">

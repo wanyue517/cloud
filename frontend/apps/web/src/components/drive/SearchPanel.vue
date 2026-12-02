@@ -174,7 +174,7 @@ onBeforeUnmount(() => {
           aria-label="选择搜索空间"
           :options="spaces.map(s => ({ value: s.id, label: s.name }))"
         />
-        <Input v-model="extension" class="w-24 shrink-0 text-xs" placeholder="后缀 如 md" aria-label="文件后缀" />
+        <Input v-model="extension" class="w-24 shrink-0 text-xs" placeholder="文件后缀" aria-label="文件后缀" />
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-1">

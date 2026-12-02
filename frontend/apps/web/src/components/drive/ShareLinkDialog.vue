@@ -122,7 +122,7 @@ async function copyLink() {
         <label class="block space-y-1 text-sm">
           <span>提取码（可选，留空表示免密访问）</span>
           <div class="flex items-center gap-2">
-            <Input v-model="password" maxlength="16" placeholder="例如 8899" :disabled="busy" />
+            <Input v-model="password" maxlength="16" placeholder="留空则无需提取码" :disabled="busy" />
             <Button type="button" variant="outline" size="sm" class="shrink-0" :disabled="busy" @click="generateRandomCode">
               <Dices :size="14" /> 随机生成
             </Button>

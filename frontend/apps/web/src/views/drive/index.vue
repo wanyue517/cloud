@@ -1847,7 +1847,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
           </div>
           <label class="block space-y-1.5 text-sm">
             <span>空间名称</span>
-            <Input v-model="createSpaceName" placeholder="例如：工作资料 / 家庭相册" :disabled="createSpaceBusy" />
+            <Input v-model="createSpaceName" placeholder="请输入空间名称" :disabled="createSpaceBusy" />
           </label>
           <label class="block space-y-1.5 text-sm">
             <span>空间简介（可选）</span>

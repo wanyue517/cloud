@@ -118,7 +118,7 @@ async function handleReset() {
               type="url"
               inputmode="url"
               autocomplete="url"
-              placeholder="例如：https://cloud.example.com 或 http://192.168.1.10:8000"
+              placeholder="请输入服务器地址（http:// 或 https://）"
               class="w-full h-12 rounded-2xl border border-input bg-muted/40 pl-9 pr-3 text-sm text-foreground outline-none"
             />
           </div>
