@@ -16,7 +16,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  CornerLeftUp,
   Download,
   Eye,
   EyeOff,
@@ -81,6 +80,7 @@ import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
+import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import SortSheet from '@/components/drive/SortSheet.vue'
 import SpaceFormSheet from '@/components/drive/SpaceFormSheet.vue'
@@ -1511,9 +1511,7 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.enter.self.prevent="goParentFolder"
             @keydown.space.self.prevent="goParentFolder"
           >
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 text-muted-foreground">
-              <CornerLeftUp :size="20" :stroke-width="2.2" />
-            </span>
+            <ParentFolderIcon variant="list" />
             <div class="flex-1 min-w-0">
               <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
               <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
@@ -1580,7 +1578,7 @@ async function confirmTrashNode(node: DriveNode) {
         <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
           <div
             v-if="routeFolderId !== '0'"
-            class="file-grid-card flex flex-col overflow-hidden rounded-2xl border border-border/60 bg-card select-none active:bg-accent/50"
+            class="file-grid-card flex flex-col overflow-hidden rounded-2xl border border-transparent bg-transparent select-none active:opacity-80"
             role="button"
             tabindex="0"
             aria-label="返回上一级"
@@ -1588,8 +1586,8 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.enter.self.prevent="goParentFolder"
             @keydown.space.self.prevent="goParentFolder"
           >
-            <div class="flex w-full items-center justify-center bg-muted/45 text-muted-foreground" style="aspect-ratio: 4/3">
-              <CornerLeftUp :size="26" :stroke-width="2.2" />
+            <div class="flex w-full items-center justify-center" style="aspect-ratio: 4/3">
+              <ParentFolderIcon variant="grid" />
             </div>
             <div class="flex items-center gap-1 px-2.5 pb-2 pt-1.5 text-center">
               <div class="min-w-0 flex-1">

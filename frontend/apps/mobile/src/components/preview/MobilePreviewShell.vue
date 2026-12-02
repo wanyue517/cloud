@@ -520,7 +520,7 @@ function onMediaStart(e: TouchEvent) {
   }
   const target = e.target as Element | null
   if (!isMedia.value || !stage.value || target?.closest('button,a,input,select,textarea,[role="button"],[data-media-no-swipe]')) return
-  if (previewKind.value === 'video' && (!videoPreviewer.value?.canPage() || !(prevMedia.value || nextMedia.value))) return
+  if (previewKind.value === 'video' && !videoPreviewer.value?.canPage()) return
   if (previewKind.value === 'image' && !imagePreviewer.value?.canPage()) return
   const t = e.touches[0]!
   const w = stage.value.clientWidth || stageWidth.value
@@ -554,7 +554,7 @@ function onMediaMove(e: TouchEvent) {
   if (!touch.axis) {
     if (previewKind.value === 'image' && !imagePreviewer.value?.canPage()) { touch = undefined; return }
     if (previewKind.value === 'video' && !videoPreviewer.value?.canPage()) { touch = undefined; return }
-    touch.axis = mediaDragAxis(dx, dy, previewKind.value === 'image')
+    touch.axis = mediaDragAxis(dx, dy, isMedia.value)
     if (touch.axis === 'horizontal' || touch.axis === 'dismiss') {
       touch.lockX = dx
       touch.lockY = dy

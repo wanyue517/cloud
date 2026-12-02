@@ -12,7 +12,6 @@ import { canWriteInRole } from '@repo/drive-core/categories'
 import {
   ChevronDown,
   ChevronRight,
-  CornerLeftUp,
   Eye,
   Fingerprint,
   FolderPlus,
@@ -55,6 +54,7 @@ import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import VersionsSheet from '@/components/drive/VersionsSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
+import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
@@ -753,9 +753,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
                 @click="goPrivateParent"
                 @keydown.enter.self.prevent="goPrivateParent"
               >
-                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 text-muted-foreground">
-                  <CornerLeftUp :size="20" :stroke-width="2.2" />
-                </span>
+                <ParentFolderIcon variant="list" />
                 <div class="flex-1 min-w-0">
                   <p class="m-record-title truncate text-foreground">返回上一级</p>
                   <p class="text-xs text-muted-foreground mt-0.5">回到上一层目录</p>
@@ -791,13 +789,13 @@ function previewHiddenItem(item: PrivateNodeItem) {
                 v-if="currentFolderId !== '0'"
                 role="button"
                 tabindex="0"
-                class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/60 bg-card text-left"
+                class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border border-transparent bg-transparent text-left"
                 aria-label="返回上一级"
                 @click="goPrivateParent"
                 @keydown.enter.self.prevent="goPrivateParent"
               >
-                <div class="flex w-full items-center justify-center bg-muted/45 text-muted-foreground" style="aspect-ratio: 4/3">
-                  <CornerLeftUp :size="26" :stroke-width="2.2" />
+                <div class="flex w-full items-center justify-center" style="aspect-ratio: 4/3">
+                  <ParentFolderIcon variant="grid" />
                 </div>
                 <div class="w-full min-w-0 px-2.5 pb-2 pt-1.5 text-center">
                   <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
