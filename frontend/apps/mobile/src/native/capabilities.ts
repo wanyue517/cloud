@@ -22,7 +22,7 @@ export interface MobileCapabilities {
   readonly photoAutoBackup: boolean
   /** 原生沙箱离线缓存与无网阅读（M042） */
   readonly offlineCache: boolean
-  /** 系统级「分享到 Cloudlane」接收（M043） */
+  /** 系统级「分享到 挽月云盘」接收（M043） */
   readonly nativeShareReceive: boolean
   /** 调用系统其他 App 打开文件（M043） */
   readonly openWithExternalApp: boolean

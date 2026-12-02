@@ -102,13 +102,13 @@ export async function checkBiometricAvailability(): Promise<BiometricAvailabilit
 /**
  * 触发生物识别验证；失败或用户取消时返回 { ok: false, cancelled }，由调用方平滑降级到密码输入。
  */
-export async function authenticateBiometric(reason = '验证身份以继续使用 Cloudlane'): Promise<BiometricAuthResult> {
+export async function authenticateBiometric(reason = '验证身份以继续使用 挽月云盘'): Promise<BiometricAuthResult> {
   const nativePlugin = getCapacitorBiometricPlugin()
   if (nativePlugin) {
     try {
       await nativePlugin.verifyIdentity({
         reason,
-        title: 'Cloudlane 安全验证',
+        title: '挽月云盘 安全验证',
         useFallback: false,
       })
       return { ok: true }

@@ -66,9 +66,9 @@ public class OpenApiSpecBuilder {
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("openapi", "3.0.3");
         spec.put("info", Map.of(
-                "title", "Cloudlane API",
+                "title", "挽月云盘 API",
                 "version", "1.0.0",
-                "description", "Cloudlane 个人云端网盘 REST API 契约（自动由 Spring MVC 控制器导出）"
+                "description", "挽月云盘 个人云端网盘 REST API 契约（自动由 Spring MVC 控制器导出）"
         ));
         spec.put("paths", paths);
         spec.put("components", Map.of("schemas", schemas));

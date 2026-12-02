@@ -31,7 +31,7 @@ public class EmailVerificationCodeSender implements VerificationCodeSender {
             case EMAIL_RESET_PASSWORD -> "重置密码";
             default -> throw new IllegalArgumentException("不支持的邮件验证码场景");
         };
-        mailService.sendText(from, target, "Cloudlane 邮箱验证码",
+        mailService.sendText(from, target, "挽月云盘 邮箱验证码",
                 "您正在" + purpose + "，验证码为：" + code + "。有效期 " + ttlSeconds
                         + " 秒。请勿向他人透露；如非本人操作，请忽略此邮件。");
     }

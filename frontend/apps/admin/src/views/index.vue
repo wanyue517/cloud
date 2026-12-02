@@ -19,7 +19,7 @@ onMounted(async () => { ready.value = true; await load() })
 </script>
 <template>
   <div v-if="ready" class="min-h-screen bg-muted/30 text-foreground">
-    <header class="border-b bg-background px-8 py-5 flex items-center justify-between"><h1 class="font-semibold text-xl">Cloudlane 管理后台</h1><div class="flex items-center gap-4"><div class="w-36"><ThemeSettings /></div><Button as-child variant="outline"><a href="/app">返回网盘</a></Button><Button variant="outline" @click="signOut">退出登录</Button></div></header>
+    <header class="border-b bg-background px-8 py-5 flex items-center justify-between"><h1 class="font-semibold text-xl">挽月云盘 管理后台</h1><div class="flex items-center gap-4"><div class="w-36"><ThemeSettings /></div><Button as-child variant="outline"><a href="/app">返回网盘</a></Button><Button variant="outline" @click="signOut">退出登录</Button></div></header>
     <main class="max-w-6xl mx-auto p-8 space-y-8">
       <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-4"><section v-for="(label, key) in { users: '用户', spaces: '空间', files: '文件', bytes: '物理存储（字节）' }" :key="key" class="rounded-xl border bg-card p-6"><p class="text-sm text-muted-foreground">{{ label }}</p><p class="text-3xl font-semibold mt-3">{{ (stats[key] || 0).toLocaleString() }}</p></section></div>

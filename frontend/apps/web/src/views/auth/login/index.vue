@@ -173,7 +173,7 @@ onBeforeUnmount(() => { stopQrPolling() })
         </div>
 
         <p class="text-xs text-muted-foreground">
-          打开手机端 Cloudlane「我的 → 扫一扫」扫描上方二维码
+          打开手机端 挽月云盘「我的 → 扫一扫」扫描上方二维码
         </p>
 
         <div v-if="qrId && qrStatus !== 'EXPIRED'" class="w-full rounded-lg bg-muted/60 px-3 py-2 text-xs">

@@ -52,7 +52,7 @@ async function onActive(event?: Event) {
 
 async function tryBiometricUnlock() {
   errorText.value = ''
-  const res = await authenticateBiometric('解锁 Cloudlane 应用')
+  const res = await authenticateBiometric('解锁 挽月云盘 应用')
   if (res.ok) {
     startupLocked.value = false
     password.value = ''
@@ -128,7 +128,7 @@ onBeforeUnmount(() => {
     aria-label="后台隐私保护遮罩"
   >
     <CloudIllustration kind="shield" class="size-24" />
-    <p class="mt-3 text-sm font-semibold text-foreground">Cloudlane 隐私保护中</p>
+    <p class="mt-3 text-sm font-semibold text-foreground">挽月云盘 隐私保护中</p>
   </div>
 
   <!-- 应用启动锁界面（生物识别优先，失败/取消平滑降级密码输入） -->
@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
     <div class="w-full max-w-xs space-y-5 text-center">
       <CloudIllustration kind="vault" class="mx-auto size-24" />
       <div class="space-y-1">
-        <h2 class="text-lg font-semibold text-foreground">Cloudlane 已锁定</h2>
+        <h2 class="text-lg font-semibold text-foreground">挽月云盘 已锁定</h2>
         <p class="text-xs text-muted-foreground">请验证身份以继续访问您的云端文件</p>
       </div>
 

@@ -1,4 +1,4 @@
-# Cloudlane 个人云端网盘系统
+# 挽月云盘
 
 基于 **Spring Boot 4.2 / Java 17 + MySQL 8 + Redis + Vue 3 + TypeScript + shadcn-vue** 构建的自托管个人云端网盘系统，P0/P1 全阶段（阶段 01–14，T008–T178）已全部完成并验收，完整台账见 [收工验收台账](docs/收工验收台账.md)。
 

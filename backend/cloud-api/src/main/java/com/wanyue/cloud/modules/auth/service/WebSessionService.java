@@ -188,8 +188,8 @@ public class WebSessionService {
 
     private static String defaultDeviceName(String clientType) {
         return switch (normalizeClientType(clientType)) {
-            case "IOS" -> "Cloudlane iOS";
-            case "ANDROID" -> "Cloudlane Android";
+            case "IOS" -> "挽月云盘 iOS";
+            case "ANDROID" -> "挽月云盘 Android";
             case "MOBILE_H5" -> "移动端浏览器";
             default -> "Web 浏览器";
         };

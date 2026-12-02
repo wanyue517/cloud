@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { Globe, RefreshCw, Save, Trash2, Upload } from '@lucide/vue'
+import { RefreshCw, Save, Trash2, Upload } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { Input } from '@repo/ui/input'
 import { Textarea } from '@repo/ui/textarea'
 import { request } from '@repo/session/request'
+import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 
 interface SiteSettings {
   siteName: string
@@ -14,7 +15,7 @@ interface SiteSettings {
 }
 
 const siteForm = reactive<SiteSettings>({
-  siteName: 'Cloudlane',
+  siteName: '挽月云盘',
   siteDescription: '个人云端工作台',
   siteLogoUrl: '',
   siteAnnouncement: '',
@@ -32,7 +33,7 @@ async function load() {
   error.value = ''
   try {
     const res = await request.get<SiteSettings>('/v1/admin/settings/site')
-    siteForm.siteName = res.siteName || 'Cloudlane'
+    siteForm.siteName = resolveSiteName(res.siteName)
     siteForm.siteDescription = res.siteDescription ?? '个人云端工作台'
     siteForm.siteLogoUrl = res.siteLogoUrl || ''
     siteForm.siteAnnouncement = res.siteAnnouncement || ''
@@ -114,11 +115,10 @@ onMounted(() => { void load() })
       <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-border">
         <div class="flex items-center gap-3 min-w-0">
           <div class="size-12 rounded-lg bg-primary/10 text-primary flex items-center justify-center overflow-hidden shrink-0 border border-border">
-            <img v-if="siteForm.siteLogoUrl" :src="siteForm.siteLogoUrl" alt="站点 Logo 预览" class="size-full object-contain" />
-            <Globe v-else class="size-6" />
+            <img :src="siteForm.siteLogoUrl || DEFAULT_LOGO_URL" alt="站点 Logo 预览" class="size-full object-contain" />
           </div>
           <div class="min-w-0">
-            <p class="font-medium truncate">{{ siteForm.siteName || 'Cloudlane' }}</p>
+            <p class="font-medium truncate">{{ siteForm.siteName || '挽月云盘' }}</p>
             <p class="text-xs text-muted-foreground">支持 PNG / JPG / WEBP / SVG / ICO，单图最大 5 MB</p>
           </div>
         </div>
@@ -135,7 +135,7 @@ onMounted(() => { void load() })
 
       <label class="block space-y-1.5 text-sm">
         <span class="font-medium">站点名称</span>
-        <Input v-model="siteForm.siteName" maxlength="80" placeholder="Cloudlane" :disabled="loading || saving" />
+        <Input v-model="siteForm.siteName" maxlength="80" placeholder="挽月云盘" :disabled="loading || saving" />
       </label>
 
       <label class="block space-y-1.5 text-sm">

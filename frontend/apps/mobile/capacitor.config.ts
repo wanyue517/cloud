@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'com.wanyue.cloudlane',
-  appName: 'Cloudlane',
+  appName: '挽月云盘',
   webDir: 'dist',
   ios: { contentInset: 'never', backgroundColor: '#f2f2f7' },
   backgroundColor: '#f2f2f7',

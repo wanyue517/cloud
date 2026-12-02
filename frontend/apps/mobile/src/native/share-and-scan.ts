@@ -12,7 +12,7 @@ export interface ScannedPageImage {
 }
 
 /**
- * 订阅系统级「分享到 Cloudlane」事件（Android ACTION_SEND / ACTION_SEND_MULTIPLE & iOS Share Extension）。
+ * 订阅系统级「分享到 挽月云盘」事件（Android ACTION_SEND / ACTION_SEND_MULTIPLE & iOS Share Extension）。
  */
 export function subscribeIncomingNativeShare(
   callback: (files: IncomingSharedFile[]) => void,

@@ -200,7 +200,7 @@ async function performUpload(
   progress: (message: string) => void,
   confirm: (bytes: number) => Promise<boolean> = async () => true,
 ): Promise<boolean> {
-  if (!supportsNativeLivePhoto()) throw new Error('请在支持实况的 Cloudlane iOS App 中使用')
+  if (!supportsNativeLivePhoto()) throw new Error('请在支持实况的 挽月云盘 iOS App 中使用')
   progress('正在从相册导出实况原件…')
   const selection = await bridge.pick()
   return uploadSelection(selection, spaceId, parentId, progress, confirm)
@@ -298,7 +298,7 @@ export async function saveNativeLivePhoto(node: DriveNode, versionId?: string): 
 }
 
 export async function saveNativeLivePhotoFromParts(load: () => Promise<{ photo: Blob; video: Blob }>): Promise<void> {
-  if (!supportsNativeLivePhoto()) throw new Error('请在 Cloudlane iOS App 中保存实况照片')
+  if (!supportsNativeLivePhoto()) throw new Error('请在 挽月云盘 iOS App 中保存实况照片')
   const sessionId = crypto.randomUUID()
   try {
     const { photo, video } = await load()

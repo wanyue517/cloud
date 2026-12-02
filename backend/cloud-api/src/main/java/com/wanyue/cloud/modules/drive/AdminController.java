@@ -544,7 +544,7 @@ public class AdminController {
     @GetMapping("/settings/site")
     public R<Map<String, Object>> siteSettings() {
         return R.ok(Map.of(
-                "siteName", readPolicy("site_name", "Cloudlane"),
+                "siteName", readPolicy("site_name", "挽月云盘"),
                 "siteDescription", readPolicy("site_description", "个人云端工作台"),
                 "siteLogoUrl", readPolicy("site_logo_url", ""),
                 "siteAnnouncement", readPolicy("site_announcement", "")));

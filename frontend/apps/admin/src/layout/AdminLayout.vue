@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import {
@@ -27,8 +28,8 @@ import { ADMIN_NAV_GROUPS, ADMIN_NAV_ITEMS } from './navigation'
 
 const route = useRoute()
 const isIslands = computed(() => theme.layoutStyle === 'islands')
-const siteName = ref('Cloudlane')
-const siteLogoUrl = ref('')
+const siteName = ref('挽月云盘')
+const siteLogoUrl = ref(DEFAULT_LOGO_URL)
 const sidebarCollapsed = ref(false)
 const mobileMenuOpen = ref(false)
 const signingOut = ref(false)
@@ -102,7 +103,7 @@ onMounted(() => {
   document.addEventListener('keydown', onKeydown)
   void request.get<{ siteName?: string; siteLogoUrl?: string }>('/v1/public/site-config')
     .then(res => {
-      if (res.siteName) siteName.value = res.siteName
+      if (res.siteName) siteName.value = resolveSiteName(res.siteName)
       if (res.siteLogoUrl) siteLogoUrl.value = res.siteLogoUrl
     })
     .catch(() => {})

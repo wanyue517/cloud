@@ -63,7 +63,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
             call.reject("设备生物识别不可用"); return
         }
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: call.getString("reason") ?? "验证 Cloudlane 身份") { success, error in
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: call.getString("reason") ?? "验证挽月云盘身份") { success, error in
             DispatchQueue.main.async {
                 if success { call.resolve() }
                 else { call.reject(error?.localizedDescription ?? "生物识别验证失败") }
@@ -698,7 +698,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             Task {
                 do {
                     let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-                    guard status == .authorized || status == .limited else { throw Self.failure("请在系统设置中允许 Cloudlane 添加照片") }
+                    guard status == .authorized || status == .limited else { throw Self.failure("请在系统设置中允许挽月云盘添加照片") }
                     let directory = try Self.directory(session)
                     let photo = try Self.checkedFile(directory, photoName)
                     let video = try Self.checkedFile(directory, videoName)
@@ -2178,7 +2178,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     private func notifyCompleted(config: NativeBackupConfig, count: Int) {
         guard config.notificationsEnabled, count > 0 else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Cloudlane · 后台备份完成"
+        content.title = "挽月云盘 · 后台备份完成"
         content.body = "已在后台自动备份 \(count) 项照片或视频。"
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: ["cloudlane-backup-state"])

@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { request } from '@repo/session/request'
+import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 
 export interface PublicOAuthProvider {
   providerCode: string
@@ -21,9 +22,9 @@ export interface PublicSiteConfig {
 }
 
 const state = reactive<PublicSiteConfig>({
-  siteName: 'Cloudlane',
+  siteName: '挽月云盘',
   siteDescription: '个人云端工作台',
-  siteLogoUrl: '',
+  siteLogoUrl: DEFAULT_LOGO_URL,
   siteAnnouncement: '',
   allowRegister: true,
   requireEmailVerify: true,
@@ -43,9 +44,9 @@ export function useSiteConfig() {
       inflight = request
         .get<Partial<PublicSiteConfig>>('/v1/public/site-config')
         .then(res => {
-          state.siteName = res.siteName || 'Cloudlane'
+          state.siteName = resolveSiteName(res.siteName)
           state.siteDescription = res.siteDescription ?? '个人云端工作台'
-          state.siteLogoUrl = res.siteLogoUrl || ''
+          state.siteLogoUrl = res.siteLogoUrl || DEFAULT_LOGO_URL
           state.siteAnnouncement = res.siteAnnouncement || ''
           state.allowRegister = res.allowRegister ?? true
           state.requireEmailVerify = res.requireEmailVerify ?? true

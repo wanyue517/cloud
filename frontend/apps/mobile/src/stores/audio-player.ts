@@ -89,7 +89,7 @@ function syncMediaSessionMetadata(track: AudioTrack) {
     if (typeof MediaMetadata !== 'undefined') {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.name,
-        artist: 'Cloudlane 云端音频',
+        artist: '挽月云盘 云端音频',
       })
     }
     navigator.mediaSession.setActionHandler('play', () => void togglePlayAudio(true))

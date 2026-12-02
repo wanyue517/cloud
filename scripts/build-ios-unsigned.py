@@ -59,7 +59,7 @@ def main():
         payload = Path(temporary) / 'Payload'
         payload.mkdir()
         shutil.copytree(application, payload / 'App.app', symlinks=True)
-        ipa = output / 'Cloudlane-unsigned.ipa'
+        ipa = output / 'Wanyue-unsigned.ipa'
         subprocess.run(['ditto', '-c', '-k', '--keepParent', str(payload), str(ipa)], check=True)
         print(f'Created {ipa}. Sign and install with Sideloadly on Windows; this IPA is not directly installable.')
 

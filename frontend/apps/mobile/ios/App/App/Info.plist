@@ -21,7 +21,7 @@
     <key>CFBundleLocalizations</key>
     <array><string>zh-Hans</string><string>en</string></array>
 	<key>CFBundleDisplayName</key>
-        <string>Cloudlane</string>
+        <string>挽月云盘</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -81,7 +81,7 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
     <key>NSFaceIDUsageDescription</key>
-    <string>使用面容 ID 验证 Cloudlane 应用身份。</string>
+    <string>使用面容 ID 验证 挽月云盘 应用身份。</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>processing</string>

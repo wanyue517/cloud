@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_LOGO_URL } from '@repo/ui/lib/brand'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { saveNativeLivePhotoFromParts, supportsNativeLivePhoto } from '@/native/live-photo'
 import { kPage } from 'konsta/vue'
@@ -14,7 +15,6 @@ import {
   List,
   FolderPlus,
   Lock,
-  Share2,
 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatDateTime, formatRelativeTime } from '@repo/drive-core/format'
@@ -296,10 +296,10 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 py-3 safe-top flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
         <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary shrink-0">
-          <Share2 :size="17" />
+          <img :src="DEFAULT_LOGO_URL" alt="挽月云盘" class="size-full rounded-xl object-contain" />
         </span>
         <div class="min-w-0">
-          <p class="text-sm font-semibold truncate text-foreground">Cloudlane 公开分享</p>
+          <p class="text-sm font-semibold truncate text-foreground">挽月云盘 公开分享</p>
           <p v-if="meta?.ownerName" class="text-xs text-muted-foreground truncate">
             来自 {{ meta.ownerName }}
           </p>

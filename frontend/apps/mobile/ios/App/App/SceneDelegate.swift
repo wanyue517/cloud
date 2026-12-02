@@ -18,9 +18,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let cover = UIView(frame: window.bounds)
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         cover.backgroundColor = .systemBackground
-        cover.accessibilityLabel = "Cloudlane 隐私保护"
+        cover.accessibilityLabel = "挽月云盘 隐私保护"
         let label = UILabel()
-        label.text = "Cloudlane"
+        label.text = "挽月云盘"
         label.font = .systemFont(ofSize: 26, weight: .semibold)
         label.textColor = .label
         label.translatesAutoresizingMaskIntoConstraints = false

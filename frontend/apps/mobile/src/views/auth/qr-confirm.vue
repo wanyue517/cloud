@@ -151,7 +151,7 @@ async function startCameraScan() {
     stopCamera()
     const name = (err as { name?: string }).name
     cameraError.value = name === 'NotAllowedError' || name === 'PermissionDeniedError'
-      ? '相机权限未开启，请在系统设置中允许 Cloudlane 使用相机后重试'
+      ? '相机权限未开启，请在系统设置中允许 挽月云盘 使用相机后重试'
       : '无法打开相机，请检查相机权限，或关闭正在使用相机的其他应用后重试'
   }
 }
@@ -190,7 +190,7 @@ async function confirmPcLogin() {
           <CheckCircle2 :size="30" />
         </span>
         <h2 class="text-base font-semibold text-foreground">PC 端已确认登录</h2>
-        <p class="text-xs text-muted-foreground">电脑浏览器将在 2 秒内自动进入 Cloudlane 网盘。</p>
+        <p class="text-xs text-muted-foreground">电脑浏览器将在 2 秒内自动进入 挽月云盘 网盘。</p>
         <IosButton block round type="primary" @click="router.replace('/home')">返回首页</IosButton>
       </div>
 
@@ -201,7 +201,7 @@ async function confirmPcLogin() {
       >
         <CloudIllustration kind="device" class="mx-auto size-24" />
         <div class="space-y-1">
-          <h2 class="text-base font-semibold text-foreground">确认登录 PC 端 Cloudlane？</h2>
+          <h2 class="text-base font-semibold text-foreground">确认登录 PC 端 挽月云盘？</h2>
           <p class="text-xs text-muted-foreground">请确认正在登录的电脑为您本人操作</p>
         </div>
 

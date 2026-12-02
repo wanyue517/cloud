@@ -2,8 +2,8 @@
   "openapi" : "3.0.3",
   "info" : {
     "version" : "1.0.0",
-    "title" : "Cloudlane API",
-    "description" : "Cloudlane 个人云端网盘 REST API 契约（自动由 Spring MVC 控制器导出）"
+    "title" : "挽月云盘 API",
+    "description" : "挽月云盘 个人云端网盘 REST API 契约（自动由 Spring MVC 控制器导出）"
   },
   "paths" : {
     "/api/v1/favorites" : {

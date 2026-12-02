@@ -50,7 +50,7 @@ async function handleTestConnection() {
       throw new Error(`服务器返回 HTTP ${resp.status}`)
     }
     const json = (await resp.json()) as { data?: { siteName?: string } }
-    const siteName = json?.data?.siteName || 'Cloudlane'
+    const siteName = json?.data?.siteName || '挽月云盘'
     testResult.value = { ok: true, text: `连接成功！已识别服务：${siteName}` }
   } catch (err) {
     testResult.value = {
@@ -100,13 +100,13 @@ async function handleReset() {
         <div class="flex items-center gap-2.5">
           <CloudIllustration kind="server" class="size-12" />
           <div class="min-w-0">
-            <h2 class="text-sm font-semibold text-foreground">自托管 Cloudlane 服务器</h2>
+            <h2 class="text-sm font-semibold text-foreground">自托管 挽月云盘 服务器</h2>
             <p class="text-xs text-muted-foreground">当前运行环境：{{ platformLabel }}</p>
           </div>
         </div>
 
         <p class="text-xs text-muted-foreground leading-relaxed">
-          输入您自托管部署的 Cloudlane 域名或局域网 IP（支持 HTTP 与 HTTPS）。Web H5 留空则默认连接当前同源服务。
+          输入您自托管部署的 挽月云盘 域名或局域网 IP（支持 HTTP 与 HTTPS）。Web H5 留空则默认连接当前同源服务。
         </p>
 
         <div class="space-y-1.5">

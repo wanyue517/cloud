@@ -48,9 +48,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: Cloudlane-iOS-unsigned
+          name: Wanyue-iOS-unsigned
           path: |
-            release-dist/ios/Cloudlane-unsigned.ipa
+            release-dist/ios/Wanyue-unsigned.ipa
             release-dist/ios/xcodebuild.log
           if-no-files-found: warn
           retention-days: 7

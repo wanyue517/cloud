@@ -83,7 +83,7 @@ function dismissPermanently() {
       <span v-if="showIosHint" class="text-foreground leading-snug">
         点击浏览器底部分享图标，选择「添加到主屏幕」获得独立应用体验
       </span>
-      <span v-else class="truncate text-foreground">将 Cloudlane 添加到主屏幕，打开更快捷</span>
+      <span v-else class="truncate text-foreground">将 挽月云盘 添加到主屏幕，打开更快捷</span>
     </div>
     <div class="flex items-center gap-1 shrink-0">
       <button

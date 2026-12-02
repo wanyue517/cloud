@@ -20,7 +20,7 @@ export function buildWechatShareText(params: {
   password?: string
   expiresAt?: string
 }): string {
-  const lines = [`我通过 Cloudlane 分享了「${params.name}」`, `链接：${params.url}`]
+  const lines = [`我通过 挽月云盘 分享了「${params.name}」`, `链接：${params.url}`]
   if (params.password) {
     lines.push(`提取码：${params.password}`)
   }

@@ -9,7 +9,7 @@ import { resolveServerAssetUrl } from '@/native/server-config'
 const route = useRoute()
 const router = useRouter()
 
-const title = computed(() => (typeof route.meta.title === 'string' ? route.meta.title : 'Cloudlane'))
+const title = computed(() => (typeof route.meta.title === 'string' ? route.meta.title : '挽月云盘'))
 const isTabRoute = computed(() => Boolean(route.meta.tab))
 
 function goBack() {

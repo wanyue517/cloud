@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_LOGO_URL } from '@repo/ui/lib/brand'
 import {
   Folder,
   House,
@@ -121,12 +122,12 @@ const isActive = (path: string) =>
     <!-- Logo -->
     <SidebarHeader>
       <div class="flex h-10 items-center gap-2 px-2">
-        <Folder class="size-5 shrink-0" />
+        <img :src="DEFAULT_LOGO_URL" alt="挽月云盘" class="size-7 shrink-0 rounded-lg object-contain" />
 
         <span
             class="truncate font-semibold group-data-[collapsible=icon]:hidden"
         >
-          Cloudlane
+          挽月云盘
         </span>
       </div>
     </SidebarHeader>

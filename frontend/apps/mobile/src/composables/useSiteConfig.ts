@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { request } from '@repo/session/request'
 import { resolveServerAssetUrl } from '@/native/server-config'
+import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 
 export interface PublicSiteConfig {
   siteName: string
@@ -9,8 +10,8 @@ export interface PublicSiteConfig {
 }
 
 export const siteConfig = reactive<PublicSiteConfig>({
-  siteName: 'Cloudlane',
-  siteLogoUrl: '',
+  siteName: '挽月云盘',
+  siteLogoUrl: DEFAULT_LOGO_URL,
   allowRegister: true,
 })
 
@@ -29,10 +30,10 @@ export async function loadSiteConfig(force = false): Promise<PublicSiteConfig> {
     })
     .then(data => {
       if (data?.siteName && data.siteName.trim()) {
-        siteConfig.siteName = data.siteName.trim()
+        siteConfig.siteName = resolveSiteName(data.siteName)
       }
       if (typeof data?.siteLogoUrl === 'string') {
-        siteConfig.siteLogoUrl = resolveServerAssetUrl(data.siteLogoUrl)
+        siteConfig.siteLogoUrl = data.siteLogoUrl.trim() ? resolveServerAssetUrl(data.siteLogoUrl) : DEFAULT_LOGO_URL
       }
       if (typeof data?.allowRegister === 'boolean') {
         siteConfig.allowRegister = data.allowRegister

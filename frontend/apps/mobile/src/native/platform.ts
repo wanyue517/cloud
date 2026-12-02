@@ -30,7 +30,7 @@ export function getSessionClientType(): ClientType {
 
 export function getDefaultDeviceName(): string {
   const p = getNativePlatform()
-  if (p === 'ios') return 'Cloudlane iOS App'
-  if (p === 'android') return 'Cloudlane Android App'
-  return 'Cloudlane 移动浏览器'
+  if (p === 'ios') return '挽月云盘 iOS App'
+  if (p === 'android') return '挽月云盘 Android App'
+  return '挽月云盘 移动浏览器'
 }

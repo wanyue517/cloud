@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import folderIllustration from "@/assets/illustrations/folder.svg"
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
@@ -25,8 +26,8 @@ import '@/styles/drive.css'
 const route = useRoute()
 const token = computed(() => String(route.params.token || ''))
 
-const siteName = ref('Cloudlane')
-const siteLogoUrl = ref('')
+const siteName = ref('挽月云盘')
+const siteLogoUrl = ref(DEFAULT_LOGO_URL)
 
 const loading = ref(true)
 const folderLoading = ref(false)
@@ -205,7 +206,7 @@ function downloadFile(nodeId?: string) {
 onMounted(() => {
   void request.get<{ siteName?: string; siteLogoUrl?: string }>('/v1/public/site-config', undefined, { silent: true })
     .then(res => {
-      if (res?.siteName) siteName.value = res.siteName
+      if (res?.siteName) siteName.value = resolveSiteName(res.siteName)
       if (res?.siteLogoUrl) siteLogoUrl.value = res.siteLogoUrl
     })
     .catch(() => {})

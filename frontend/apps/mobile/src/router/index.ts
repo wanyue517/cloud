@@ -252,9 +252,9 @@ router.afterEach((to, from, failure) => {
     void nextTick(() => { if (router.currentRoute.value.path === to.path) restorePageScroll(to.path) })
   }
   finishNavigation()
-  const title = typeof to.meta.title === 'string' ? to.meta.title : 'Cloudlane'
+  const title = typeof to.meta.title === 'string' ? to.meta.title : '挽月云盘'
   if (typeof document !== 'undefined') {
-    document.title = `${title} · Cloudlane`
+    document.title = `${title} · 挽月云盘`
   }
 })
 
