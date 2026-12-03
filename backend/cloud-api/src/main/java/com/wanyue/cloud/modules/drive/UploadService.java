@@ -94,8 +94,13 @@ public class UploadService {
         }
         int maxConcurrent = policy.uploadMaxConcurrentSessions();
         // Locking read observes concurrent creates even under MySQL REPEATABLE READ.
+        // Only count UPLOADING sessions that have been active within the last 15 minutes so
+        // orphaned/interrupted mobile backup sessions do not lock out uploads for the full 24h TTL.
         long active = db.queryForList(
-                "SELECT id FROM upload_session WHERE user_id=? AND status IN ('UPLOADING','QUEUED','PROCESSING') AND (expires_at>UTC_TIMESTAMP(3) OR status IN ('QUEUED','PROCESSING')) FOR UPDATE",
+                "SELECT id FROM upload_session WHERE user_id=? AND ("
+                        + "status IN ('QUEUED','PROCESSING') "
+                        + "OR (status='UPLOADING' AND expires_at>UTC_TIMESTAMP(3) AND COALESCE(last_activity_at, created_at)>DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE))"
+                        + ") FOR UPDATE",
                 user).size();
         drive.resolveNodeAccess(user, input.spaceId(), input.parentId(), true, true);
         // A confirmed duplicate or explicit skip does not consume a transfer slot.
@@ -146,8 +151,8 @@ public class UploadService {
         }
 
         db.update(
-                "INSERT INTO upload_session(id,user_id,space_id,storage_profile_id,parent_id,name,size_bytes,chunk_size,chunk_count,mime_type,expires_at) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR))",
+                "INSERT INTO upload_session(id,user_id,space_id,storage_profile_id,parent_id,name,size_bytes,chunk_size,chunk_count,mime_type,expires_at,last_activity_at) "
+                        + "VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR),UTC_TIMESTAMP(3))",
                 id, user, input.spaceId(), profileId, input.parentId(), input.name(), input.size(), chunkSize, count,
                 DriveService.safeMime(input.name()), ttlHours);
         db.update("UPDATE upload_session SET upload_mode=?,direct_concurrency=?,direct_url_ttl=?,direct_fallback=? WHERE id=?",

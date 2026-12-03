@@ -37,7 +37,7 @@ const queue = createUploadQueue(
     const fileId = await executeChunkedUpload(
       {
         getSession: (id, sig) => mobileDriveApi.getUploadSession(id, sig),
-        createSession: (payload, sig) => mobileDriveApi.createUploadSession(payload, sig, undefined, backup?.conflict),
+        createSession: (payload, sig, requestId) => mobileDriveApi.createUploadSession(payload, sig, requestId, backup?.conflict),
         uploadChunk: (id, idx, blob, name, onChunk, sig) =>
           mobileDriveApi.uploadChunk(id, idx, blob, name, onChunk, sig),
         completeSession: (id, sig) => mobileDriveApi.completeUploadSession(id, sig, undefined, backup?.conflict),

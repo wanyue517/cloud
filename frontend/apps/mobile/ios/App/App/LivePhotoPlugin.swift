@@ -1585,6 +1585,21 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private func deterministicRequestId(config: NativeBackupConfig, state: NativePendingUpload) -> String {
+        let seed = "\(config.targetSpaceId)|\(config.targetParentId)|\(state.assetKey)|\(state.currentRole)|\(state.fileName)|\(state.fileSize)|\(state.sha256)"
+        let hex = SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
+        let chars = Array(hex)
+        return "\(String(chars[0..<8]))-\(String(chars[8..<12]))-\(String(chars[12..<16]))-\(String(chars[16..<20]))-\(String(chars[20..<32]))"
+    }
+
+    private func cancelRemoteUpload(uploadId: String, config: NativeBackupConfig) {
+        guard !uploadId.isEmpty else { return }
+        Task { [weak self] in
+            guard let self = self else { return }
+            _ = try? await self.apiRequest(config: config, method: "DELETE", path: "/v1/uploads/\(uploadId)")
+        }
+    }
+
     private func prepareAndScheduleTrack(state: inout NativePendingUpload, config: NativeBackupConfig) async throws {
         let conflict = state.isLive ? "LIVE" : config.conflictPolicy
         let reqBody: [String: Any] = [
@@ -1595,13 +1610,25 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             "mimeType": state.mimeType,
             "expectedSha256": state.sha256
         ]
-        let session = try await apiRequest(
-            config: config,
-            method: "POST",
-            path: "/v1/uploads",
-            query: ["backupConflict": conflict],
-            jsonBody: reqBody
-        )
+        let reqId = deterministicRequestId(config: config, state: state)
+        let session: [String: Any]
+        do {
+            session = try await apiRequest(
+                config: config,
+                method: "POST",
+                path: "/v1/uploads",
+                query: ["backupConflict": conflict, "requestId": reqId],
+                jsonBody: reqBody
+            )
+        } catch let err as NSError where err.code == 404 || err.code == 410 {
+            session = try await apiRequest(
+                config: config,
+                method: "POST",
+                path: "/v1/uploads",
+                query: ["backupConflict": conflict, "requestId": UUID().uuidString.lowercased()],
+                jsonBody: reqBody
+            )
+        }
         let status = (session["status"] as? String) ?? ""
         if status == "SKIPPED" && !state.isLive {
             let currentUploaded = state.uploadedInRun
@@ -1842,6 +1869,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
             let ok = error == nil && (200..<300).contains(code)
             guard ok else {
+                let failedUploadId = state.uploadId
+                self.cancelRemoteUpload(uploadId: failedUploadId, config: config)
                 self.cleanupSessionDir(state.sessionDir)
                 self.clearPendingUpload()
                 self.consecutiveFailures += 1

@@ -22,6 +22,7 @@ export interface ChunkedUploadDeps {
   createSession: (
     payload: { spaceId: string; parentId: string; name: string; size: number; mimeType: string; expectedSha256?: string },
     signal?: AbortSignal,
+    requestId?: string,
   ) => Promise<UploadSessionLike>
   uploadChunk: (
     uploadId: string,
@@ -116,6 +117,8 @@ export function formatBatchOutcomeMessage(
   }
 }
 
+const pendingRequestIds = new Map<string, string>()
+
 export async function executeChunkedUpload(
   deps: ChunkedUploadDeps,
   params: ChunkedUploadParams,
@@ -124,6 +127,8 @@ export async function executeChunkedUpload(
   const effectiveName = params.name || file.name
   const storage = deps.storage
   const key = (params.backupScope ? 'backup:' + params.backupScope + ':' : '') + uploadResumeKey(spaceId, parentId, file, effectiveName)
+  const nextRequestId = () =>
+    typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : undefined
 
   let session: UploadSessionLike | undefined
   try {
@@ -142,17 +147,28 @@ export async function executeChunkedUpload(
       const sha =
         params.expectedSha256 ??
         (file instanceof Blob ? await computeFileSha256(file) : undefined)
-      session = await deps.createSession(
-        {
-          spaceId,
-          parentId,
-          name: effectiveName,
-          size: file.size,
-          mimeType: file.type || 'application/octet-stream',
-          ...(sha ? { expectedSha256: sha } : {}),
-        },
-        signal,
-      )
+      let requestId = pendingRequestIds.get(key)
+      if (!requestId) {
+        requestId = nextRequestId()
+        if (requestId) pendingRequestIds.set(key, requestId)
+      }
+      const payload = {
+        spaceId,
+        parentId,
+        name: effectiveName,
+        size: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        ...(sha ? { expectedSha256: sha } : {}),
+      }
+      try {
+        session = await deps.createSession(payload, signal, requestId)
+      } catch (err) {
+        const status = (err as { httpStatus?: number })?.httpStatus
+        if (!requestId || signal?.aborted || (status !== 404 && status !== 410)) throw err
+        requestId = nextRequestId()
+        if (requestId) pendingRequestIds.set(key, requestId)
+        session = await deps.createSession(payload, signal, requestId)
+      }
       try {
         storage?.setItem(key, session.id)
       } catch {
@@ -208,6 +224,7 @@ export async function executeChunkedUpload(
 
     try {
       storage?.removeItem(key)
+      pendingRequestIds.delete(key)
     } catch {
       // ignore storage errors
     }
@@ -216,6 +233,7 @@ export async function executeChunkedUpload(
     if (signal?.aborted && signal.reason === 'cancelled' && session && deps.cancelSession) {
       await deps.cancelSession(session.id)
       storage?.removeItem(key)
+      pendingRequestIds.delete(key)
     }
     throw error
   }
