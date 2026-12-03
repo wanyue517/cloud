@@ -122,7 +122,8 @@ class ShareLinkAndMessageTest {
                 .andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/public/shares/" + rawToken + "/thumbnail")
                         .header("X-Share-Password", "8899").param("nodeId", pubFileId))
-                .andExpect(status().isNotFound()); // Text files have no image thumbnail.
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("image/jpeg")); // Text files render a JPEG preview thumbnail.
         assertEquals(1, db.queryForObject("SELECT download_count FROM share_link WHERE id=?", Integer.class, Long.parseLong(linkId)));
 
         // Disable link -> immediately returns 404
