@@ -40,6 +40,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         wasBackgrounded = true
         recoveryReloadAttempted = false
         BackupBackgroundTransfer.shared.enteredBackground()
+        ManualUploadLease.shared.enteredBackground()
         NativeBackgroundBackupManager.shared.handleEnteredBackground()
         coverWindow()
         (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)

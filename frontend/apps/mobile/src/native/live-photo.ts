@@ -21,6 +21,8 @@ interface LivePhotoBridge {
   backupSetNotifications(options: { enabled: boolean }): Promise<void>
   backupBegin(options: { notificationsEnabled: boolean }): Promise<void>
   backupEnd(options: { state: string }): Promise<void>
+  uploadLeaseBegin(): Promise<void>
+  uploadLeaseEnd(): Promise<void>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
   backupSyncConfig(options: {
@@ -332,6 +334,14 @@ export function drainNativeBackupCompletions() {
 }
 export function clearNativeBackupConfig() {
   return bridge.backupClearConfig()
+}
+export function beginNativeUploadLease() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.uploadLeaseBegin()
+}
+export function endNativeUploadLease() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.uploadLeaseEnd()
 }
 export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH', includeLocation = false): Promise<'backed-up' | 'skipped'> {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')

@@ -38,6 +38,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupSyncConfig", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupDrainCompleted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupClearConfig", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "uploadLeaseBegin", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "uploadLeaseEnd", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
@@ -329,6 +331,22 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     @objc func backupClearConfig(_ call: CAPPluginCall) {
         NativeBackgroundBackupManager.shared.clearConfig()
         call.resolve()
+    }
+
+    @objc func uploadLeaseBegin(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            ManualUploadLease.shared.begin { [weak self] in
+                self?.bridge?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-upload-bg-expired'))", completionHandler: nil)
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func uploadLeaseEnd(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            ManualUploadLease.shared.end()
+            call.resolve()
+        }
     }
 
     private func backupAuthorized() -> Bool {
@@ -895,6 +913,53 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// Holds an iOS UIBackgroundTask lease while the user's manual upload queue has active tasks,
+/// allowing WKWebView chunked/direct uploads to keep running after switching to background.
+final class ManualUploadLease {
+    static let shared = ManualUploadLease()
+    private var lease: UIBackgroundTaskIdentifier = .invalid
+    private var active = false
+    private var onExpire: (() -> Void)?
+
+    func begin(expire: @escaping () -> Void) {
+        active = true
+        onExpire = expire
+        acquireLease()
+    }
+
+    func enteredBackground() {
+        guard active else { return }
+        acquireLease()
+    }
+
+    func end() {
+        active = false
+        onExpire = nil
+        releaseLease()
+    }
+
+    private func acquireLease() {
+        guard active, lease == .invalid else { return }
+        lease = UIApplication.shared.beginBackgroundTask(withName: "Cloudlane manual upload") { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let expire = self.onExpire
+                self.active = false
+                self.onExpire = nil
+                self.releaseLease()
+                expire?()
+            }
+        }
+    }
+
+    private func releaseLease() {
+        if lease != .invalid {
+            UIApplication.shared.endBackgroundTask(lease)
+            lease = .invalid
+        }
+    }
+}
+
 private final class CloudlaneVideoPlayerController: AVPlayerViewController {
     var onFinish: (([String: Any]) -> Void)?
     private var finished = false
@@ -1164,7 +1229,19 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private let refreshGroup = DispatchGroup()
+
+    private func readLatestSecret(account: String) -> String? {
+        if let mirrored = UserDefaults.standard.string(forKey: "CapacitorStorage.cloudlane.\(account)"), !mirrored.isEmpty {
+            return mirrored
+        }
+        return readSecret(account: account)
+    }
+
     func drainCompleted() -> [String: Any] {
+        // Wait briefly if a background refreshAccessToken() is currently in-flight so JS
+        // receives the rotated tokens instead of racing with the old refreshToken.
+        _ = refreshGroup.wait(timeout: .now() + 2.5)
         return workQueue.sync {
             let store = loadCompletedStore()
             let refreshed = UserDefaults.standard.bool(forKey: Self.tokenRefreshedKey)
@@ -1175,8 +1252,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 "uploadedCount": store?.uploadedCount ?? 0
             ]
             if refreshed {
-                if let access = readSecret(account: "accessToken"), !access.isEmpty { result["accessToken"] = access }
-                if let refresh = readSecret(account: "refreshToken"), !refresh.isEmpty { result["refreshToken"] = refresh }
+                if let access = readLatestSecret(account: "accessToken"), !access.isEmpty { result["accessToken"] = access }
+                if let refresh = readLatestSecret(account: "refreshToken"), !refresh.isEmpty { result["refreshToken"] = refresh }
                 UserDefaults.standard.set(false, forKey: Self.tokenRefreshedKey)
             }
             if let store = store, !store.completedKeys.isEmpty || !store.skippedKeys.isEmpty || store.uploadedCount > 0 {
@@ -1944,7 +2021,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         req.httpMethod = method
         req.allowsCellularAccess = !config.wifiOnly
         req.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
-        if let token = readSecret(account: "accessToken"), !token.isEmpty {
+        if let token = readLatestSecret(account: "accessToken"), !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         if let body = jsonBody {
@@ -1984,7 +2061,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     private func refreshAccessToken(config: NativeBackupConfig) async -> Bool {
-        guard let refresh = readSecret(account: "refreshToken"), !refresh.isEmpty,
+        refreshGroup.enter()
+        defer { refreshGroup.leave() }
+        guard let refresh = readLatestSecret(account: "refreshToken"), !refresh.isEmpty,
               let url = buildApiURL(config: config, path: "/v1/auth/refresh") else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -2001,14 +2080,15 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             return false
         }
         storeSecret(newAccess, account: "accessToken")
-        // Mirror rotated tokens into Capacitor Preferences (UserDefaults "CapacitorStorage.*")
-        // immediately so cold starts always hydrate the latest tokens even if the app was killed
-        // before JS drained the background runner.
+        // Mirror rotated tokens + monotonic timestamp into Capacitor Preferences
+        // (UserDefaults "CapacitorStorage.*") immediately so cold starts always pick the newest pair.
+        let nowMs = String(Int64(Date().timeIntervalSince1970 * 1000))
         UserDefaults.standard.set(newAccess, forKey: "CapacitorStorage.cloudlane.accessToken")
         if let newRefresh = payload["refreshToken"] as? String, !newRefresh.isEmpty {
             storeSecret(newRefresh, account: "refreshToken")
             UserDefaults.standard.set(newRefresh, forKey: "CapacitorStorage.cloudlane.refreshToken")
         }
+        UserDefaults.standard.set(nowMs, forKey: "CapacitorStorage.cloudlane.tokenUpdatedAt")
         UserDefaults.standard.set(true, forKey: Self.tokenRefreshedKey)
         return true
     }

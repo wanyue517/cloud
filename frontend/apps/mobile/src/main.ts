@@ -10,6 +10,7 @@ import { mobileLoginUrl, safeMobileReturnPath } from '@repo/session/navigation'
 import {
   buildApiBaseUrl,
   createNativeTokenStorage,
+  flushNativeTokenStorage,
   getDefaultDeviceName,
   getSessionClientType,
   hydrateNativeTokenStorage,
@@ -101,6 +102,7 @@ async function bootstrap() {
       storage: createNativeTokenStorage(),
       baseURL: buildApiBaseUrl(serverOrigin),
       syncTokensBeforeRefresh: isNativeApp() ? mergeNativeBackgroundCompletions : undefined,
+      flushTokensAfterRefresh: isNativeApp() ? flushNativeTokenStorage : undefined,
     },
   )
 

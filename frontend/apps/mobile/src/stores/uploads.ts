@@ -7,6 +7,8 @@ import type { BackupConflict } from '@/native/photo-backup'
 import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
 import { executeChunkedUpload } from '@/lib/upload-engine'
 import { setActiveUploadCount } from '@/stores/mobile-ui'
+import { onAppStateChange } from '@/native/lifecycle'
+import { beginNativeUploadLease, endNativeUploadLease } from '@/native/live-photo'
 
 export interface UploadCompleteEvent {
   spaceId: string
@@ -23,10 +25,25 @@ const backupOptions = new WeakMap<File, { conflict: BackupConflict; scope: strin
 export const uploadState = reactive<{
   items: UploadQueueItem[]
   offlinePausedIds: string[]
+  backgroundPausedIds: string[]
 }>({
   items: [],
   offlinePausedIds: [],
+  backgroundPausedIds: [],
 })
+
+let nativeUploadLeaseHeld = false
+let appInBackground = false
+
+function syncNativeUploadLease(activeCount: number) {
+  if (activeCount > 0 && !nativeUploadLeaseHeld) {
+    nativeUploadLeaseHeld = true
+    void beginNativeUploadLease().catch(() => { nativeUploadLeaseHeld = false })
+  } else if (activeCount === 0 && nativeUploadLeaseHeld) {
+    nativeUploadLeaseHeld = false
+    void endNativeUploadLease().catch(() => {})
+  }
+}
 
 const storage =
   typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null
@@ -71,9 +88,19 @@ const queue = createUploadQueue(
     }
   },
   items => {
+    const prevById = new Map(uploadState.items.map(i => [i.id, i.status]))
     uploadState.items = items
     const active = items.filter(i => i.status === 'uploading' || i.status === 'queued').length
     setActiveUploadCount(active)
+    syncNativeUploadLease(active)
+    if (appInBackground) {
+      const newlyErrored = items
+        .filter(i => i.status === 'error' && prevById.get(i.id) === 'uploading')
+        .map(i => i.id)
+      if (newlyErrored.length > 0) {
+        uploadState.backgroundPausedIds = Array.from(new Set([...uploadState.backgroundPausedIds, ...newlyErrored]))
+      }
+    }
   },
 )
 
@@ -136,11 +163,13 @@ export function pauseUploadTask(id: string) {
 
 export function resumeUploadTask(id: string) {
   uploadState.offlinePausedIds = uploadState.offlinePausedIds.filter(i => i !== id)
+  uploadState.backgroundPausedIds = uploadState.backgroundPausedIds.filter(i => i !== id)
   queue.resume(id)
 }
 
 export function cancelUploadTask(id: string) {
   uploadState.offlinePausedIds = uploadState.offlinePausedIds.filter(i => i !== id)
+  uploadState.backgroundPausedIds = uploadState.backgroundPausedIds.filter(i => i !== id)
   queue.cancel(id)
 }
 
@@ -180,6 +209,34 @@ export function initUploadNetworkBridge() {
   window.addEventListener('online', () => {
     if (uploadState.offlinePausedIds.length > 0) {
       showToast('网络已恢复，可点击底部胶囊一键续传')
+    }
+  })
+
+  // iOS background task lease expired while manual upload queue was still running:
+  // cleanly pause active tasks (preserving uploaded chunks) and auto-resume on foreground return.
+  window.addEventListener('cloudlane-upload-bg-expired', () => {
+    nativeUploadLeaseHeld = false
+    const running = uploadState.items
+      .filter(i => i.status === 'uploading' || i.status === 'queued')
+      .map(i => i.id)
+    if (running.length > 0) {
+      uploadState.backgroundPausedIds = Array.from(new Set([...uploadState.backgroundPausedIds, ...running]))
+      for (const id of running) queue.pause(id)
+    }
+  })
+
+  onAppStateChange(active => {
+    appInBackground = !active
+    if (!active) {
+      const runningCount = uploadState.items.filter(i => i.status === 'uploading' || i.status === 'queued').length
+      if (runningCount > 0) syncNativeUploadLease(runningCount)
+      return
+    }
+    // Returning to foreground: auto-resume any manual uploads paused or interrupted by background suspension.
+    if (uploadState.backgroundPausedIds.length > 0 && networkStatus.online) {
+      const ids = [...uploadState.backgroundPausedIds]
+      uploadState.backgroundPausedIds = []
+      for (const id of ids) queue.resume(id)
     }
   })
 }

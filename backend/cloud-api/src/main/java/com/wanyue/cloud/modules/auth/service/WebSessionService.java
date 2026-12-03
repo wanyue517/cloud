@@ -78,6 +78,7 @@ public class WebSessionService {
     }
 
     private static final int MOBILE_SLIDING_TTL_DAYS = 7;
+    private static final int MOBILE_ROTATION_GRACE_SECONDS = 60;
     private static final int WEB_SESSION_TTL_DAYS = 30;
 
     @Transactional
@@ -99,11 +100,13 @@ public class WebSessionService {
     @Transactional
     public SessionTokens refresh(String refresh) {
         if (refresh == null || refresh.length() > 200) throw BizException.unauthorized("会话已失效");
+        String tokenHash = hash(refresh);
         var sessions = db.queryForList(
-                "SELECT s.id,s.user_id,s.session_version,s.client_type FROM auth_session s JOIN sys_user u ON u.id=s.user_id JOIN auth_user_security sec ON sec.user_id=u.id "
-                        + "WHERE s.refresh_token_hash=? AND s.deleted=0 AND s.revoked_at IS NULL AND s.refresh_expires_at>UTC_TIMESTAMP(3) "
+                "SELECT s.id,s.user_id,s.session_version,s.client_type,s.refresh_token_hash FROM auth_session s JOIN sys_user u ON u.id=s.user_id JOIN auth_user_security sec ON sec.user_id=u.id "
+                        + "WHERE (s.refresh_token_hash=? OR (s.prev_refresh_token_hash=? AND s.client_type IN ('IOS','ANDROID') AND s.last_rotated_at IS NOT NULL AND s.last_rotated_at > DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND))) "
+                        + "AND s.deleted=0 AND s.revoked_at IS NULL AND s.refresh_expires_at>UTC_TIMESTAMP(3) "
                         + "AND u.status=1 AND u.deleted=0 AND sec.deleted=0 AND sec.session_version=s.session_version FOR UPDATE",
-                hash(refresh));
+                tokenHash, tokenHash, MOBILE_ROTATION_GRACE_SECONDS);
         if (sessions.isEmpty()) throw BizException.unauthorized("会话已失效");
         var session = sessions.get(0);
         String next = random();
@@ -111,14 +114,16 @@ public class WebSessionService {
         int version = ((Number) session.get("session_version")).intValue();
         String clientType = session.get("client_type") == null ? "WEB" : String.valueOf(session.get("client_type"));
         if (isMobileAppClient(clientType)) {
-            // Sliding 7-day inactivity window: active mobile app users stay signed in indefinitely.
+            // Sliding 7-day inactivity window + 60s rotation grace window so mobile apps survive
+            // dropped refresh responses or concurrent native-background vs WebView refresh races.
             db.update(
-                    "UPDATE auth_session SET refresh_token_hash=?,refresh_expires_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? DAY),"
+                    "UPDATE auth_session SET prev_refresh_token_hash=refresh_token_hash,refresh_token_hash=?,"
+                            + "refresh_expires_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? DAY),"
                             + "rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
                     hash(next), MOBILE_SLIDING_TTL_DAYS, session.get("id"));
         } else {
             db.update(
-                    "UPDATE auth_session SET refresh_token_hash=?,rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                    "UPDATE auth_session SET prev_refresh_token_hash=NULL,refresh_token_hash=?,rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
                     hash(next), session.get("id"));
         }
         return new SessionTokens(tokens.createAccessToken(user, version), tokens.getAccessTokenTtlSeconds(), next);

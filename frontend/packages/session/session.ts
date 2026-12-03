@@ -4,6 +4,29 @@ import { resetPrivateSession } from './private-session'
 const LAST_REFRESH_AT_KEY = 'cloudlane.lastSessionRefreshAt'
 let lastRefreshAtMemory = 0
 
+/**
+ * Decode JWT `exp` claim (seconds) without external deps.
+ * Returns `true` if token is still valid for at least `minRemainingSeconds`,
+ * or if the token is a non-JWT opaque test string (so unit-test mocks stay compatible).
+ */
+export function isJwtFresh(token: string | null | undefined, minRemainingSeconds = 30): boolean {
+  if (!token) return false
+  const parts = token.split('.')
+  if (parts.length !== 3 || !parts[1]) return true
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const decoded = typeof atob === 'function'
+      ? atob(padded)
+      : Buffer.from(padded, 'base64').toString('utf8')
+    const payload = JSON.parse(decoded) as { exp?: unknown }
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return true
+    return payload.exp * 1000 > Date.now() + minRemainingSeconds * 1000
+  } catch {
+    return true
+  }
+}
+
 function readLastRefreshAt(): number {
   if (lastRefreshAtMemory > 0) return lastRefreshAtMemory
   try {
@@ -63,6 +86,11 @@ export interface SetupSessionOptions {
    * syncing those tokens first prevents sending a revoked refresh token and getting logged out.
    */
   syncTokensBeforeRefresh?: () => Promise<boolean | void>
+  /**
+   * Optional hook invoked right after saving rotated tokens so native shells can await
+   * persistent storage flush (e.g. Capacitor Preferences / UserDefaults) before returning.
+   */
+  flushTokensAfterRefresh?: () => Promise<void>
 }
 
 export function setupSession(onUnauthorized: () => void, options: SetupSessionOptions = {}) {
@@ -88,7 +116,10 @@ export function setupSession(onUnauthorized: () => void, options: SetupSessionOp
           // Best-effort sync from native background runner
         }
         const syncedAccess = getAccessToken()
-        if (syncedAccess && syncedAccess !== prevAccess) {
+        // Only reuse the synced access token if it is ACTUALLY still fresh (not expired).
+        // Background photo backup may have rotated tokens hours ago: its accessToken is expired,
+        // so we must fall through and call /v1/auth/refresh with its fresh refreshToken!
+        if (syncedAccess && syncedAccess !== prevAccess && isJwtFresh(syncedAccess, 30)) {
           markSessionRefreshed()
           return syncedAccess
         }
@@ -109,6 +140,13 @@ export function setupSession(onUnauthorized: () => void, options: SetupSessionOp
       saveAccessToken(result.accessToken)
       if (options.useHeaderRefresh && result.refreshToken) {
         saveRefreshToken(result.refreshToken)
+      }
+      if (options.flushTokensAfterRefresh) {
+        try {
+          await options.flushTokensAfterRefresh()
+        } catch {
+          // best-effort native persistence flush
+        }
       }
       markSessionRefreshed()
       return result.accessToken
@@ -134,7 +172,7 @@ export async function keepSessionAlive(minIntervalMs = 6 * 60 * 60 * 1000): Prom
   if (!refreshToken) return false
   const accessToken = getAccessToken()
   const elapsed = Date.now() - readLastRefreshAt()
-  if (accessToken && elapsed < minIntervalMs) return true
+  if (accessToken && isJwtFresh(accessToken, 60) && elapsed < minIntervalMs) return true
   try {
     const token = await refreshSessionSingleFlight()
     return Boolean(token)
