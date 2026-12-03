@@ -59,11 +59,12 @@ public class DriveController {
     }
     @GetMapping("/spaces/{space}/nodes/{id}/content") public ResponseEntity<FileSystemResource> content(Authentication a,@PathVariable long space,@PathVariable long id,
             @RequestParam(required=false) Long versionId,@RequestParam(defaultValue="false") boolean download, WebRequest webRequest) {
-        Content c=drive.content(user(a),space,id,versionId);
-        String etag=(c.etag()!=null && !c.etag().isBlank()) ? ("\""+c.etag()+"\"") : ("\""+id+"-"+c.size()+"\"");
+        MediaSource source=drive.mediaSource(user(a),space,id,versionId);
+        String etag=(source.etag()!=null && !source.etag().isBlank()) ? ("\""+source.etag()+"\"") : ("\""+id+"-"+source.size()+"\"");
         if (!download && webRequest.checkNotModified(etag)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(CacheControl.noCache().cachePrivate()).build();
         }
+        Content c=drive.materializeMediaSource(source);
         return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,
                 (download?ContentDisposition.attachment():ContentDisposition.inline()).filename(c.name(),StandardCharsets.UTF_8).build().toString())
                 .header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","sandbox; default-src 'none'")

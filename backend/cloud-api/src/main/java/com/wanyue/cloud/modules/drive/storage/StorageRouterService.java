@@ -30,6 +30,17 @@ public class StorageRouterService {
     private final Path materializeCacheDir;
     private final long cacheMaxBytes;
     private final Object[] materializeLocks = java.util.stream.IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
+    private static final long PROFILE_CACHE_TTL_MS = 30_000L;
+    private record CachedEntry<T>(T value, long expiresAtMs) {
+        boolean valid(long now) { return now < expiresAtMs; }
+    }
+    private final java.util.concurrent.ConcurrentHashMap<Long, CachedEntry<StorageProfileMeta>> profileCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Long, CachedEntry<PlaybackPolicy>> playbackCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void evictCache() {
+        profileCache.clear();
+        playbackCache.clear();
+    }
 
     public StorageRouterService(
             JdbcTemplate db,
@@ -61,10 +72,15 @@ public class StorageRouterService {
     public record PlaybackPolicy(String mode, String endpoint) {}
 
     public PlaybackPolicy playbackPolicy(long profileId) {
+        long now = System.currentTimeMillis();
+        CachedEntry<PlaybackPolicy> cached = playbackCache.get(profileId);
+        if (cached != null && cached.valid(now)) return cached.value();
         var rows = db.queryForList("SELECT playback_mode,playback_endpoint FROM storage_profile WHERE id=?", profileId);
-        if (rows.isEmpty()) return new PlaybackPolicy("PROXY", "");
-        var row = rows.get(0);
-        return new PlaybackPolicy(Objects.toString(row.get("playback_mode"), "AUTO"), Objects.toString(row.get("playback_endpoint"), ""));
+        PlaybackPolicy policy = rows.isEmpty()
+                ? new PlaybackPolicy("PROXY", "")
+                : new PlaybackPolicy(Objects.toString(rows.get(0).get("playback_mode"), "AUTO"), Objects.toString(rows.get(0).get("playback_endpoint"), ""));
+        playbackCache.put(profileId, new CachedEntry<>(policy, now + PROFILE_CACHE_TTL_MS));
+        return policy;
     }
 
     public boolean isRemote(long profileId) { return "S3".equalsIgnoreCase(getProfile(profileId).provider()); }
@@ -156,24 +172,31 @@ public class StorageRouterService {
     }
 
     public StorageProfileMeta getProfile(long profileId) {
+        long now = System.currentTimeMillis();
+        CachedEntry<StorageProfileMeta> cached = profileCache.get(profileId);
+        if (cached != null && cached.valid(now)) return cached.value();
         var rows = db.queryForList(
                 "SELECT id, provider, root_path, endpoint, bucket, region, access_key, secret_cipher, max_file_bytes "
                         + "FROM storage_profile WHERE id=?",
                 profileId);
+        StorageProfileMeta meta;
         if (rows.isEmpty()) {
-            return new StorageProfileMeta(1L, "LOCAL", "", null, null, null, null, null, null);
+            meta = new StorageProfileMeta(1L, "LOCAL", "", null, null, null, null, null, null);
+        } else {
+            var row = rows.get(0);
+            meta = new StorageProfileMeta(
+                    ((Number) row.get("id")).longValue(),
+                    String.valueOf(row.get("provider")),
+                    row.get("root_path") == null ? "" : String.valueOf(row.get("root_path")),
+                    row.get("endpoint") == null ? "" : String.valueOf(row.get("endpoint")),
+                    row.get("bucket") == null ? "" : String.valueOf(row.get("bucket")),
+                    row.get("region") == null ? "us-east-1" : String.valueOf(row.get("region")),
+                    row.get("access_key") == null ? "" : String.valueOf(row.get("access_key")),
+                    row.get("secret_cipher") == null ? "" : String.valueOf(row.get("secret_cipher")),
+                    row.get("max_file_bytes") == null ? null : ((Number) row.get("max_file_bytes")).longValue());
         }
-        var row = rows.get(0);
-        return new StorageProfileMeta(
-                ((Number) row.get("id")).longValue(),
-                String.valueOf(row.get("provider")),
-                row.get("root_path") == null ? "" : String.valueOf(row.get("root_path")),
-                row.get("endpoint") == null ? "" : String.valueOf(row.get("endpoint")),
-                row.get("bucket") == null ? "" : String.valueOf(row.get("bucket")),
-                row.get("region") == null ? "us-east-1" : String.valueOf(row.get("region")),
-                row.get("access_key") == null ? "" : String.valueOf(row.get("access_key")),
-                row.get("secret_cipher") == null ? "" : String.valueOf(row.get("secret_cipher")),
-                row.get("max_file_bytes") == null ? null : ((Number) row.get("max_file_bytes")).longValue());
+        profileCache.put(profileId, new CachedEntry<>(meta, now + PROFILE_CACHE_TTL_MS));
+        return meta;
     }
 
     public StorageProvider.StoredObject write(long profileId, InputStream input, long maxBytes) throws IOException {

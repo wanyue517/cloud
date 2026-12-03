@@ -32,6 +32,12 @@ public class AdminController {
     private final S3StorageProvider s3Provider;
     private final DatabaseStorageProvider dbProvider;
     private final com.wanyue.cloud.modules.ops.SystemPolicyService policyService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.storage.StorageRouterService storageRouter;
+
+    private void evictStorageProfileCache() {
+        if (storageRouter != null) storageRouter.evictCache();
+    }
 
     public AdminController(
             JdbcTemplate db,
@@ -238,6 +244,7 @@ public class AdminController {
                 input.maxFileBytes());
         saveUploadSettings(id, input);
         savePlaybackSettings(id, input);
+        evictStorageProfileCache();
         return R.ok(String.valueOf(id));
     }
 
@@ -274,6 +281,7 @@ public class AdminController {
         }
         saveUploadSettings(id, input);
         savePlaybackSettings(id, input);
+        evictStorageProfileCache();
         return R.ok();
     }
 
@@ -341,6 +349,7 @@ public class AdminController {
         if (exists == null || exists == 0) throw BizException.notFound("存储实例不存在");
         db.update("UPDATE storage_profile SET is_default=FALSE WHERE is_default=TRUE");
         db.update("UPDATE storage_profile SET is_default=TRUE WHERE id=?", id);
+        evictStorageProfileCache();
         return R.ok();
     }
 
@@ -366,6 +375,7 @@ public class AdminController {
             throw BizException.conflict("该存储实例已被业务存储路由绑定，请先在业务存储策略中解绑");
         }
         db.update("DELETE FROM storage_profile WHERE id=?", id);
+        evictStorageProfileCache();
         return R.ok();
     }
 

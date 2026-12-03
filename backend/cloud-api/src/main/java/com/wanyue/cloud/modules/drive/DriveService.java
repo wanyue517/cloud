@@ -23,6 +23,8 @@ public class DriveService {
     private String previewRoot = "data/previews";
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.wanyue.cloud.modules.drive.preview.ThumbnailService imageThumbnails;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.support.TransactionTemplate txTemplate;
     public DriveService(
             JdbcTemplate db,
             LocalStorage storage,
@@ -60,9 +62,9 @@ public class DriveService {
             }
         }
     }
-    private static final String NODE_SELECT = "SELECT n.*,COALESCE(b.size_bytes,0)+COALESCE((SELECT SUM(cb.size_bytes) FROM file_node cn JOIN file_version cv ON cv.id=cn.current_version_id JOIN blob_object cb ON cb.id=cv.blob_id WHERE cn.live_photo_owner_id=n.id),0) size_bytes,COALESCE(v.mime_type,'') mime_type,"
-            + "EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.node_type='FOLDER') has_children,"
-            + "EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.live_photo_owner_id IS NULL) has_content "
+    private static final String NODE_SELECT = "SELECT n.*,COALESCE(b.size_bytes,0)+CASE WHEN n.node_type='FILE' THEN COALESCE((SELECT SUM(cb.size_bytes) FROM file_node cn JOIN file_version cv ON cv.id=cn.current_version_id JOIN blob_object cb ON cb.id=cv.blob_id WHERE cn.live_photo_owner_id=n.id),0) ELSE 0 END size_bytes,COALESCE(v.mime_type,'') mime_type,"
+            + "CASE WHEN n.node_type='FOLDER' THEN EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.node_type='FOLDER') ELSE FALSE END has_children,"
+            + "CASE WHEN n.node_type='FOLDER' THEN EXISTS(SELECT 1 FROM file_node c WHERE c.space_id=n.space_id AND c.parent_id=n.id AND c.deleted_at IS NULL AND c.live_photo_owner_id IS NULL) ELSE FALSE END has_content "
             + "FROM file_node n LEFT JOIN file_version v ON v.id=n.current_version_id LEFT JOIN blob_object b ON b.id=v.blob_id ";
     private static final RowMapper<Node> NODE_MAPPER = (r,i) -> new Node(r.getString("id"),r.getString("space_id"),
             r.getString("parent_id"),r.getString("name"),r.getString("node_type"),r.getString("current_version_id"),
@@ -104,15 +106,19 @@ public class DriveService {
             }
             String hash = com.wanyue.cloud.modules.drive.sharelink.ShareLinkService.sha256Hex(token);
             var sess = db.queryForList(
-                    "SELECT id, idle_timeout_minutes FROM private_space_session "
+                    "SELECT id, idle_timeout_minutes, "
+                            + "CASE WHEN expires_at < DATE_ADD(UTC_TIMESTAMP(3), INTERVAL (idle_timeout_minutes * 60 - 30) SECOND) THEN 1 ELSE 0 END AS needs_refresh "
+                            + "FROM private_space_session "
                             + "WHERE space_id IN (?, 0) AND user_id=? AND token_hash=? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3) LIMIT 1",
                     space, user, hash);
             if (sess.isEmpty()) {
                 throw new BizException(HttpStatus.LOCKED, 423, "私密空间授权已过期或已锁定，请重新解锁");
             }
-            int idleMin = ((Number) sess.get(0).get("idle_timeout_minutes")).intValue();
-            db.update("UPDATE private_space_session SET expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id=?",
-                    idleMin, ((Number) sess.get(0).get("id")).longValue());
+            if (((Number) sess.get(0).get("needs_refresh")).intValue() == 1) {
+                int idleMin = ((Number) sess.get(0).get("idle_timeout_minutes")).intValue();
+                db.update("UPDATE private_space_session SET expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id=?",
+                        idleMin, ((Number) sess.get(0).get("id")).longValue());
+            }
             return "OWNER";
         }
         if (ownerId == user) return "OWNER";
@@ -122,7 +128,7 @@ public class DriveService {
         return null;
     }
 
-    /** 校验个人中心「私密设置」全局解锁会话（space_id=0），并按空闲超时续期。 */
+    /** 校验个人中心「私密设置」全局解锁会话（space_id=0），并按空闲超时续期（30秒节流避免并发缩略图锁竞争）。 */
     public void requireVaultSession(long user) {
         String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
         if (token == null || token.isBlank()) {
@@ -130,15 +136,19 @@ public class DriveService {
         }
         String hash = com.wanyue.cloud.modules.drive.sharelink.ShareLinkService.sha256Hex(token);
         var sess = db.queryForList(
-                "SELECT id, idle_timeout_minutes FROM private_space_session "
+                "SELECT id, idle_timeout_minutes, "
+                        + "CASE WHEN expires_at < DATE_ADD(UTC_TIMESTAMP(3), INTERVAL (idle_timeout_minutes * 60 - 30) SECOND) THEN 1 ELSE 0 END AS needs_refresh "
+                        + "FROM private_space_session "
                         + "WHERE space_id=0 AND user_id=? AND token_hash=? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3) LIMIT 1",
                 user, hash);
         if (sess.isEmpty()) {
             throw new BizException(HttpStatus.LOCKED, 423, "私密设置授权已过期或已锁定，请重新验证密码");
         }
-        int idleMin = ((Number) sess.get(0).get("idle_timeout_minutes")).intValue();
-        db.update("UPDATE private_space_session SET expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id=?",
-                idleMin, ((Number) sess.get(0).get("id")).longValue());
+        if (((Number) sess.get(0).get("needs_refresh")).intValue() == 1) {
+            int idleMin = ((Number) sess.get(0).get("idle_timeout_minutes")).intValue();
+            db.update("UPDATE private_space_session SET expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MINUTE) WHERE id=?",
+                    idleMin, ((Number) sess.get(0).get("id")).longValue());
+        }
     }
 
     /** Resolve node-level access: space role first, then nearest ancestor resource_share via closure table. */
@@ -272,15 +282,43 @@ public class DriveService {
         if(rows.isEmpty()) throw BizException.notFound("文件不存在");
         return rows.get(0);
     }
-    public List<Node> ancestors(long space,long node) {
-        List<Node> result=new ArrayList<>();
-        Set<Long> seen=new HashSet<>();
+    public List<Node> ancestors(long space, long node) {
+        if (node == 0) return new ArrayList<>();
         int maxDepth = policy.maxDirectoryDepth();
-        while(node!=0) {
-            if(!seen.add(node) || seen.size()>maxDepth) throw BizException.conflict("目录层级异常或超过系统深度限制(" + maxDepth + ")");
-            Node n=getNode(space,node,false); result.add(n); node=Long.parseLong(n.parentId());
+        List<Node> result = db.query(
+                NODE_SELECT
+                        + "JOIN file_node_closure fc ON fc.space_id=n.space_id AND fc.ancestor_id=n.id "
+                        + "WHERE fc.space_id=? AND fc.descendant_id=? AND n.deleted_at IS NULL "
+                        + "ORDER BY fc.depth DESC",
+                NODE_MAPPER, space, node);
+        if (result.isEmpty()) throw BizException.notFound("文件不存在");
+        if (result.size() > maxDepth) {
+            throw BizException.conflict("目录层级异常或超过系统深度限制(" + maxDepth + ")");
         }
-        Collections.reverse(result); return result;
+        String expectedParent = "0";
+        for (Node n : result) {
+            if (!expectedParent.equals(n.parentId())) {
+                return ancestorsIterative(space, node, maxDepth);
+            }
+            expectedParent = n.id();
+        }
+        if (!String.valueOf(node).equals(expectedParent)) {
+            return ancestorsIterative(space, node, maxDepth);
+        }
+        return result;
+    }
+
+    private List<Node> ancestorsIterative(long space, long node, int maxDepth) {
+        List<Node> result = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        while (node != 0) {
+            if (!seen.add(node) || seen.size() > maxDepth) throw BizException.conflict("目录层级异常或超过系统深度限制(" + maxDepth + ")");
+            Node n = getNode(space, node, false);
+            result.add(n);
+            node = Long.parseLong(n.parentId());
+        }
+        Collections.reverse(result);
+        return result;
     }
     /** User-scoped ancestors: truncates at shared root so unauthorized parent folders are never exposed (T106). */
     public List<Node> ancestorsForUser(long user, long space, long node) {
@@ -849,17 +887,15 @@ public class DriveService {
         }
         return removed;
     }
-    @Transactional
     public Node upload(long user,long space,long parent,String name,String mime,InputStream input,long length,Long replace,Long expectedRevision) throws IOException {
         return upload(user, space, parent, name, mime, input, length, replace, expectedRevision, null, null);
     }
-    @Transactional
     public Node upload(long user,long space,long parent,String name,String mime,InputStream input,long length,Long replace,Long expectedRevision,String expectedSha256) throws IOException {
         return upload(user, space, parent, name, mime, input, length, replace, expectedRevision, expectedSha256, null);
     }
-    @Transactional
+    /** Pre-validates without locking space, streams blob outside DB transactions, then commits atomically inside a short transaction. */
     public Node upload(long user,long space,long parent,String name,String mime,InputStream input,long length,Long replace,Long expectedRevision,String expectedSha256,Long targetProfileId) throws IOException {
-        resolveNodeAccess(user, space, parent, true, true); parent(space,parent); validName(name); checkUploadPolicy(name, length); checkQuota(user, length);
+        resolveNodeAccess(user, space, parent, true, false); parent(space,parent); validName(name); checkUploadPolicy(name, length); checkQuota(user, length);
         long id=replace==null?IdWorker.getId():replace;
         if(replace==null) unique(space,parent,name,0);
         else {
@@ -868,6 +904,9 @@ public class DriveService {
             if(!current.nodeType().equals("FILE") || expectedRevision==null || current.revision()!=expectedRevision) throw BizException.conflict("文件版本已变更");
         }
         var prepared = prepareUpload(input, length, expectedSha256, targetProfileId);
+        if (txTemplate != null) {
+            return txTemplate.execute(status -> commitPreparedUpload(user, space, parent, name, mime, replace, expectedRevision, prepared));
+        }
         return commitPreparedUpload(user, space, parent, name, mime, replace, expectedRevision, prepared);
     }
 

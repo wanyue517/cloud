@@ -300,14 +300,13 @@ public class UploadService {
         };
     }
 
-    @Transactional(rollbackFor = Exception.class)
     public void chunk(long user, long id, int index, InputStream stream, long size) throws IOException {
         chunk(user, id, index, stream, size, null);
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    /** Chunk streaming & SHA-256 verification deliberately run outside DB transactions/locks so parallel chunks don't block each other or pin HikariCP connections. */
     public void chunk(long user, long id, int index, InputStream stream, long size, String expectedSha256) throws IOException {
-        var s = session(user, id, true);
+        var s = session(user, id, false);
         int count = (int) number(s, "chunk_count");
         if ("DIRECT".equals(s.get("upload_mode"))) throw BizException.conflict("直传任务请上传到对象存储");
         long sessionChunkSize = number(s, "chunk_size");
@@ -336,10 +335,17 @@ public class UploadService {
                     throw new BizException(HttpStatus.BAD_REQUEST, 400, "分片内容校验失败");
                 }
             }
-            Files.move(staging, part(id, index), StandardCopyOption.REPLACE_EXISTING);
-            db.update("UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", id);
-            if ("FAILED".equals(s.get("status"))) {
-                db.update("UPDATE upload_session SET status='UPLOADING',completion_error=NULL WHERE id=?", id);
+            Path target = part(id, index);
+            Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
+            int updated = db.update(
+                    "UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3), "
+                            + "status=CASE WHEN status='FAILED' THEN 'UPLOADING' ELSE status END, "
+                            + "completion_error=CASE WHEN status='FAILED' THEN NULL ELSE completion_error END "
+                            + "WHERE id=? AND user_id=? AND status IN ('UPLOADING','FAILED')",
+                    id, user);
+            if (updated == 0) {
+                Files.deleteIfExists(target);
+                throw BizException.conflict("上传已结束");
             }
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
