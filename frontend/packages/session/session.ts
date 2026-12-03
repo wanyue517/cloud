@@ -57,6 +57,12 @@ export interface SetupSessionOptions {
   storage?: TokenStorage
   useHeaderRefresh?: boolean
   baseURL?: string
+  /**
+   * Optional hook invoked inside the single-flight refresh lock before calling /v1/auth/refresh.
+   * Native shells (e.g. iOS background photo backup) may have already rotated the refresh token;
+   * syncing those tokens first prevents sending a revoked refresh token and getting logged out.
+   */
+  syncTokensBeforeRefresh?: () => Promise<boolean | void>
 }
 
 export function setupSession(onUnauthorized: () => void, options: SetupSessionOptions = {}) {
@@ -74,6 +80,19 @@ export function setupSession(onUnauthorized: () => void, options: SetupSessionOp
     defaultHeaders,
     getAccessToken,
     refreshAccessToken: async () => {
+      const prevAccess = getAccessToken()
+      if (options.syncTokensBeforeRefresh) {
+        try {
+          await options.syncTokensBeforeRefresh()
+        } catch {
+          // Best-effort sync from native background runner
+        }
+        const syncedAccess = getAccessToken()
+        if (syncedAccess && syncedAccess !== prevAccess) {
+          markSessionRefreshed()
+          return syncedAccess
+        }
+      }
       const headers: Record<string, string> = { 'X-Requested-With': 'Cloudlane' }
       if (options.useHeaderRefresh) {
         const refreshToken = getRefreshToken()

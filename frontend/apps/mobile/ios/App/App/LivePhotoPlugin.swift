@@ -1147,8 +1147,12 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 ledgerScope: ledgerScope
             )
             self.saveConfig(config)
-            if !accessToken.isEmpty { self.storeSecret(accessToken, account: "accessToken") }
-            if !refreshToken.isEmpty { self.storeSecret(refreshToken, account: "refreshToken") }
+            // Do not let a stale JS config sync clobber fresher tokens rotated in the background
+            // before JS has drained them via drainCompleted().
+            if !UserDefaults.standard.bool(forKey: Self.tokenRefreshedKey) {
+                if !accessToken.isEmpty { self.storeSecret(accessToken, account: "accessToken") }
+                if !refreshToken.isEmpty { self.storeSecret(refreshToken, account: "refreshToken") }
+            }
             if let keys = backedUpKeys, !ledgerScope.isEmpty {
                 self.saveKnownLedger(scope: ledgerScope, keys: keys)
             }
@@ -1997,8 +2001,13 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             return false
         }
         storeSecret(newAccess, account: "accessToken")
+        // Mirror rotated tokens into Capacitor Preferences (UserDefaults "CapacitorStorage.*")
+        // immediately so cold starts always hydrate the latest tokens even if the app was killed
+        // before JS drained the background runner.
+        UserDefaults.standard.set(newAccess, forKey: "CapacitorStorage.cloudlane.accessToken")
         if let newRefresh = payload["refreshToken"] as? String, !newRefresh.isEmpty {
             storeSecret(newRefresh, account: "refreshToken")
+            UserDefaults.standard.set(newRefresh, forKey: "CapacitorStorage.cloudlane.refreshToken")
         }
         UserDefaults.standard.set(true, forKey: Self.tokenRefreshedKey)
         return true

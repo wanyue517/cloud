@@ -83,6 +83,7 @@ async function bootstrap() {
       useHeaderRefresh: isNativeApp(),
       storage: createNativeTokenStorage(),
       baseURL: buildApiBaseUrl(serverOrigin),
+      syncTokensBeforeRefresh: isNativeApp() ? mergeNativeBackgroundCompletions : undefined,
     },
   )
 
@@ -99,7 +100,13 @@ async function bootstrap() {
     await keepSessionAlive()
   }
   if (isNativeApp()) {
-    void renewMobileSession()
+    // Wait for any native background token rotation to sync into JS storage BEFORE the first
+    // authenticated API request (/v1/me) fires, so we never send a revoked refresh token.
+    await Promise.race([
+      mergeNativeBackgroundCompletions(),
+      new Promise<void>(resolve => setTimeout(resolve, 2000)),
+    ])
+    void keepSessionAlive()
     onAppStateChange(active => {
       if (active) void renewMobileSession()
     })

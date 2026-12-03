@@ -76,27 +76,46 @@ export async function syncNativeBackupSettings(includeLedger = true) {
   }).catch(() => {})
 }
 
-export async function mergeNativeBackgroundCompletions() {
-  if (!supportsNativeLivePhoto()) return
-  try {
-    const drained = await drainNativeBackupCompletions()
-    if (drained.accessToken) saveAccessToken(drained.accessToken)
-    if (drained.refreshToken) saveRefreshToken(drained.refreshToken)
-    const keys = [
-      ...(drained.completedKeys ?? []),
-      ...(drained.skippedKeys ?? []).map(skippedBackupKey),
-    ]
-    if (drained.ledgerScope && keys.length > 0) {
-      markBackedUpFingerprints(keys, drained.ledgerScope)
-      const profile = await prepareMobileAccount().catch(() => null)
-      if (profile && drained.uploadedCount > 0) {
-        updateBackupSettings({ lastRunAt: new Date().toISOString() }, accountBackupScope(profile.id))
+let mergeInFlight: Promise<boolean> | null = null
+
+export function mergeNativeBackgroundCompletions(): Promise<boolean> {
+  if (!supportsNativeLivePhoto()) return Promise.resolve(false)
+  if (mergeInFlight) return mergeInFlight
+  mergeInFlight = (async () => {
+    let tokensUpdated = false
+    try {
+      const drained = await drainNativeBackupCompletions()
+      if (drained.accessToken) {
+        saveAccessToken(drained.accessToken)
+        tokensUpdated = true
       }
-      backupRun.revision++
+      if (drained.refreshToken) {
+        saveRefreshToken(drained.refreshToken)
+        tokensUpdated = true
+      }
+      const keys = [
+        ...(drained.completedKeys ?? []),
+        ...(drained.skippedKeys ?? []).map(skippedBackupKey),
+      ]
+      if (drained.ledgerScope && keys.length > 0) {
+        markBackedUpFingerprints(keys, drained.ledgerScope)
+        if (drained.uploadedCount > 0) {
+          void prepareMobileAccount()
+            .then(profile => {
+              if (profile) updateBackupSettings({ lastRunAt: new Date().toISOString() }, accountBackupScope(profile.id))
+            })
+            .catch(() => {})
+        }
+        backupRun.revision++
+      }
+    } catch {
+      // Best-effort sync from native background runner
     }
-  } catch {
-    // Best-effort sync from native background runner
-  }
+    return tokensUpdated
+  })().finally(() => {
+    mergeInFlight = null
+  })
+  return mergeInFlight
 }
 
 export async function runPhotoBackup() {
