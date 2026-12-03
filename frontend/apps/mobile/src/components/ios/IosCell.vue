@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { kListItem } from 'konsta/vue'
+import { ChevronRight } from '@lucide/vue'
 import { onDeactivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 const props = defineProps<{
@@ -40,13 +41,15 @@ function navigate(event: MouseEvent) {
   <k-list-item
     :title="$slots.title ? undefined : title"
     :subtitle="label"
-    :after="String(value ?? '')"
+    :after="value !== undefined && value !== '' ? String(value) : undefined"
     :strong-title="false"
+    :chevron="false"
     :link="Boolean(to || isLink || clickable)"
     link-component="button"
     class="ios-settings-row"
     :class="{ 'ios-settings-row-pressed': pressed }"
     media-class="ios-settings-media"
+    inner-class="ios-settings-inner"
     @pointerdown="press"
     @pointermove="move"
     @pointerup="release"
@@ -60,5 +63,8 @@ function navigate(event: MouseEvent) {
     <template v-if="$slots.title" #title><slot name="title" /></template>
     <template v-if="$slots.default" #after><slot /></template>
     <template v-if="$slots['right-icon']" #inner><slot name="right-icon" /></template>
+    <template v-if="to || isLink" #content>
+      <ChevronRight :size="17" class="ios-settings-chevron" aria-hidden="true" />
+    </template>
   </k-list-item>
 </template>

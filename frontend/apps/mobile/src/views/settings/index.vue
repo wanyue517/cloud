@@ -9,9 +9,9 @@ import { mobileCapabilities } from '@/native'
 
 // 「我的」页只放高频入口（资料卡、主题与外观、照片备份等），这里只收纳低频设置，两边不重复。
 const preferences = [
-  { title: '文件与版本偏好', label: '默认视图、排序与历史版本', to: '/settings/files', icon: FileSliders },
-  { title: '网络与流量', label: '上传保护与媒体预加载', to: '/settings/network', icon: Wifi },
-  { title: '存储与缓存', label: '管理本机缓存，云端文件不受影响', to: '/settings/cache', icon: HardDrive },
+  { title: '文件与版本偏好', label: '默认视图、排序与历史版本', to: '/settings/files', icon: FileSliders, iconClass: 'text-blue-500' },
+  { title: '网络与流量', label: '上传保护与媒体预加载', to: '/settings/network', icon: Wifi, iconClass: 'text-sky-500' },
+  { title: '存储与缓存', label: '管理本机缓存，云端文件不受影响', to: '/settings/cache', icon: HardDrive, iconClass: 'text-amber-500' },
 ]
 
 const showSystem = computed(() => mobileCapabilities.isNative || Boolean(userState.profile?.admin))
@@ -30,7 +30,7 @@ const showSystem = computed(() => mobileCapabilities.isNative || Boolean(userSta
       <section class="m-menu-section">
         <h2 class="m-section-title">文件与传输</h2>
         <IosCellGroup inset class="me-menu-group">
-          <IosCell v-for="item in preferences" :key="item.to" :title="item.title" :label="item.label" is-link :to="item.to"><template #icon><component :is="item.icon" :size="20" class="text-primary" /></template></IosCell>
+          <IosCell v-for="item in preferences" :key="item.to" :title="item.title" :label="item.label" is-link :to="item.to"><template #icon><component :is="item.icon" :size="20" :class="item.iconClass" /></template></IosCell>
         </IosCellGroup>
       </section>
 
@@ -38,7 +38,7 @@ const showSystem = computed(() => mobileCapabilities.isNative || Boolean(userSta
         <h2 class="m-section-title">系统与服务</h2>
         <IosCellGroup inset class="me-menu-group">
           <IosCell v-if="mobileCapabilities.isNative" title="服务器地址" label="切换或检查当前连接的服务器" is-link to="/settings/server"><template #icon><Server :size="20" class="text-slate-600 dark:text-slate-400" /></template></IosCell>
-          <IosCell v-if="userState.profile?.admin" title="系统概览" label="查看云端运行状态" is-link to="/admin-overview"><template #icon><Activity :size="20" class="text-primary" /></template></IosCell>
+          <IosCell v-if="userState.profile?.admin" title="系统概览" label="查看云端运行状态" is-link to="/admin-overview"><template #icon><Activity :size="20" class="text-violet-500" /></template></IosCell>
         </IosCellGroup>
       </section>
     </div>

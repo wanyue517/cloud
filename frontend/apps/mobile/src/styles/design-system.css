@@ -68,9 +68,12 @@
 .ios-list-group .ios-settings-row { position:relative; min-height:var(--m-settings-row); transition: background-color 100ms ease; }
 .ios-list-group .ios-settings-row:not(:last-child)::after { content:''; position:absolute; left:52px; right:16px; bottom:0; height:0.5px; background:var(--border); pointer-events:none; }
 .ios-list-group .ios-settings-row .hairline-b::after { display:none !important; }
-.ios-list-group .ios-settings-row > :is(button,a) { -webkit-tap-highlight-color: transparent; display:flex; align-items:center; width:100%; min-height:var(--m-settings-row); margin:0; padding-block:0; border-radius:0; background-color: transparent !important; }
+.ios-list-group .ios-settings-row > :is(button,a) { -webkit-tap-highlight-color: transparent; display:flex; align-items:center; width:100%; min-height:var(--m-settings-row); margin:0; padding-block:0; padding-inline:16px 0; border-radius:0; background-color: transparent !important; }
 .ios-list-group .ios-settings-row > :is(button,a):is(:active,:hover,:focus) { background-color: transparent !important; }
 .ios-list-group .ios-settings-row.ios-settings-row-pressed { background-color: var(--accent) !important; }
+.ios-list-group .ios-settings-inner { flex:1 1 0; min-width:0; padding-block:12px !important; padding-inline-end:8px !important; }
+.ios-list-group .ios-settings-inner > div:nth-child(2) { font-size:var(--m-font-caption); color:var(--muted-foreground); margin-top:2px; line-height:1.4; }
+.ios-list-group .ios-settings-chevron { flex:none; margin-inline-end:16px; color:var(--muted-foreground); opacity:0.65; }
 .mobile-app .ios-list-group.me-menu-group { margin:0 !important; border:1px solid color-mix(in srgb,var(--border) 60%,var(--card)); border-radius:var(--m-radius-card); overflow:hidden; background:var(--m-card-bg); box-shadow:var(--soft-shadow-card); }
 .mobile-app .ios-list-group.me-menu-group > ul { border-radius:0 !important; background:transparent !important; box-shadow:none; border:0; }
 .m-menu-section { display:flex; flex-direction:column; gap:var(--m-space-2); }
