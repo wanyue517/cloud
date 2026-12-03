@@ -760,9 +760,9 @@ function formatGridDate(iso?: string): string {
 
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
 
-      <div class="flex-1 m-page py-2 pb-16">
+      <div class="flex-1 m-page pt-2" :class="spaceNodes.length > 0 ? 'pb-16' : 'pb-4'">
         <DirectoryLoading v-if="loadingNodes && spaceNodes.length === 0" />
-        <EmptyState v-else-if="!loadingNodes && spaceNodes.length === 0 && currentFolderId === '0'" title="当前私密目录为空" />
+        <EmptyState v-else-if="!loadingNodes && spaceNodes.length === 0 && currentFolderId === '0'" class="!py-6" title="当前私密目录为空" />
         <Transition v-else name="m-fade" mode="out-in">
           <!-- 列表模式（与文件管理列表视图完全对齐） -->
           <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3" :class="{ 'm-dir-switching': loadingNodes }">
@@ -803,7 +803,7 @@ function formatGridDate(iso?: string): string {
                 </button>
               </div>
             </div>
-            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" title="当前私密目录为空" />
+            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" class="!py-6" title="当前私密目录为空" />
           </div>
 
           <!-- 三列网格缩略图模式（与文件管理网格视图完全对齐） -->
@@ -861,7 +861,7 @@ function formatGridDate(iso?: string): string {
                 </div>
               </div>
             </div>
-            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" title="当前私密目录为空" />
+            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" class="!py-6" title="当前私密目录为空" />
           </div>
         </Transition>
       </div>

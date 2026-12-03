@@ -1469,8 +1469,9 @@ async function confirmTrashNode(node: DriveNode) {
         action-text="新建空间"
         @action="openCreateSpace"
       />
-      <div v-else-if="!directoryLoading && nodes.length === 0 && routeFolderId === '0'" class="px-6 py-12 text-center">
+      <div v-else-if="!directoryLoading && nodes.length === 0 && routeFolderId === '0'" class="px-6 pt-4 pb-4 text-center">
         <EmptyState
+          class="!py-6"
           :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
           :description="
             activeCategory === 'ALL'
@@ -1585,7 +1586,7 @@ async function confirmTrashNode(node: DriveNode) {
         </div>
 
         <!-- 3 列网格视图 -->
-        <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
+        <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3" :class="nodes.length > 0 ? 'pb-24' : 'pb-2'">
           <div
             v-if="routeFolderId !== '0' && !selecting"
             role="button"
@@ -1665,8 +1666,9 @@ async function confirmTrashNode(node: DriveNode) {
           </div>
         </div>
 
-        <div v-if="nodes.length === 0 && routeFolderId !== '0'" class="px-6 py-8 text-center">
+        <div v-if="!directoryLoading && nodes.length === 0 && routeFolderId !== '0'" class="px-6 pt-2 pb-4 text-center">
           <EmptyState
+            class="!py-4"
             :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
             :description="
               activeCategory === 'ALL'
