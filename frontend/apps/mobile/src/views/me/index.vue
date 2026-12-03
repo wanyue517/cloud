@@ -113,7 +113,7 @@ async function handleLogout() {
       </button>
     </template>
     <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
-      <div class="flex flex-col gap-6 px-4 pt-2 pb-10">
+      <div class="flex flex-col gap-6 px-4 pt-2 pb-2">
         <LoadingSurface :loading="userState.loading && !userState.profile">
         <!-- 用户资料卡片 -->
         <button

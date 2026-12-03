@@ -141,7 +141,7 @@ function clientBadge(clientType: string): string {
 
 <template>
   <MobileShell title="账户与安全" fallback-path="/me" padded>
-    <div class="ios-settings-content space-y-6 pb-6">
+    <div class="ios-settings-content space-y-6 pb-2">
       <!-- 应用安全锁与防偷窥保护（M038：仅原生 App 显示，H5 浏览器自动隐藏） -->
       <section v-if="mobileCapabilities.appSecurityShield" class="m-panel space-y-3.5">
         <div class="flex items-center gap-2">

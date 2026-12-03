@@ -253,7 +253,7 @@ onMounted(() => {
     </div>
 
     </template>
-    <div class="relative flex-1 min-h-0 m-page py-3 pb-24">
+    <div class="relative flex-1 min-h-0 m-page pt-3 pb-10">
       <DirectoryLoading v-if="loading && !items.length" label="正在加载相册" />
       <ErrorState v-else-if="errorText" :message="errorText" @retry="loadTimeline(true)" />
       <EmptyState
@@ -325,7 +325,7 @@ onMounted(() => {
           </div>
         </section>
 
-        <div v-if="hasMore" class="pt-2 text-center">
+        <div v-if="hasMore" class="pt-3 pb-2 text-center">
           <button
             type="button"
             class="rounded-full border border-border bg-card px-5 py-2 text-xs font-medium text-foreground active:bg-accent"

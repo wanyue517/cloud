@@ -159,7 +159,7 @@ onBeforeUnmount(() => {
 
 <template>
   <MobileShell title="存储与缓存" back-to="/me">
-    <div class="flex-1 overflow-y-auto px-4 py-4 pb-16 space-y-4">
+    <div class="flex-1 px-4 pt-4 pb-4 space-y-4">
       <!-- 顶部总览卡片（Telegram 风格分段占用条） -->
       <section class="rounded-3xl border border-border bg-card p-5 space-y-4 shadow-xs">
         <div class="flex items-center justify-between gap-3">

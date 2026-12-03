@@ -95,7 +95,7 @@ async function handleReset() {
 
 <template>
   <MobileShell title="服务器地址配置" fallback-path="/auth/login" padded>
-    <div class="space-y-4 pb-6">
+    <div class="space-y-4 pb-2">
       <section class="m-panel space-y-3">
         <div class="flex items-center gap-2.5">
           <CloudIllustration kind="server" class="size-12" />

@@ -311,6 +311,9 @@ html.ios-overlay-locked .tab-body-scroll { overflow-y: hidden; }
   -webkit-overflow-scrolling: touch;
   padding-bottom: max(16px, var(--safe-bottom));
 }
+.ios-page.m-shell-fixed:has(> .m-page-footer) > main {
+  padding-bottom: 12px;
+}
 .ios-page.m-shell-fixed > main > * {
   flex-shrink: 0;
 }

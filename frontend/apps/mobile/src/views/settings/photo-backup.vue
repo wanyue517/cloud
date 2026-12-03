@@ -242,7 +242,7 @@ async function handleResetLedger() {
       <p>正在初始化备份账号配置，请确认网络及登录状态。</p>
       <IosButton block plain @click="prepareMobileAccount">重新加载</IosButton>
     </div>
-    <div v-else class="space-y-4 pb-6">
+    <div v-else class="space-y-4 pb-1">
       <section class="m-panel space-y-3.5">
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
@@ -365,12 +365,16 @@ async function handleResetLedger() {
           </span>
         </IosButton>
 
-        <IosButton block round plain type="default" class="!h-10" @click="handleResetLedger">
-          <span class="inline-flex items-center gap-1.5 text-xs">
-            <Trash2 :size="14" />
+        <div class="pt-1 text-center">
+          <button
+            type="button"
+            class="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-muted-foreground/80 transition-colors active:bg-accent active:text-foreground"
+            @click="handleResetLedger"
+          >
+            <Trash2 :size="13" />
             <span>重置本地增量指纹记录</span>
-          </span>
-        </IosButton>
+          </button>
+        </div>
       </div>
     </div>
 

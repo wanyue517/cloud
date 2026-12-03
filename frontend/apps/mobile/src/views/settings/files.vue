@@ -89,7 +89,7 @@ async function saveVersionPolicy() {
 <template>
   <MobileShell title="文件与版本偏好" fallback-path="/me" padded>
     <LoadingSurface :loading="loading">
-    <div class="ios-settings-content space-y-6 pb-6">
+    <div class="ios-settings-content space-y-6 pb-2">
       <!-- 浏览偏好 -->
       <section class="m-panel space-y-4">
         <h2 class="text-sm font-semibold text-foreground">默认浏览方式</h2>

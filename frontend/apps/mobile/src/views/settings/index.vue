@@ -19,7 +19,7 @@ const showSystem = computed(() => mobileCapabilities.isNative || Boolean(userSta
 
 <template>
   <MobileShell title="更多设置" fallback-path="/me">
-    <div class="flex flex-col gap-6 px-4 pt-3 pb-10">
+    <div class="flex flex-col gap-6 px-4 pt-3 pb-4">
       <section class="m-menu-section">
         <h2 class="m-section-title">账号与安全</h2>
         <IosCellGroup inset class="me-menu-group">
