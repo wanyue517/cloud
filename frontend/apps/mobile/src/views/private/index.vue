@@ -574,6 +574,26 @@ function previewHiddenItem(item: PrivateNodeItem) {
     hasChildren: false,
   }
 }
+function isMediaGridNode(node: DriveNode): boolean {
+  if (node.nodeType !== 'FILE') return false
+  const mime = (node.mimeType || '').toLowerCase()
+  const ext = node.name.includes('.') ? node.name.split('.').pop()?.toLowerCase() || '' : ''
+  return (
+    mime.startsWith('image/') ||
+    mime.startsWith('video/') ||
+    /^(png|jpe?g|gif|webp|heic|heif|avif|bmp|mp4|mov|mkv|avi|webm|m4v|flv|wmv|ogv)$/.test(ext)
+  )
+}
+
+function formatGridDate(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
 </script>
 
 <template>
@@ -712,28 +732,28 @@ function previewHiddenItem(item: PrivateNodeItem) {
         <div class="m-record-actions">
           <button
             type="button"
-            class="tap-press m-icon-action m-icon-action-plain m-icon-action-lg text-foreground"
+            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
             :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
             @click="privateViewMode = privateViewMode === 'list' ? 'grid' : 'list'"
           >
-            <LayoutGrid v-if="privateViewMode === 'list'" :size="21" :stroke-width="2.2" />
-            <List v-else :size="21" :stroke-width="2.2" />
+            <LayoutGrid v-if="privateViewMode === 'list'" :size="20" />
+            <List v-else :size="20" />
           </button>
           <button
             type="button"
-            class="tap-press m-icon-action m-icon-action-plain m-icon-action-lg text-foreground"
+            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
             aria-label="新建文件夹"
             @click="createFolderOpen = true"
           >
-            <FolderPlus :size="21" :stroke-width="2.2" />
+            <FolderPlus :size="20" />
           </button>
           <button
             type="button"
-            class="tap-press m-icon-action m-icon-action-plain m-icon-action-lg text-primary"
+            class="tap-press m-icon-action m-icon-action-plain text-primary"
             aria-label="上传文件"
             @click="uploadInputRef?.click()"
           >
-            <Upload :size="21" :stroke-width="2.2" />
+            <Upload :size="20" />
           </button>
         </div>
       </div>
@@ -741,88 +761,107 @@ function previewHiddenItem(item: PrivateNodeItem) {
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
 
       <div class="flex-1 m-page py-2 pb-16">
-        <DirectoryLoading v-if="loadingNodes" />
-        <EmptyState v-else-if="spaceNodes.length === 0 && currentFolderId === '0'" title="当前私密目录为空" />
+        <DirectoryLoading v-if="loadingNodes && spaceNodes.length === 0" />
+        <EmptyState v-else-if="!loadingNodes && spaceNodes.length === 0 && currentFolderId === '0'" title="当前私密目录为空" />
         <Transition v-else name="m-fade" mode="out-in">
-          <!-- 列表模式 -->
-          <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3">
-            <div class="ios-file-list m-record-group divide-y divide-border">
+          <!-- 列表模式（与文件管理列表视图完全对齐） -->
+          <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3" :class="{ 'm-dir-switching': loadingNodes }">
+            <div class="ios-file-list m-record-group divide-y divide-border mt-1">
               <div
                 v-if="currentFolderId !== '0'"
                 role="button"
                 tabindex="0"
-                class="file-node-row m-record-row tap-press w-full flex items-center gap-3 text-left active:bg-accent/50"
+                class="file-node-row m-record-row w-full flex items-center gap-3 text-left select-none active:bg-accent/50"
                 aria-label="返回上一级"
                 @click="goPrivateParent"
                 @keydown.enter.self.prevent="goPrivateParent"
+                @keydown.space.self.prevent="goPrivateParent"
               >
                 <ParentFolderIcon variant="list" />
                 <div class="flex-1 min-w-0">
-                  <p class="m-record-title truncate text-foreground">返回上一级</p>
-                  <p class="text-xs text-muted-foreground mt-0.5">回到上一层目录</p>
+                  <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
+                  <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
                 </div>
               </div>
               <div
                 v-for="node in spaceNodes"
                 :key="node.id"
                 role="button" tabindex="0"
-                class="file-node-row m-record-row tap-press w-full flex items-center gap-3 text-left active:bg-accent/50"
+                class="file-node-row m-record-row w-full flex items-center gap-3 text-left select-none active:bg-accent/50"
                 @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
                 @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
               >
                 <NodeThumb :node="node" variant="list" ephemeral />
                 <div class="flex-1 min-w-0">
-                  <p class="m-record-title truncate text-foreground">{{ node.name }}</p>
-                  <p class="text-xs text-muted-foreground mt-0.5">
+                  <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
+                  <p class="text-xs text-muted-foreground mt-0.5 truncate">
                     {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
                   </p>
                 </div>
                 <button type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
-                  <MoreVertical :size="17" />
+                  <MoreVertical :size="20" />
                 </button>
               </div>
             </div>
-            <EmptyState v-if="spaceNodes.length === 0" title="当前私密目录为空" />
+            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" title="当前私密目录为空" />
           </div>
 
-          <!-- 三列网格缩略图模式 -->
-          <div v-else key="private-grid" class="space-y-3">
+          <!-- 三列网格缩略图模式（与文件管理网格视图完全对齐） -->
+          <div v-else key="private-grid" class="space-y-3" :class="{ 'm-dir-switching': loadingNodes }">
             <div class="m-file-grid grid grid-cols-3 pt-1">
               <div
                 v-if="currentFolderId !== '0'"
                 role="button"
                 tabindex="0"
-                class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border border-transparent bg-transparent text-left"
+                class="file-grid-card file-folder-card flex flex-col select-none"
                 aria-label="返回上一级"
                 @click="goPrivateParent"
                 @keydown.enter.self.prevent="goPrivateParent"
+                @keydown.space.self.prevent="goPrivateParent"
               >
-                <div class="flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
+                <div class="relative flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
                   <ParentFolderIcon variant="grid" />
                 </div>
-                <div class="w-full min-w-0 px-2.5 pb-2 pt-0.5 text-center">
-                  <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
+                <div class="flex items-center gap-1 px-2 pb-2 pt-0 text-center">
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
+                  </div>
                 </div>
               </div>
               <div
                 v-for="node in spaceNodes"
                 :key="node.id"
                 role="button" tabindex="0"
-                class="file-grid-card tap-press flex min-w-0 flex-col overflow-hidden rounded-2xl border text-left"
-                :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
+                class="file-grid-card flex flex-col select-none"
+                :class="node.nodeType === 'FOLDER' ? 'file-folder-card border-transparent bg-transparent' : 'border-border/60 bg-card'"
                 @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
                 @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="openPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
               >
-                <div class="relative w-full">
-                  <NodeThumb :node="node" variant="grid" aspect-ratio="4:3" fit="cover" ephemeral class="!rounded-none" />
-                  <span v-if="node.nodeType !== 'FOLDER'" class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/40 px-1.5 py-0.5 text-[12px] leading-tight text-white">{{ formatBytes(node.size) }}</span>
+                <div class="relative">
+                  <NodeThumb :node="node" variant="grid" :aspect-ratio="node.nodeType === 'FOLDER' ? '4:3' : '1:1'" ephemeral />
+                  <span
+                    v-if="isMediaGridNode(node)"
+                    class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white backdrop-blur-xs"
+                  >
+                    {{ formatBytes(node.size) }}
+                  </span>
                 </div>
-                <div class="w-full min-w-0 px-2.5 pb-2" :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'">
-                  <p class="truncate text-xs font-medium leading-snug text-foreground">{{ node.name }}</p>
+                <div
+                  class="flex items-center gap-1 px-2 pb-2"
+                  :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'"
+                >
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
+                      {{ node.name }}
+                    </p>
+                    <p v-if="node.nodeType !== 'FOLDER'" class="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
+                      {{ isMediaGridNode(node) ? formatGridDate(node.updatedAt) : `${formatGridDate(node.updatedAt)} · ${formatBytes(node.size)}` }}
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>
-            <EmptyState v-if="spaceNodes.length === 0" title="当前私密目录为空" />
+            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" title="当前私密目录为空" />
           </div>
         </Transition>
       </div>
