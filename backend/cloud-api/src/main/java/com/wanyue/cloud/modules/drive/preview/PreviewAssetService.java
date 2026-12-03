@@ -40,9 +40,10 @@ public class PreviewAssetService {
     private int videoProbeTimeoutSeconds = 60;
     @Value("${cloud.preview.video-transcode-timeout-seconds:1800}")
     private int videoTranscodeTimeoutSeconds = 1800;
-    @Value("${cloud.preview.video-max-source-bytes:9223372036854775807}")
-    private long videoMaxSourceBytes = Long.MAX_VALUE;
+    @Value("${cloud.preview.video-max-source-bytes:209715200}")
+    private long videoMaxSourceBytes = 209715200L;
     private final Semaphore concurrencyGuard;
+    private final Set<String> scheduledAssets = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor;
     private final HttpClient httpClient;
 
@@ -65,7 +66,7 @@ public class PreviewAssetService {
         this.maxSourceBytes = Math.max(1024L * 1024, maxSourceBytes);
         int pool = Math.max(1, maxConcurrency);
         this.concurrencyGuard = new Semaphore(pool);
-        this.executor = Executors.newFixedThreadPool(pool, r -> {
+        this.executor = new ThreadPoolExecutor(pool, pool, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16), r -> {
             Thread t = new Thread(r, "preview-worker");
             t.setDaemon(true);
             return t;
@@ -318,43 +319,51 @@ public class PreviewAssetService {
     }
 
     private void submitAsync(String assetId, long versionId, String assetType, java.util.function.Supplier<DriveModels.Content> loader) {
-        executor.submit(() -> {
-            boolean acquired = false;
-            try {
-                acquired = concurrencyGuard.tryAcquire(timeoutSeconds, TimeUnit.SECONDS);
-                if (!acquired) {
-                    markFailed(assetId, "转换队列繁忙，等待资源超时，请稍后重试");
-                    return;
-                }
-                if (db.update("UPDATE preview_asset SET status='PROCESSING', updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'",
-                        Long.parseLong(assetId)) == 0) return;
-                DriveModels.Content source = loader.get();
-                if ("OFFICE_PDF".equals(assetType)) {
-                    convertOfficeViaGotenberg(assetId, versionId, source);
-                } else if ("VIDEO_MP4".equals(assetType) || "LIVE_PHOTO_MP4".equals(assetType)) {
-                    Path extracted = null;
-                    try {
-                        if ("LIVE_PHOTO_MP4".equals(assetType) && "IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))) {
-                            var segment = MotionPhotoReader.find(source.path())
-                                    .orElseThrow(() -> BizException.notFound("未检测到支持的动态照片视频"));
-                            extracted = Files.createTempFile(previewRoot, "motion-", ".mp4");
-                            MotionPhotoReader.extract(source.path(), segment, extracted);
-                            source = new DriveModels.Content(extracted, Files.size(extracted), "motion.mp4", "video/mp4");
-                        }
-                        transcodeVideoViaFfmpeg(assetId, versionId, source, assetType);
-                    } finally {
-                        if (extracted != null) Files.deleteIfExists(extracted);
+        if (!scheduledAssets.add(assetId)) return;
+        try {
+            executor.submit(() -> {
+                boolean acquired = false;
+                try {
+                    acquired = concurrencyGuard.tryAcquire(timeoutSeconds, TimeUnit.SECONDS);
+                    if (!acquired) {
+                        markFailed(assetId, "转换队列繁忙，等待资源超时，请稍后重试");
+                        return;
                     }
+                    if (db.update("UPDATE preview_asset SET status='PROCESSING', updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'",
+                            Long.parseLong(assetId)) == 0) return;
+                    DriveModels.Content source = loader.get();
+                    if ("OFFICE_PDF".equals(assetType)) {
+                        convertOfficeViaGotenberg(assetId, versionId, source);
+                    } else if ("VIDEO_MP4".equals(assetType) || "LIVE_PHOTO_MP4".equals(assetType)) {
+                        Path extracted = null;
+                        try {
+                            if ("LIVE_PHOTO_MP4".equals(assetType) && "IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))) {
+                                var segment = MotionPhotoReader.find(source.path())
+                                        .orElseThrow(() -> BizException.notFound("未检测到支持的动态照片视频"));
+                                extracted = Files.createTempFile(previewRoot, "motion-", ".mp4");
+                                MotionPhotoReader.extract(source.path(), segment, extracted);
+                                source = new DriveModels.Content(extracted, Files.size(extracted), "motion.mp4", "video/mp4");
+                            }
+                            transcodeVideoViaFfmpeg(assetId, versionId, source, assetType);
+                        } finally {
+                            if (extracted != null) Files.deleteIfExists(extracted);
+                        }
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    markFailed(assetId, "转换任务被中断");
+                } catch (Exception e) {
+                    markFailed(assetId, e.getMessage() == null ? "预览转换失败" : e.getMessage());
+                } finally {
+                    if (acquired) concurrencyGuard.release();
+                    scheduledAssets.remove(assetId);
                 }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                markFailed(assetId, "转换任务被中断");
-            } catch (Exception e) {
-                markFailed(assetId, e.getMessage() == null ? "预览转换失败" : e.getMessage());
-            } finally {
-                if (acquired) concurrencyGuard.release();
-            }
-        });
+            });
+        } catch (RejectedExecutionException busy) {
+            db.update("UPDATE preview_asset SET status='FAILED', error_message=?, updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'",
+                    "预览转换队列繁忙，请稍后重试", Long.parseLong(assetId));
+            scheduledAssets.remove(assetId);
+        }
     }
 
     private void convertOfficeViaGotenberg(String assetId, long versionId, DriveModels.Content source) throws Exception {

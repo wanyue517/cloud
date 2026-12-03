@@ -80,16 +80,24 @@ with sync_playwright() as p:
             shot('failure-'+str(len(results)));results.append(dict(name=name,passed=False,error=str(e)));print('FAIL '+name+' '+str(e)[:220],flush=True)
     def home():
         goto('/home');expect(page.get_by_role('heading',name=re.compile('挽月'))).to_be_visible();expect(page.locator('.m-home-hero-art')).to_be_visible();shot('home')
-        page.get_by_role('button',name='云端相册',exact=True).click();expect(page.get_by_role('heading',name='云端相册',exact=True)).to_be_visible()
-    check('home shortcuts use real routes',home)
+        expect(page.get_by_role('heading',name='快捷访问')).to_have_count(0)
+        expect(page.get_by_role('heading',name='我的收藏')).to_have_count(0)
+        page.get_by_role('button',name='查看全部').click()
+        expect(page.get_by_role('heading',name='历史浏览')).to_be_visible()
+        expect(page.get_by_text('初夏的湖畔.jpg',exact=True)).to_be_visible()
+        goto('/me')
+        page.get_by_role('button',name='我的收藏').click()
+        expect(page.get_by_role('heading',name='我的收藏')).to_be_visible()
+        expect(page.get_by_text('产品设计说明.pdf',exact=True)).to_be_visible()
+    check('home history and profile favorites',home)
     def files():
         goto('/files/1');expect(page.get_by_role('button',name='旅行相册',exact=True)).to_be_visible()
         if page.get_by_role('button',name='切换网格视图').count():page.get_by_role('button',name='切换网格视图').click()
         shot('files-grid')
         assert page.locator('.file-grid-card').count()==6
         page.get_by_role('button',name='切换列表视图').click();expect(page.locator('.ios-file-list')).to_be_visible();shot('files-list')
-        page.get_by_role('button',name='旅行相册',exact=True).click();expect(page.locator('nav[aria-label="目录路径"]')).to_be_visible();assert not page.get_by_role('button',name='返回上一级',exact=True).count()
-        page.get_by_role('button',name='挽月空间',exact=True).last.click();expect(page.get_by_role('button',name='初夏的湖畔.jpg',exact=True)).to_be_visible()
+        page.get_by_role('button',name='旅行相册',exact=True).click();expect(page.locator('nav[aria-label="目录路径"]')).to_be_visible()
+        page.get_by_role('button',name='返回上一级',exact=True).click();expect(page.get_by_role('button',name='初夏的湖畔.jpg',exact=True)).to_be_visible()
         page.get_by_role('button',name='多选',exact=True).click();expect(page.get_by_text('已选 0 项',exact=True)).to_be_visible()
         page.get_by_role('button',name='全选',exact=True).click();expect(page.get_by_text('已选 6 项',exact=True)).to_be_visible();shot('files-select')
     check('file views, breadcrumb and multiselect',files)
@@ -131,7 +139,7 @@ with sync_playwright() as p:
     check('dark theme, accent persistence and profile route',appearance)
     goto('/settings/appearance');page.get_by_role('button',name='月光 · 浅色').click()
     # Representative real pages, plus all existing setting routes, at narrow/wide widths.
-    routes=['/home','/files/1','/photos','/shared','/me','/settings','/settings/profile','/settings/security','/settings/appearance','/settings/files','/settings/network','/settings/cache','/settings/photo-backup','/search','/tasks','/messages','/private','/trash','/offline','/tools/doc-scan','/settings/server','/admin-overview']
+    routes=['/recent','/favorites','/home','/files/1','/photos','/shared','/me','/settings','/settings/profile','/settings/security','/settings/appearance','/settings/files','/settings/network','/settings/cache','/settings/photo-backup','/search','/tasks','/messages','/private','/trash','/offline','/tools/doc-scan','/settings/server','/admin-overview']
     for width in [360,430]:
         page.set_viewport_size(dict(width=width,height=844))
         for path in routes:

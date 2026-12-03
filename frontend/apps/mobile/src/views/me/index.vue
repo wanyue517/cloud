@@ -11,7 +11,7 @@ import {
   CloudUpload,
   DownloadCloud,
   FileScan,
-  HardDrive,
+  Star,
   Image as ImageIcon,
   LockKeyhole,
   LogOut,
@@ -20,7 +20,7 @@ import {
   QrCode,
   Shield,
   Trash2,
-  UploadCloud,
+  ArrowDownUp,
   Settings2,
   User,
 } from '@lucide/vue'
@@ -42,12 +42,6 @@ const refreshing = ref(false)
 const profilePressed = ref(false)
 onDeactivated(() => { profilePressed.value = false })
 const loggingOut = ref(false)
-const shortcuts = computed(() => [
-  { label: '相册', icon: ImageIcon, tone: 'violet', to: '/photos' },
-  mobileCapabilities.photoAutoBackup ? { label: '照片备份', icon: CloudUpload, tone: 'mint', to: '/settings/photo-backup' } : { label: '文件', icon: HardDrive, tone: 'mint', to: '/files' },
-  { label: '传输任务', icon: UploadCloud, tone: '', to: '/tasks' },
-  { label: '消息', icon: Bell, tone: 'amber', to: '/messages' },
-])
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
 onActivated(() => {
@@ -108,7 +102,7 @@ async function handleLogout() {
 </script>
 
 <template>
-  <MobileShell title="我的" :show-back="false">
+  <MobileShell class="fixed-tab-header" title="我的" :show-back="false">
     <template #right>
       <button type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="设置" @click="router.push('/settings')"><Settings2 :size="21" /></button>
       <button
@@ -121,7 +115,7 @@ async function handleLogout() {
         <QrCode :size="23" />
       </button>
     </template>
-    <PullRefresh v-model="refreshing" @refresh="onRefresh">
+    <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
       <div class="flex flex-col gap-4 px-4 py-4 pb-10">
         <LoadingSurface :loading="userState.loading && !userState.profile">
         <!-- 用户资料卡片 -->
@@ -173,14 +167,13 @@ async function handleLogout() {
         </section>
 
         </LoadingSurface>
-        <nav class="m-shortcuts my-2" aria-label="常用功能">
-          <button v-for="item in shortcuts" :key="item.to" type="button" class="m-shortcut relative" @click="router.push(item.to)">
-            <span class="m-shortcut-icon" :class="item.tone"><component :is="item.icon" /></span><span>{{ item.label }}</span>
-            <span v-if="item.to === '/messages' && mobileUi.unreadMessageCount" class="absolute top-0 right-2 rounded-full bg-destructive text-white px-1 text-[10px]">{{ Math.min(mobileUi.unreadMessageCount,99) }}</span>
-          </button>
-        </nav>
         <h2 class="m-section-title mt-2">文件与工具</h2>
         <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
+          <IosCell title="相册" is-link to="/photos"><template #icon><ImageIcon :size="22" class="text-violet-500" /></template></IosCell>
+          <IosCell v-if="mobileCapabilities.photoAutoBackup" title="照片备份" is-link to="/settings/photo-backup"><template #icon><CloudUpload :size="22" class="text-teal-500" /></template></IosCell>
+          <IosCell title="传输任务" :value="mobileUi.activeUploadCount || ''" is-link to="/tasks"><template #icon><ArrowDownUp :size="22" class="text-blue-500" /></template></IosCell>
+          <IosCell title="我的收藏" is-link to="/favorites"><template #icon><Star :size="22" class="text-amber-500" /></template></IosCell>
+          <IosCell title="消息中心" :value="mobileUi.unreadMessageCount || ''" is-link to="/messages"><template #icon><Bell :size="22" class="text-indigo-500" /></template></IosCell>
           <IosCell title="私密空间" is-link to="/private">
             <template #icon>
               <LockKeyhole :size="22" class="text-indigo-600 dark:text-indigo-400" />

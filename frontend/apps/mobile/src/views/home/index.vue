@@ -3,38 +3,32 @@ import { kPage } from 'konsta/vue'
 import { computed, onActivated, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  Bell,
+  Mail,
   Clock,
   Pin,
   Search,
-  Star,
-  UploadCloud,
+  ArrowDownUp,
   X,
-  Image as ImageIcon,
-  CloudUpload,
-  DownloadCloud,
-  LockKeyhole,
   ShieldCheck,
   ChevronRight,
-  FolderOpen,
 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
+import { nodeLocation } from '@/lib/node-location'
+import RecentAccessList from '@/components/drive/RecentAccessList.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
-import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
+import { formatBytes } from '@repo/drive-core/format'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import {
   mobileDriveApi,
-  type DriveNode,
   type QuickAccessItem,
   type RecentAccessItem,
 } from '@/api/drive'
 import { DirectoryLoading, EmptyState, PullRefresh } from '@/components/common'
 import { mobileUi } from '@/stores/mobile-ui'
 import { fetchSpaces } from '@/stores/spaces'
-import { HOME_FAVORITE_LIMIT } from '@/lib/favorites'
 import { computeQuotaState, fetchUserProfile, userState } from '@/stores/user'
 import { loadSiteConfig, siteConfig } from '@/composables/useSiteConfig'
-import { mobileCapabilities, resolveServerAssetUrl } from '@/native'
+import { resolveServerAssetUrl } from '@/native'
 import moonlightCloud from '@/assets/illustrations/moonlight-cloud.webp'
 
 const router = useRouter()
@@ -43,7 +37,6 @@ defineOptions({ name: 'TabHome' })
 const loading = ref(true)
 const refreshing = ref(false)
 const quickItems = ref<QuickAccessItem[]>([])
-const favoriteItems = ref<DriveNode[]>([])
 const recentItems = ref<RecentAccessItem[]>([])
 const quota = computed(() => computeQuotaState(userState.profile?.usedBytes, userState.profile?.quotaBytes))
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
@@ -51,18 +44,6 @@ const greeting = computed(() => {
   const hour = new Date().getHours()
   return hour < 6 ? '夜深了' : hour < 12 ? '早安' : hour < 18 ? '午后好' : '晚上好'
 })
-const shortcuts = computed(() => [
-  { label: '云端相册', icon: ImageIcon, tone: 'violet', to: '/photos' },
-  mobileCapabilities.photoAutoBackup ? { label: '照片备份', icon: CloudUpload, tone: 'mint', to: '/settings/photo-backup' } : { label: '文件管理', icon: FolderOpen, tone: 'mint', to: '/files' },
-  mobileCapabilities.offlineCache ? { label: '离线文件', icon: DownloadCloud, tone: '', to: '/offline' } : { label: '传输任务', icon: UploadCloud, tone: '', to: '/tasks' },
-  { label: '私密空间', icon: LockKeyhole, tone: 'amber', to: '/private' },
-])
-
-const favoriteTotal = ref<number | null>(null)
-const favoriteError = ref('')
-const favoriteLoading = ref(false)
-const favoritePending = ref(new Set<string>())
-let favoriteSeq = 0
 let pinSeq = 0
 const pinPending = ref(new Set<string>())
 const quickError = ref('')
@@ -79,34 +60,13 @@ async function loadPins() {
 }
 let loadSeq = 0
 let alive = true
-onBeforeUnmount(() => { alive = false; loadSeq++; favoriteSeq++ })
-
-async function loadFavorites() {
-  if (!alive || favoritePending.value.size) return
-  const seq = ++favoriteSeq
-  favoriteLoading.value = true
-  favoriteError.value = ''
-  try {
-    const result = await mobileDriveApi.allFavorites({ page: 1, pageSize: HOME_FAVORITE_LIMIT, sort: 'updated' })
-    if (seq !== favoriteSeq || !alive) return
-    favoriteItems.value = result.items
-    favoriteTotal.value = result.total
-  } catch (err) {
-    if (seq !== favoriteSeq || !alive) return
-    // An incomplete result must not be presented as the user's actual collection.
-    favoriteItems.value = []
-    favoriteTotal.value = null
-    favoriteError.value = normalizeErrorMessage(err, '加载收藏失败')
-  } finally {
-    if (seq === favoriteSeq) favoriteLoading.value = false
-  }
-}
+onBeforeUnmount(() => { alive = false; loadSeq++ })
 
 async function loadHomeData(forceSpaces = false) {
   const seq = ++loadSeq
   try {
     await Promise.all([
-      fetchSpaces(forceSpaces), fetchUserProfile(forceSpaces), loadSiteConfig(), loadPins(), loadFavorites(),
+      fetchSpaces(forceSpaces), fetchUserProfile(forceSpaces), loadSiteConfig(), loadPins(),
       mobileDriveApi.listRecent().then(items => {
         if (alive && seq === loadSeq) { recentItems.value = items; recentError.value = '' }
       }).catch(err => {
@@ -130,15 +90,6 @@ async function onRefresh() {
   await loadHomeData(true)
 }
 
-function openNode(spaceId: string, nodeId: string, nodeType: string, parentId = '0') {
-  if (nodeType === 'FOLDER') {
-    void router.push(`/files/${spaceId}/folders/${nodeId}`)
-  } else {
-    const base = parentId && parentId !== '0' ? `/files/${spaceId}/folders/${parentId}` : `/files/${spaceId}`
-    void router.push({ path: base, query: { preview: nodeId } })
-  }
-}
-
 async function unpinItem(item: QuickAccessItem) {
   if (pinPending.value.has(item.id)) return
   pinPending.value.add(item.id)
@@ -155,28 +106,10 @@ async function unpinItem(item: QuickAccessItem) {
   }
 }
 
-async function unfavoriteItem(node: DriveNode) {
-  if (favoritePending.value.has(node.id)) return
-  favoritePending.value.add(node.id)
-  // A read started before this write must never restore the old list.
-  favoriteSeq++
-  try {
-    await mobileDriveApi.setFavorite(node.spaceId, node.id, false)
-    if (!alive) return
-    favoriteItems.value = favoriteItems.value.filter(i => i.id !== node.id)
-    if (favoriteTotal.value !== null) favoriteTotal.value = Math.max(0, favoriteTotal.value - 1)
-    toast.success('已取消收藏')
-  } catch (err) {
-    if (alive) toast.error(normalizeErrorMessage(err, '操作失败'))
-  } finally {
-    favoritePending.value.delete(node.id)
-    if (alive && !favoritePending.value.size) await loadFavorites()
-  }
-}
 </script>
 
 <template>
-  <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
+  <k-page class="fixed-tab-header ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <header class="home-search-header sticky top-0 z-20 safe-top">
       <div class="m-home-brandbar">
         <div class="flex items-center gap-2 min-w-0">
@@ -184,19 +117,19 @@ async function unfavoriteItem(node: DriveNode) {
           <span class="text-sm font-semibold truncate">{{ siteConfig.siteName }}</span>
         </div>
         <div class="flex items-center">
-          <button type="button" class="m-icon-action m-icon-action-plain relative text-muted-foreground" aria-label="传输任务" @click="router.push('/tasks')">
-            <UploadCloud :size="21" />
+          <button type="button" class="m-header-action m-icon-action m-icon-action-plain relative text-muted-foreground" aria-label="传输任务" @click="router.push('/tasks')">
+            <ArrowDownUp :size="24" />
             <span v-if="mobileUi.activeUploadCount" class="m-status-dot" />
           </button>
-          <button type="button" class="m-icon-action m-icon-action-plain relative text-muted-foreground" aria-label="消息中心" @click="router.push('/messages')">
-            <Bell :size="21" />
+          <button type="button" class="m-header-action m-icon-action m-icon-action-plain relative text-muted-foreground" aria-label="消息中心" @click="router.push('/messages')">
+            <Mail :size="24" />
             <span v-if="mobileUi.unreadMessageCount" class="m-status-dot" />
           </button>
         </div>
       </div>
     </header>
 
-    <PullRefresh v-model="refreshing" @refresh="onRefresh">
+    <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
       <DirectoryLoading v-if="loading" label="正在加载文件" />
 
       <div v-else class="home-content space-y-6 m-page pt-3 pb-8">
@@ -227,50 +160,8 @@ async function unfavoriteItem(node: DriveNode) {
             </div>
           </div>
         </section>
-        <nav class="m-shortcuts" aria-label="常用功能">
-          <button v-for="item in shortcuts" :key="item.to" type="button" class="m-shortcut" @click="router.push(item.to)">
-            <span class="m-shortcut-icon" :class="item.tone"><component :is="item.icon" /></span><span>{{ item.label }}</span>
-          </button>
-        </nav>
-        <!-- 最近使用 -->
-        <section class="space-y-2.5">
-          <div class="flex items-center justify-between">
-            <h2 class="text-lg font-semibold flex items-center gap-1.5 text-foreground">
-              <Clock :size="15" class="text-primary" />
-              <span>继续浏览</span>
-            </h2>
-            <button type="button" class="m-text-action text-primary" @click="router.push('/files')">查看全部 <ChevronRight :size="14" /></button>
-          </div>
-
-          <p v-if="recentError" class="text-xs text-muted-foreground">{{ recentError }} <button class="text-primary" @click="loadHomeData(true)">重试</button></p>
-          <div v-else-if="recentItems.length > 0" class="m-record-group divide-y divide-border">
-            <button
-              v-for="item in recentItems"
-              :key="item.id"
-              type="button"
-              class="w-full m-record-row flex items-center gap-3 text-left active:bg-accent/50"
-              @click="openNode(item.spaceId, item.id, item.nodeType, item.parentId)"
-            >
-              <NodeThumb :node="item" variant="list" />
-              <div class="flex-1 min-w-0">
-                <p class="text-[15px] leading-[22px] font-medium truncate text-foreground">{{ item.name }}</p>
-                <p class="text-xs text-muted-foreground mt-0.5 truncate">
-                  {{ item.spaceName }} · {{ formatBytes(item.size) }} · {{ formatRelativeTime(item.accessedAt) }}
-                </p>
-              </div>
-            </button>
-          </div>
-
-          <EmptyState
-            v-else
-            title="暂无最近访问记录"
-            description="浏览或预览过的文件会自动出现在这里"
-            action-text="前往文件"
-            @action="router.push('/files')"
-          />
-        </section>
         <!-- 快捷访问 -->
-        <section class="space-y-2.5">
+        <section v-if="quickItems.length || quickError" class="space-y-2.5">
           <div class="flex items-center justify-between">
             <h2 class="text-lg font-semibold flex items-center gap-1.5 text-foreground">
               <Pin :size="15" class="text-primary" />
@@ -298,7 +189,7 @@ async function unfavoriteItem(node: DriveNode) {
               <button
                 type="button"
                 class="text-left space-y-1.5"
-                @click="openNode(item.spaceId, item.nodeId, item.nodeType, item.parentId)"
+                @click="router.push(nodeLocation(item.spaceId, item.nodeId, item.nodeType, item.parentId))"
               >
                 <NodeThumb
                   :node="{ id: item.nodeId, spaceId: item.spaceId, name: item.name, nodeType: item.nodeType, currentVersionId: item.currentVersionId, revision: item.revision, mimeType: item.mimeType }"
@@ -310,69 +201,28 @@ async function unfavoriteItem(node: DriveNode) {
             </div>
           </div>
 
-          <div
-            v-else
-            class="rounded-xl border border-dashed border-border bg-card/50 px-4 py-4 text-xs text-muted-foreground text-center"
-          >
-            在文件菜单中选择「固定到快捷访问」，常用目录和文档会出现在这里
-          </div>
         </section>
-
-        <!-- 我的收藏 -->
+        <!-- 最近使用 -->
         <section class="space-y-2.5">
           <div class="flex items-center justify-between">
             <h2 class="text-lg font-semibold flex items-center gap-1.5 text-foreground">
-              <Star :size="15" class="text-amber-500" />
-              <span>我的收藏</span>
+              <Clock :size="15" class="text-primary" />
+              <span>继续浏览</span>
             </h2>
-            <span class="text-xs text-muted-foreground">{{ favoriteTotal === null ? (favoriteLoading ? '加载中' : '未获取') : favoriteTotal > favoriteItems.length ? `显示 ${favoriteItems.length} / ${favoriteTotal} 项` : `${favoriteTotal} 项` }}</span>
+            <button type="button" class="m-text-action text-primary" @click="router.push('/recent')">查看全部 <ChevronRight :size="14" /></button>
           </div>
 
-          <div v-if="favoriteError" class="rounded-xl border border-dashed border-border px-4 py-4 text-xs text-muted-foreground text-center">
-            <p>{{ favoriteError }}</p>
-            <button type="button" class="mt-2 text-primary" @click="loadHomeData(true)">重新加载</button>
-          </div>
-          <div v-else-if="favoriteLoading && !favoriteItems.length" class="py-4 text-xs text-muted-foreground text-center">正在加载收藏…</div>
-          <div v-else-if="favoriteItems.length > 0" class="m-record-group divide-y divide-border">
-            <div
-              v-for="node in favoriteItems"
-              :key="node.id"
-              class="m-record-row flex items-center gap-3"
-            >
-              <button
-                type="button"
-                class="flex flex-1 items-center gap-3 min-w-0 text-left"
-                @click="openNode(node.spaceId, node.id, node.nodeType, node.parentId)"
-              >
-                <NodeThumb :node="node" variant="list" />
-                <div class="flex-1 min-w-0">
-                  <p class="text-[15px] leading-[22px] font-medium truncate text-foreground">{{ node.name }}</p>
-                  <p class="text-xs text-muted-foreground mt-0.5">
-                    {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
-                  </p>
-                </div>
-              </button>
-              <button
-                type="button"
-                class="m-icon-action text-amber-500"
-                aria-label="取消收藏"
-                :disabled="favoritePending.has(node.id)"
-                @click="unfavoriteItem(node)"
-              >
-                <Star :size="16" class="fill-current" />
-              </button>
-            </div>
-          </div>
+          <p v-if="recentError" class="text-xs text-muted-foreground">{{ recentError }} <button class="text-primary" @click="loadHomeData(true)">重试</button></p>
+          <RecentAccessList v-else-if="recentItems.length" :items="recentItems.slice(0, 5)" />
 
-          <div
+          <EmptyState
             v-else
-            class="rounded-xl border border-dashed border-border bg-card/50 px-4 py-4 text-xs text-muted-foreground text-center"
-          >
-            暂无收藏内容，可在文件列表中收藏重要文件
-          </div>
+            title="暂无最近访问记录"
+            description="浏览或预览过的文件会自动出现在这里"
+            action-text="前往文件"
+            @action="router.push('/files')"
+          />
         </section>
-
-
       </div>
     </PullRefresh>
   </k-page>

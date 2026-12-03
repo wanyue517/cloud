@@ -16,15 +16,16 @@ import {
 import { Button } from '@repo/ui/button'
 import { formatDuration } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { hasDecodedVideoFrame, isQuickTimeVideo, needsVideoCompatibility } from '@repo/drive-core/media-playback'
+import { canUseCompleteVideoFallback, classifyMediaFailure, COMPLETE_VIDEO_FALLBACK_MESSAGE, hasDecodedVideoFrame, monitorPlaybackClock } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
   supportsNativeHls,
   type VideoAssetType,
   type VideoStreamState,
 } from '@repo/drive-core/video-streaming'
-import { drive, type DriveNode, type PreviewAsset, type Version, type VideoProbe } from '@/api/drive'
+import { drive, type DriveNode, type PreviewAsset, type Version } from '@/api/drive'
 
+type PlaybackOutcome = 'playing' | 'ready' | 'failed' | 'decode-error'
 type PlaybackPhase = 'loading' | 'ready' | 'playing' | 'buffering' | 'paused' | 'error'
 type VideoWithFrameCallback = HTMLVideoElement & {
   requestVideoFrameCallback?: (cb: (now: number, metadata: { presentedFrames?: number; mediaTime?: number }) => void) => number
@@ -36,16 +37,8 @@ const props = defineProps<{ node: DriveNode; version?: Version }>()
 const emit = defineEmits<{ download: [] }>()
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const SAFARI_UNSUPPORTED_CONTAINERS = new Set(['matroska', 'webm', 'avi', 'flv', 'asf', 'wmv', 'ogg', 'rm'])
-const SAFARI_UNSUPPORTED_VIDEO_CODECS = new Set(['vp8', 'vp9', 'av1', 'theora', 'wmv1', 'wmv2', 'wmv3', 'mpeg2video', 'mpeg4', 'msmpeg4v3'])
-const SAFARI_UNSUPPORTED_AUDIO_CODECS = new Set(['ac3', 'eac3', 'dts', 'truehd', 'vorbis', 'opus', 'wmav2'])
 
 const preferProgressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false'
-const isSafariBrowser =
-  typeof navigator !== 'undefined' &&
-  /Safari/i.test(navigator.userAgent) &&
-  !/Chrome|Chromium|Edg|OPR|Android/i.test(navigator.userAgent)
-
 const rootRef = ref<HTMLElement | null>(null)
 const videoRef = ref<HTMLVideoElement | null>(null)
 const scrubTrackRef = ref<HTMLElement | null>(null)
@@ -55,6 +48,7 @@ const videoMounted = ref(false)
 const firstFrame = ref(false)
 const posterUrl = ref('')
 const retrying = ref(false)
+const playbackError = ref('')
 const controlsVisible = ref(true)
 const currentTime = ref(0)
 const duration = ref(0)
@@ -74,6 +68,7 @@ let runSeq = 0
 let posterSeq = 0
 let pollTimer: number | null = null
 let controlsHideTimer: number | null = null
+let disposeClock: (() => void) | undefined
 let disposeHls: (() => void) | undefined
 let activeAsset: VideoAssetType = 'ORIGINAL'
 let activeStreamMode: 'DIRECT' | 'PROXY' | undefined
@@ -149,6 +144,8 @@ async function loadPoster(currentPosterSeq: number) {
 
 function teardownVideo() {
   clearTimers()
+  disposeClock?.()
+  disposeClock = undefined
   disposeHls?.()
   disposeHls = undefined
   progressReporter.flush()
@@ -173,33 +170,6 @@ function teardownVideo() {
   resumePromptEvaluated = false
 }
 
-function shouldPreRouteCompatibility(probe: VideoProbe | null): boolean {
-  if (isSafariBrowser) {
-    if (!probe || (probe.status && probe.status !== 'READY')) return false
-    const container = (probe.container || '').toLowerCase()
-    const vCodec = (probe.videoCodec || '').toLowerCase()
-    const aCodec = (probe.audioCodec || '').toLowerCase()
-    if (SAFARI_UNSUPPORTED_CONTAINERS.has(container)) return true
-    if (vCodec && SAFARI_UNSUPPORTED_VIDEO_CODECS.has(vCodec)) return true
-    if (aCodec && SAFARI_UNSUPPORTED_AUDIO_CODECS.has(aCodec)) return true
-    return false
-  }
-  if (isQuickTimeVideo(props.node.name, props.node.mimeType)) return true
-  if (probe && (!probe.status || probe.status === 'READY') && needsVideoCompatibility(probe, videoRef.value)) return true
-  return false
-}
-
-async function quickProbe(seq: number): Promise<VideoProbe | null> {
-  try {
-    const probePromise = drive.videoProbe(props.node, props.version?.id ?? props.node.currentVersionId ?? undefined)
-    const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 350))
-    const result = await Promise.race([probePromise, timeout])
-    return seq === runSeq ? result : null
-  } catch {
-    return null
-  }
-}
-
 function evaluateResumePrompt() {
   if (savedResumePosition === null || resumePromptEvaluated) return
   if (!Number.isFinite(duration.value) || duration.value <= 0) return
@@ -214,7 +184,7 @@ async function waitForPlayable(
   seq: number,
   startPos: number,
   timeoutMs: number,
-): Promise<'playing' | 'ready' | 'failed'> {
+): Promise<PlaybackOutcome> {
   return new Promise((resolve) => {
     const video = el as VideoWithFrameCallback
     let settled = false
@@ -244,7 +214,7 @@ async function waitForPlayable(
       el.removeEventListener('error', onError)
     }
 
-    const done = (result: 'playing' | 'ready' | 'failed') => {
+    const done = (result: PlaybackOutcome) => {
       if (settled) return
       settled = true
       cleanup()
@@ -366,9 +336,9 @@ async function waitForPlayable(
 
     const onTimeUpdate = () => {
       if (settled || finalizing || seq !== runSeq) return
-      if (warmupStarted && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
+      if (warmupStarted && !el.seeking && !el.paused && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
         try { el.pause() } catch { /* ignore */ }
-        done('failed')
+        done('decode-error')
         return
       }
       if (typeof video.requestVideoFrameCallback !== 'function' && el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2 && hasDecodedVideoFrame(el)) {
@@ -378,7 +348,7 @@ async function waitForPlayable(
 
     const onError = () => {
       if (settled || finalizing || seq !== runSeq) return
-      done('failed')
+      done(classifyMediaFailure(el.error?.code) === 'media' ? 'decode-error' : 'failed')
     }
 
     const timer = window.setTimeout(() => {
@@ -408,8 +378,10 @@ async function attachAndVerify(
   seq: number,
   startPos = 0,
   timeoutMs = 10_000,
-): Promise<'playing' | 'ready' | 'failed'> {
+): Promise<PlaybackOutcome> {
   if (seq !== runSeq) return 'failed'
+  disposeClock?.()
+  disposeClock = undefined
   disposeHls?.()
   disposeHls = undefined
   activeAsset = assetType
@@ -443,7 +415,11 @@ async function attachAndVerify(
     el.load()
   }
 
-  return waitForPlayable(el, seq, startPos, timeoutMs)
+  const outcome = await waitForPlayable(el, seq, startPos, timeoutMs)
+  if (seq === runSeq && (outcome === 'playing' || outcome === 'ready')) {
+    disposeClock = monitorPlaybackClock(el, reason => { void recoverMidPlaybackError(reason) })
+  }
+  return outcome
 }
 
 async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<VideoAssetType | null> {
@@ -463,13 +439,14 @@ async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<
           if (status !== 409 && status !== 404) throw err
           if (seq !== runSeq) return null
           progressiveVideo = false
-          if (triggeredRetry) {
-            await drive.retryPreviewAsset(props.node, 'VIDEO_MP4', versionId)
-            triggeredRetry = false
-          }
-          asset = await drive.previewAsset(props.node, 'VIDEO_MP4', versionId)
+          continue
         }
       } else {
+        const size = props.version ? props.version.size : props.node.size
+        if (!canUseCompleteVideoFallback(size)) {
+          playbackError.value = COMPLETE_VIDEO_FALLBACK_MESSAGE
+          return null
+        }
         if (triggeredRetry) {
           await drive.retryPreviewAsset(props.node, 'VIDEO_MP4', versionId)
           triggeredRetry = false
@@ -500,7 +477,7 @@ async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<
   return null
 }
 
-async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<'playing' | 'ready' | 'failed'> {
+async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<PlaybackOutcome> {
   const versionId = props.version?.id ?? props.node.currentVersionId ?? undefined
   let ticket
   try {
@@ -526,6 +503,7 @@ async function loadVideo(startPos = 0, forceTranscodeRetry = false) {
   const currentPosterSeq = ++posterSeq
   teardownVideo()
   progressiveVideo = preferProgressiveVideo
+  playbackError.value = ''
   midPlaybackRecovered = false
   activeAsset = 'ORIGINAL'
   activeStreamMode = undefined
@@ -540,23 +518,20 @@ async function loadVideo(startPos = 0, forceTranscodeRetry = false) {
     evaluateResumePrompt()
   }).catch(() => undefined)
 
-  const probe = forceTranscodeRetry ? null : await quickProbe(seq)
-  if (seq !== runSeq) return
+  let outcome: PlaybackOutcome = 'failed'
 
-  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
-
-  if (!forceTranscodeRetry && !shouldPreRouteCompatibility(probe)) {
+  if (!forceTranscodeRetry) {
     outcome = await tryAssetStream('ORIGINAL', seq, startPos, false)
     if (seq !== runSeq) return
   }
 
-  if (outcome === 'failed') {
+  if (forceTranscodeRetry || outcome === 'decode-error') {
     const compatAsset = await waitForCompatibleAsset(seq, forceTranscodeRetry)
     if (seq !== runSeq) return
     if (compatAsset) {
       outcome = await tryAssetStream(compatAsset, seq, startPos, false)
       if (seq !== runSeq) return
-      if (outcome === 'failed' && compatAsset === 'VIDEO_HLS') {
+      if (outcome === 'decode-error' && compatAsset === 'VIDEO_HLS') {
         progressiveVideo = false
         const mp4Asset = await waitForCompatibleAsset(seq, false)
         if (seq !== runSeq) return
@@ -578,11 +553,11 @@ async function loadVideo(startPos = 0, forceTranscodeRetry = false) {
   }
 }
 
-async function handleRetryPlayback() {
+async function handleRetryPlayback(compatible = false) {
   if (retrying.value) return
   retrying.value = true
   try {
-    await loadVideo(currentTime.value, true)
+    await loadVideo(currentTime.value, compatible)
   } finally {
     retrying.value = false
   }
@@ -758,11 +733,10 @@ function onVideoProgress() {
   if (videoRef.value) updateBuffered(videoRef.value)
 }
 
-async function recoverMidPlaybackError() {
+async function recoverMidPlaybackError(reason = classifyMediaFailure(videoRef.value?.error?.code)) {
   if (phase.value === 'loading' || phase.value === 'error') return
   const seq = runSeq
   const resumePos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
-  const mediaErrCode = videoRef.value?.error?.code
   if (midPlaybackRecovered) {
     teardownVideo()
     phase.value = 'error'
@@ -771,12 +745,12 @@ async function recoverMidPlaybackError() {
   midPlaybackRecovered = true
   phase.value = 'buffering'
 
-  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
-  if (activeAsset === 'ORIGINAL' && mediaErrCode !== 3 && mediaErrCode !== 4) {
+  let outcome: PlaybackOutcome = 'failed'
+  if (activeAsset === 'ORIGINAL' && reason === 'network') {
     outcome = await tryAssetStream('ORIGINAL', seq, resumePos, activeStreamMode === 'DIRECT' && activeProxyFallbackAllowed)
   }
   if (seq !== runSeq) return
-  if (outcome === 'failed') {
+  if (activeAsset === 'ORIGINAL' && (reason === 'media' || outcome === 'decode-error')) {
     const compatAsset = await waitForCompatibleAsset(seq, false)
     if (seq !== runSeq) return
     if (compatAsset) outcome = await tryAssetStream(compatAsset, seq, resumePos, false)
@@ -929,10 +903,12 @@ onBeforeUnmount(() => {
         @click.stop
       >
         <p class="text-sm font-medium text-white/95">暂时无法播放</p>
+        <p v-if="playbackError" class="text-xs text-white/80">{{ playbackError }}</p>
         <div class="flex items-center gap-2">
-          <Button variant="outline" size="sm" class="border-white/20 bg-white/10 text-white hover:bg-white/20" :disabled="retrying" @click="handleRetryPlayback">
+          <Button variant="outline" size="sm" class="border-white/20 bg-white/10 text-white hover:bg-white/20" :disabled="retrying" @click="handleRetryPlayback()">
             <RefreshCw :size="14" :class="{ 'animate-spin': retrying }" /> 重试
           </Button>
+          <Button variant="outline" size="sm" :disabled="retrying" @click="handleRetryPlayback(true)">兼容播放</Button>
           <Button size="sm" @click="emit('download')">
             <Download :size="14" /> 下载原件
           </Button>

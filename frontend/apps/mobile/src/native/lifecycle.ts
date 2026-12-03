@@ -10,23 +10,39 @@ import { isNativeApp } from './platform'
  */
 export function onAppStateChange(callback: (isActive: boolean) => void): () => void {
   const cleanups: Array<() => void> = []
+  let previous: boolean | undefined
+  const notify = (active: boolean) => {
+    if (previous === active) return
+    previous = active
+    callback(active)
+  }
 
-  // Only listen to document.visibilitychange on Web H5.
-  // In Capacitor native apps, presenting native UI (AVPlayerViewController, PHPicker,
-  // UIDocumentPicker, FaceID) obscures the WebView and fires visibilitychange='hidden'
-  // even though the app is still in the foreground.
   if (!isNativeApp() && typeof document !== 'undefined') {
     const onVis = () => {
-      callback(document.visibilityState === 'visible')
+      notify(document.visibilityState === 'visible')
     }
     document.addEventListener('visibilitychange', onVis)
+    const onFocus = () => { if (document.visibilityState === 'visible') notify(true) }
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('pageshow', onFocus)
+    cleanups.push(() => { window.removeEventListener('focus', onFocus); window.removeEventListener('pageshow', onFocus) })
     cleanups.push(() => document.removeEventListener('visibilitychange', onVis))
   }
 
   if (isNativeApp()) {
     let removed = false
+    let checking = false
+    const reconcile = () => {
+      if (removed || checking || previous === true || document.visibilityState !== 'visible') return
+      checking = true
+      void CapApp.getState().then(state => {
+        if (!removed && previous !== true && state.isActive && document.visibilityState === 'visible') notify(true)
+      }).catch(() => undefined).finally(() => { checking = false })
+    }
+    const reconcileTimer = setInterval(reconcile, 1000)
+    cleanups.push(() => clearInterval(reconcileTimer))
     void CapApp.addListener('appStateChange', ({ isActive }) => {
-      if (!removed) callback(isActive)
+      if (!removed) notify(isActive)
     }).then((handle) => {
       if (removed) {
         void handle.remove()
@@ -35,7 +51,11 @@ export function onAppStateChange(callback: (isActive: boolean) => void): () => v
           void handle.remove()
         })
       }
-    })
+    }).catch(() => undefined)
+    void CapApp.addListener('resume', () => { if (!removed) notify(true) }).then(handle => {
+      if (removed) void handle.remove()
+      else cleanups.push(() => { void handle.remove() })
+    }).catch(() => undefined)
     cleanups.push(() => {
       removed = true
     })
@@ -55,7 +75,6 @@ export function onAppStateChange(callback: (isActive: boolean) => void): () => v
 export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
   if (!isNativeApp()) return
   try {
-    await StatusBar.setOverlaysWebView({ overlay: true }).catch(() => undefined)
     await StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light })
   } catch {
     // ignore on unsupported platforms

@@ -6,19 +6,19 @@ import { Loader2, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/
 import { isConflictError } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { hasDecodedVideoFrame, isQuickTimeVideo, needsVideoCompatibility } from '@repo/drive-core/media-playback'
+import { canUseCompleteVideoFallback, classifyMediaFailure, COMPLETE_VIDEO_FALLBACK_MESSAGE, hasDecodedVideoFrame, monitorPlaybackClock } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
   supportsNativeHls,
   type VideoAssetType,
   type VideoStreamState,
 } from '@repo/drive-core/video-streaming'
-import { mobileDriveApi, type DriveNode, type PreviewAsset, type VideoProbe } from '@/api/drive'
+import { mobileDriveApi, type DriveNode, type PreviewAsset } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
 import { getMobileThumbWidth, networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
-import { getNativePlatform } from '@/native/platform'
 import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 
+type PlaybackOutcome = 'playing' | 'ready' | 'failed' | 'decode-error'
 type PlaybackPhase = 'idle' | 'loading' | 'ready' | 'playing' | 'buffering' | 'paused' | 'error'
 
 const props = withDefaults(
@@ -38,16 +38,9 @@ defineEmits<{
 }>()
 
 const VIDEO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const IOS_UNSUPPORTED_CONTAINERS = new Set(['matroska', 'webm', 'avi', 'flv', 'asf', 'wmv', 'ogg', 'rm'])
-const IOS_UNSUPPORTED_VIDEO_CODECS = new Set(['vp8', 'vp9', 'av1', 'theora', 'wmv1', 'wmv2', 'wmv3', 'mpeg2video', 'mpeg4', 'msmpeg4v3'])
-const IOS_UNSUPPORTED_AUDIO_CODECS = new Set(['ac3', 'eac3', 'dts', 'truehd', 'vorbis', 'opus', 'wmav2'])
 
 const preferProgressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false'
 const nativePlayerAvailable = supportsNativeVideoPlayer()
-const isIosWebKit =
-  getNativePlatform() === 'ios' ||
-  (typeof navigator !== 'undefined' && /iP(hone|ad|od)/i.test(navigator.userAgent))
-
 const videoRef = ref<HTMLVideoElement | null>(null)
 const scrubTrackRef = ref<HTMLElement | null>(null)
 
@@ -56,6 +49,7 @@ const videoMounted = ref(false)
 const firstFrame = ref(false)
 const needsCellularConfirm = ref(false)
 const retrying = ref(false)
+const playbackError = ref('')
 const posterUrl = ref('')
 const controlsVisible = ref(true)
 const currentTime = ref(0)
@@ -75,6 +69,7 @@ let posterAbort: AbortController | undefined
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let controlsHideTimer: ReturnType<typeof setTimeout> | undefined
 let longPressTimer: ReturnType<typeof setTimeout> | undefined
+let disposeClock: (() => void) | undefined
 let disposeHls: (() => void) | undefined
 let activeAsset: VideoAssetType = 'ORIGINAL'
 let activeStreamUrl = ''
@@ -172,6 +167,8 @@ async function ensurePoster() {
 
 function teardownVideo() {
   clearTimers()
+  disposeClock?.()
+  disposeClock = undefined
   disposeHls?.()
   disposeHls = undefined
   progressReporter.flush()
@@ -198,37 +195,6 @@ function teardownVideo() {
   speedBoosting = false
 }
 
-function shouldPreRouteCompatibility(probe: VideoProbe | null): boolean {
-  if (isIosWebKit) {
-    if (!probe || (probe.status && probe.status !== 'READY')) return false
-    const container = (probe.container || '').toLowerCase()
-    const vCodec = (probe.videoCodec || '').toLowerCase()
-    const aCodec = (probe.audioCodec || '').toLowerCase()
-    if (IOS_UNSUPPORTED_CONTAINERS.has(container)) return true
-    if (vCodec && IOS_UNSUPPORTED_VIDEO_CODECS.has(vCodec)) return true
-    if (aCodec && IOS_UNSUPPORTED_AUDIO_CODECS.has(aCodec)) return true
-    return false
-  }
-  if (isQuickTimeVideo(props.node.name, props.node.mimeType)) return true
-  if (probe && (!probe.status || probe.status === 'READY') && needsVideoCompatibility(probe, videoRef.value)) return true
-  return false
-}
-
-async function quickProbe(seq: number) {
-  try {
-    const probePromise = mobileDriveApi.videoProbe(
-      props.node.spaceId,
-      props.node.id,
-      props.versionId ?? props.node.currentVersionId ?? undefined,
-    )
-    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 350))
-    const result = await Promise.race([probePromise, timeout])
-    return seq === runSeq ? result : null
-  } catch {
-    return null
-  }
-}
-
 type VideoWithFrameCallback = HTMLVideoElement & {
   requestVideoFrameCallback?: (cb: (now: number, metadata: { presentedFrames?: number; mediaTime?: number }) => void) => number
   cancelVideoFrameCallback?: (handle: number) => void
@@ -239,7 +205,7 @@ async function waitForPlayable(
   seq: number,
   startPos: number,
   timeoutMs: number,
-): Promise<'playing' | 'ready' | 'failed'> {
+): Promise<PlaybackOutcome> {
   return new Promise((resolve) => {
     const video = el as VideoWithFrameCallback
     let settled = false
@@ -270,7 +236,7 @@ async function waitForPlayable(
       el.removeEventListener('error', onError)
     }
 
-    const done = (result: 'playing' | 'ready' | 'failed') => {
+    const done = (result: PlaybackOutcome) => {
       if (settled) return
       settled = true
       cleanup()
@@ -396,9 +362,9 @@ async function waitForPlayable(
       if (settled || finalizing || seq !== runSeq) return
       // Audio-only / undecodable video codec guard: if the silent clock advances > 1.8s
       // with zero decoded video frames, fall back cleanly to compatibility transcode with zero leaked audio.
-      if (warmupStarted && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
+      if (warmupStarted && !el.seeking && !el.paused && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
         try { el.pause() } catch { /* ignore */ }
-        done('failed')
+        done('decode-error')
         return
       }
       if (typeof video.requestVideoFrameCallback !== 'function' && el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2 && hasDecodedVideoFrame(el)) {
@@ -408,7 +374,7 @@ async function waitForPlayable(
 
     const onError = () => {
       if (settled || finalizing || seq !== runSeq) return
-      done('failed')
+      done(classifyMediaFailure(el.error?.code) === 'media' ? 'decode-error' : 'failed')
     }
 
     const timer = setTimeout(() => {
@@ -438,8 +404,10 @@ async function attachAndVerify(
   seq: number,
   startPos = 0,
   timeoutMs = 10_000,
-): Promise<'playing' | 'ready' | 'failed'> {
+): Promise<PlaybackOutcome> {
   if (seq !== runSeq) return 'failed'
+  disposeClock?.()
+  disposeClock = undefined
   disposeHls?.()
   disposeHls = undefined
   activeAsset = assetType
@@ -473,7 +441,11 @@ async function attachAndVerify(
     el.load()
   }
 
-  return waitForPlayable(el, seq, startPos, timeoutMs)
+  const outcome = await waitForPlayable(el, seq, startPos, timeoutMs)
+  if (seq === runSeq && (outcome === 'playing' || outcome === 'ready')) {
+    disposeClock = monitorPlaybackClock(el, reason => { void recoverMidPlaybackError(reason) })
+  }
+  return outcome
 }
 
 async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<VideoAssetType | null> {
@@ -493,13 +465,14 @@ async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<
           if (!isConflictError(err) && status !== 404) throw err
           if (seq !== runSeq) return null
           progressiveVideo = false
-          if (triggeredRetry) {
-            await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-            triggeredRetry = false
-          }
-          asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
+          continue
         }
       } else {
+        const size = props.versionId && props.versionId !== props.node.currentVersionId ? undefined : props.node.size
+        if (!canUseCompleteVideoFallback(size)) {
+          playbackError.value = COMPLETE_VIDEO_FALLBACK_MESSAGE
+          return null
+        }
         if (triggeredRetry) {
           await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
           triggeredRetry = false
@@ -530,7 +503,7 @@ async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<
   return null
 }
 
-async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<'playing' | 'ready' | 'failed'> {
+async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<PlaybackOutcome> {
   const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
   let ticket
   try {
@@ -569,6 +542,7 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTran
   teardownVideo()
   progressNode = { spaceId: props.node.spaceId, id: props.node.id }
   progressiveVideo = preferProgressiveVideo
+  playbackError.value = ''
   midPlaybackRecovered = false
   activeAsset = 'ORIGINAL'
   activeStreamUrl = ''
@@ -599,23 +573,20 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTran
     })
     .catch(() => undefined)
 
-  const probe = forceTranscodeRetry ? null : await quickProbe(seq)
-  if (seq !== runSeq) return
+  let outcome: PlaybackOutcome = 'failed'
 
-  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
-
-  if (!forceTranscodeRetry && !shouldPreRouteCompatibility(probe)) {
+  if (!forceTranscodeRetry) {
     outcome = await tryAssetStream('ORIGINAL', seq, startPos, false)
     if (seq !== runSeq) return
   }
 
-  if (outcome === 'failed') {
+  if (forceTranscodeRetry || outcome === 'decode-error') {
     const compatAsset = await waitForCompatibleAsset(seq, forceTranscodeRetry)
     if (seq !== runSeq) return
     if (compatAsset) {
       outcome = await tryAssetStream(compatAsset, seq, startPos, false)
       if (seq !== runSeq) return
-      if (outcome === 'failed' && compatAsset === 'VIDEO_HLS') {
+      if (outcome === 'decode-error' && compatAsset === 'VIDEO_HLS') {
         progressiveVideo = false
         const mp4Asset = await waitForCompatibleAsset(seq, false)
         if (seq !== runSeq) return
@@ -640,11 +611,11 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTran
   }
 }
 
-async function handleRetryPlayback() {
+async function handleRetryPlayback(compatible = false) {
   if (retrying.value) return
   retrying.value = true
   try {
-    await startPlaybackFlow(true, currentTime.value, true)
+    await startPlaybackFlow(true, currentTime.value, compatible)
   } finally {
     retrying.value = false
   }
@@ -776,7 +747,7 @@ async function launchNativePlayback(seq = runSeq, forceProxy = false) {
         return
       }
       if (activeAsset === 'ORIGINAL') {
-        await startPlaybackFlow(true, startPos, true)
+        await startPlaybackFlow(true, startPos)
         return
       }
     }
@@ -871,11 +842,10 @@ function updateBuffered(el: HTMLVideoElement) {
   bufferedEnd.value = el.buffered.end(el.buffered.length - 1)
 }
 
-async function recoverMidPlaybackError() {
+async function recoverMidPlaybackError(reason = classifyMediaFailure(videoRef.value?.error?.code)) {
   if (phase.value === 'loading' || phase.value === 'error' || phase.value === 'idle') return
   const seq = runSeq
   const resumePos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
-  const mediaErrCode = videoRef.value?.error?.code
   if (midPlaybackRecovered) {
     teardownVideo()
     phase.value = 'error'
@@ -884,12 +854,12 @@ async function recoverMidPlaybackError() {
   midPlaybackRecovered = true
   phase.value = 'buffering'
 
-  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
-  if (activeAsset === 'ORIGINAL' && mediaErrCode !== 3 && mediaErrCode !== 4) {
+  let outcome: PlaybackOutcome = 'failed'
+  if (activeAsset === 'ORIGINAL' && reason === 'network') {
     outcome = await tryAssetStream('ORIGINAL', seq, resumePos, activeStreamMode === 'DIRECT' && activeProxyFallbackAllowed)
   }
   if (seq !== runSeq) return
-  if (outcome === 'failed') {
+  if (activeAsset === 'ORIGINAL' && (reason === 'media' || outcome === 'decode-error')) {
     const compatAsset = await waitForCompatibleAsset(seq, false)
     if (seq !== runSeq) return
     if (compatAsset) outcome = await tryAssetStream(compatAsset, seq, resumePos, false)
@@ -1120,6 +1090,7 @@ onBeforeUnmount(() => {
         @click.stop
       >
         <p class="text-sm font-medium text-white/90">暂时无法播放</p>
+        <p v-if="playbackError" class="text-xs text-white/80">{{ playbackError }}</p>
         <IosButton
           block
           size="small"
@@ -1127,13 +1098,14 @@ onBeforeUnmount(() => {
           plain
           type="primary"
           :loading="retrying"
-          @click="handleRetryPlayback"
+          @click="handleRetryPlayback()"
         >
           <span class="inline-flex items-center gap-1">
             <RefreshCw :size="13" />
             <span>重试</span>
           </span>
         </IosButton>
+        <IosButton block plain size="small" :disabled="retrying" @click="handleRetryPlayback(true)">兼容播放</IosButton>
       </div>
 
       <!-- 中央播放/暂停键（仅在视频已就绪可播或已暂停/展示控件时出现，加载中绝不出现） -->

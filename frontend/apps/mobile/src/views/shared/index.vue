@@ -207,9 +207,8 @@ function linkStatusMeta(item: ShareLinkItem) {
 </script>
 
 <template>
-  <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
+  <k-page class="fixed-tab-header share-page ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <header class="ios-shared-header sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 pt-3 pb-2.5 safe-top space-y-2.5">
-      <p class="m-eyebrow">SHARE &amp; CONNECT</p>
       <h1 class="ios-large-title text-foreground">分享，让协作发生</h1>
       <p class="m-page-description pb-2">一起整理文件，也分享生活里的珍贵。</p>
 
@@ -245,55 +244,55 @@ function linkStatusMeta(item: ShareLinkItem) {
       </div>
     </header>
 
-    <!-- 待处理共享邀请提示条 -->
-    <div
-      v-if="pendingInvitations.length > 0"
-      class="border-b border-primary/20 bg-primary/5 px-3.5 py-2.5 space-y-2"
-    >
-      <div class="flex items-center gap-1.5 text-xs font-medium text-primary">
-        <Mail :size="14" />
-        <span>有 {{ pendingInvitations.length }} 条待处理共享邀请</span>
-      </div>
+    <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
+      <!-- 待处理共享邀请提示条 -->
       <div
-        v-for="inv in pendingInvitations"
-        :key="inv.id"
-        class="m-record flex items-center justify-between gap-3"
+        v-if="pendingInvitations.length > 0"
+        class="border-b border-primary/20 bg-primary/5 px-3.5 py-2.5 space-y-2"
       >
-        <div class="min-w-0 flex-1">
-          <p class="text-sm font-medium text-foreground truncate">
-            {{ inv.inviterName }} 邀请你加入「{{ inv.targetType === 'SPACE' ? inv.spaceName : inv.nodeName }}」
-          </p>
-          <p class="text-[13px] text-muted-foreground mt-1">
-            权限：{{ roleLabel(inv.role) }}
-          </p>
+        <div class="flex items-center gap-1.5 text-xs font-medium text-primary">
+          <Mail :size="14" />
+          <span>有 {{ pendingInvitations.length }} 条待处理共享邀请</span>
         </div>
-        <div class="m-record-actions">
-          <IosButton
-            size="mini"
-            round
-            plain
-            :disabled="busyId === inv.id"
-            @click="handleInvitation(inv, false)"
-          >
-            <X :size="12" />
-          </IosButton>
-          <IosButton
-            size="mini"
-            round
-            type="primary"
-            :loading="busyId === inv.id"
-            @click="handleInvitation(inv, true)"
-          >
-            <span class="inline-flex items-center gap-0.5">
-              <Check :size="12" />
-              <span>接受</span>
-            </span>
-          </IosButton>
+        <div
+          v-for="inv in pendingInvitations"
+          :key="inv.id"
+          class="m-record flex items-center justify-between gap-3"
+        >
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-medium text-foreground truncate">
+              {{ inv.inviterName }} 邀请你加入「{{ inv.targetType === 'SPACE' ? inv.spaceName : inv.nodeName }}」
+            </p>
+            <p class="text-[13px] text-muted-foreground mt-1">
+              权限：{{ roleLabel(inv.role) }}
+            </p>
+          </div>
+          <div class="m-record-actions">
+            <IosButton
+              size="mini"
+              round
+              plain
+              :disabled="busyId === inv.id"
+              aria-label="拒绝邀请"
+                @click="handleInvitation(inv, false)"
+            >
+              <X :size="12" />
+            </IosButton>
+            <IosButton
+              size="mini"
+              round
+              type="primary"
+              :loading="busyId === inv.id"
+              @click="handleInvitation(inv, true)"
+            >
+              <span class="inline-flex items-center gap-0.5">
+                <Check :size="12" />
+                <span>接受</span>
+              </span>
+            </IosButton>
+          </div>
         </div>
       </div>
-    </div>
-
-    <PullRefresh v-model="refreshing" @refresh="onRefresh">
       <DirectoryLoading v-if="loading" label="正在加载共享" />
       <ErrorState v-else-if="error" :message="error" @retry="loadAll" />
 
@@ -309,7 +308,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             v-for="item in receivedShares"
             :key="item.id"
             type="button"
-            class="m-record w-full flex items-center gap-3 text-left active:bg-accent/50"
+            class="m-record share-entry w-full text-left active:bg-accent/50"
             @click="router.push(`/shared/received/${item.id}`)"
           >
             <span class="m-record-icon text-primary">
@@ -338,7 +337,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           <div
             v-for="item in sentShares"
             :key="item.id"
-            class="m-record flex items-center gap-3"
+            class="m-record share-entry"
           >
             <span class="m-record-icon text-sky-600 dark:text-sky-400">
               <Users :size="20" />
@@ -353,7 +352,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             </div>
             <button
                 type="button"
-                class="m-text-action text-destructive active:bg-destructive/10"
+                class="share-entry-action m-text-action text-destructive active:bg-destructive/10"
                 aria-label="撤销共享"
                 :disabled="busyId === item.id"
                 @click="revokeShare(item)"
@@ -376,7 +375,7 @@ function linkStatusMeta(item: ShareLinkItem) {
           <div
             v-for="link in shareLinks"
             :key="link.id"
-            class="m-record flex items-center gap-3"
+            class="m-record share-entry"
           >
             <span class="m-record-icon text-primary">
               <Link2 :size="20" />
@@ -384,7 +383,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             <button type="button" class="min-w-0 flex-1 text-left" @click="openLink(link)">
               <p class="m-record-title truncate">{{ link.nodeName }}</p>
               <div class="m-record-meta text-muted-foreground mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                <span>查看链接与二维码 · {{ link.hasPassword ? '需提取码' : '免提取码' }}</span>
+                <span>{{ link.hasPassword ? '需提取码' : '免提取码' }}</span>
                 <span
                   class="rounded-md px-1.5 py-0.5 text-xs font-medium"
                   :class="linkStatusMeta(link).cls"
@@ -399,7 +398,7 @@ function linkStatusMeta(item: ShareLinkItem) {
             <button
                 v-if="linkStatusMeta(link).active"
                 type="button"
-                class="m-text-action text-destructive active:bg-destructive/10"
+                class="share-entry-action m-text-action text-destructive active:bg-destructive/10"
                 :disabled="busyId === link.id"
                 @click="disableLink(link)"
               >

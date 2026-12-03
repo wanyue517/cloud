@@ -3,7 +3,7 @@ name: iOS 安装包构建（本地签名）
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feat/mobile-moonlight-ui]
     paths:
       - 'frontend/apps/mobile/**'
       - 'frontend/packages/**'

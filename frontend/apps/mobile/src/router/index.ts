@@ -94,6 +94,18 @@ export const mobileRoutes: RouteRecordRaw[] = [
     ],
   },
   {
+    path: '/recent',
+    name: 'mobile-recent',
+    meta: { requiresAuth: true, title: '历史浏览' },
+    component: () => import('@/views/recent/index.vue'),
+  },
+  {
+    path: '/favorites',
+    name: 'mobile-favorites',
+    meta: { requiresAuth: true, title: '我的收藏' },
+    component: () => import('@/views/favorites/index.vue'),
+  },
+  {
     path: '/search',
     name: 'mobile-search',
     meta: { requiresAuth: true, title: '全局搜索' },

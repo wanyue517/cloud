@@ -49,7 +49,7 @@ class ShareLinkAndMessageTest {
     }
 
     @Test
-    void shareLinkStoresOnlyDigestEnforcesPasswordBoundsAndDisable() throws Exception {
+    void shareLinkStoresEncryptedTokenAndDigestEnforcesPasswordBoundsAndDisable() throws Exception {
         var folder = drive.folder(alice, aliceSpace, new DriveModels.NodeInput("PublicBox", 0L));
         var other = drive.folder(alice, aliceSpace, new DriveModels.NodeInput("PrivateBox", 0L));
 
@@ -77,10 +77,17 @@ class ShareLinkAndMessageTest {
         String rawToken = data.get("token").asString();
         assertTrue(rawToken.length() >= 32);
 
-        // Database stores SHA-256 digest only, never raw token
+        // Database stores SHA-256 digest and encrypted token, never raw token
         String storedHash = db.queryForObject("SELECT token_hash FROM share_link WHERE id=?", String.class, Long.parseLong(linkId));
         assertNotEquals(rawToken, storedHash);
         assertEquals(ShareLinkService.sha256Hex(rawToken), storedHash);
+        String encryptedToken = db.queryForObject("SELECT token_encrypted FROM share_link WHERE id=?", String.class, Long.parseLong(linkId));
+        assertNotEquals(rawToken, encryptedToken);
+        assertTrue(encryptedToken.startsWith("enc:v1:"));
+        mvc.perform(get("/api/v1/share-links/" + linkId + "/recover").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.token").value(rawToken));
+        mvc.perform(get("/api/v1/share-links/" + linkId + "/recover").header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isNotFound());
 
         // Public meta works without login and reports requiresPassword=true
         mvc.perform(get("/api/v1/public/shares/" + rawToken))
@@ -97,7 +104,7 @@ class ShareLinkAndMessageTest {
         mvc.perform(get("/api/v1/public/shares/" + rawToken + "/nodes").header("X-Share-Password", "8899"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].id").value(pubFileId));
-        mvc.perform(get("/api/v1/public/shares/" + rawToken + "/content")
+        mvc.perform(get("/api/v1/public/shares/" + rawToken + "/content").param("download", "true")
                         .header("X-Share-Password", "8899").param("nodeId", pubFileId))
                 .andExpect(status().isOk())
                 .andExpect(content().string("public-content"));
@@ -106,6 +113,17 @@ class ShareLinkAndMessageTest {
         mvc.perform(get("/api/v1/public/shares/" + rawToken + "/content")
                         .header("X-Share-Password", "8899").param("nodeId", privFileId))
                 .andExpect(status().isNotFound());
+
+        // Thumbnails must enforce the same password and share boundary, and do not count as downloads.
+        mvc.perform(get("/api/v1/public/shares/" + rawToken + "/thumbnail").param("nodeId", pubFileId))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/public/shares/" + rawToken + "/thumbnail")
+                        .header("X-Share-Password", "8899").param("nodeId", privFileId))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/public/shares/" + rawToken + "/thumbnail")
+                        .header("X-Share-Password", "8899").param("nodeId", pubFileId))
+                .andExpect(status().isNotFound()); // Text files have no image thumbnail.
+        assertEquals(1, db.queryForObject("SELECT download_count FROM share_link WHERE id=?", Integer.class, Long.parseLong(linkId)));
 
         // Disable link -> immediately returns 404
         mvc.perform(post("/api/v1/share-links/" + linkId + "/disable").header("Authorization", "Bearer " + aliceToken))

@@ -12,7 +12,8 @@ import IosCheckbox from '@/components/ios/IosCheckbox.vue'
 import { showConfirmDialog, showDialog, showToast } from '@/lib/feedback'
 import {
   ArrowUpDown,
-  CheckSquare,
+  ListChecks,
+  CornerLeftUp,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -25,7 +26,7 @@ import {
   List,
   MoreVertical,
   Search,
-  Settings2,
+  Settings,
   Star,
   Trash2,
   Upload,
@@ -1271,7 +1272,7 @@ async function confirmTrashNode(node: DriveNode) {
 </script>
 
 <template>
-  <k-page class="ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
+  <k-page class="fixed-tab-header ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部空间切换栏 / 多选顶栏 -->
     <header class="m-files-header sticky top-0 z-20 safe-top">
       <div v-if="selecting" class="flex h-16 items-center justify-between gap-2 px-3.5 py-3">
@@ -1295,20 +1296,17 @@ async function confirmTrashNode(node: DriveNode) {
       </div>
 
       <div v-else class="m-files-titlebar">
-        <p class="m-eyebrow">PERSONAL SPACE</p>
-        <div class="flex items-center justify-between gap-3 mt-1">
-          <h1>我的文件</h1>
-          <button type="button" class="ios-space-switcher flex items-center gap-2 min-w-0" aria-label="切换空间" @click="switcherOpen = true">
-            <Users v-if="currentSpace?.kind === 'SHARED'" :size="15" class="shrink-0 text-primary" />
+        <h1 class="min-w-0">
+          <button type="button" class="flex min-h-11 max-w-full items-center gap-1" :aria-label="`切换空间，当前${currentSpace?.name || '未选择'}`" @click="switcherOpen = true">
             <span class="truncate">{{ currentSpace?.name || (spacesState.loading ? '加载中…' : '选择空间') }}</span>
-            <ChevronDown :size="14" class="shrink-0 text-muted-foreground" />
+            <ChevronDown :size="18" class="shrink-0 text-muted-foreground" />
           </button>
-        </div>
-        <div class="flex items-center justify-end -mr-2">
-          <button v-if="nodes.length" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="多选" @click="enterSelectMode()"><CheckSquare :size="18" /></button>
-          <button v-if="currentSpace?.kind === 'SHARED'" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间成员" @click="spaceMembersOpen = true"><Users :size="18" /></button>
-          <button v-if="canEditSpace(currentSpace)" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间设置" @click="currentSpace && openManageSpace(currentSpace)"><Settings2 :size="18" /></button>
-          <button type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="搜索" @click="router.push('/search')"><Search :size="18" /></button>
+        </h1>
+        <div class="flex shrink-0 items-center -mr-2">
+          <button v-if="nodes.length" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="多选" @click="enterSelectMode()"><ListChecks :size="18" /></button>
+          <button v-if="currentSpace?.kind === 'SHARED'" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间成员" @click="spaceMembersOpen = true"><Users :size="18" /></button>
+          <button v-if="canEditSpace(currentSpace)" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间设置" @click="currentSpace && openManageSpace(currentSpace)"><Settings :size="18" /></button>
+          <button type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="搜索" @click="router.push('/search')"><Search :size="18" /></button>
         </div>
       </div>
 
@@ -1319,6 +1317,9 @@ async function confirmTrashNode(node: DriveNode) {
         aria-label="目录路径"
         class="m-file-breadcrumb flex items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 pb-2 text-xs text-muted-foreground no-scrollbar"
       >
+        <button v-if="routeFolderId !== '0'" type="button" class="inline-flex min-h-11 shrink-0 items-center gap-1 px-1.5 text-primary" aria-label="返回上一级" :disabled="ancestors.at(-1)?.id !== routeFolderId" @click="goBreadcrumb(ancestors.at(-2)?.id)">
+          <CornerLeftUp :size="17" /> 上一级
+        </button>
         <button
           type="button"
           class="shrink-0 rounded-md px-1.5 py-0.5 active:bg-accent"
@@ -1418,7 +1419,7 @@ async function confirmTrashNode(node: DriveNode) {
       </div>
     </Transition>
 
-    <PullRefresh v-model="refreshing" @refresh="onRefresh">
+    <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
       <DirectoryLoading v-if="initialLoading" />
       <ErrorState v-else-if="error" :message="error" @retry="loadDirectory(true)" />
       <EmptyState
@@ -1532,7 +1533,7 @@ async function confirmTrashNode(node: DriveNode) {
             v-for="node in nodes"
             :key="node.id"
             class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none"
-            :class="node.nodeType === 'FOLDER' ? 'border-transparent bg-transparent' : 'border-border/60 bg-card'"
+            :class="node.nodeType === 'FOLDER' ? 'file-folder-card border-transparent bg-transparent' : 'border-border/60 bg-card'"
             role="button" tabindex="0" :aria-label="node.name" draggable="false"
             @click="openNode(node)"
             @pointerdown="onItemPointerDown($event, node)"
@@ -1547,7 +1548,7 @@ async function confirmTrashNode(node: DriveNode) {
             @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
           >
             <div class="relative">
-              <NodeThumb :node="node" variant="grid" aspect-ratio="1:1" :ephemeral="node.hidden" />
+              <NodeThumb :node="node" variant="grid" :aspect-ratio="node.nodeType === 'FOLDER' ? '4:3' : '1:1'" :ephemeral="node.hidden" />
               <span
                 v-if="isMediaGridNode(node)"
                 class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white backdrop-blur-xs"
