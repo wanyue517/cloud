@@ -3,6 +3,56 @@ import { getAccessToken } from '@repo/session/auth'
 import { request } from '@repo/session/request'
 import { adminAccess } from '@repo/session/navigation'
 
+export interface AdminMeProfile {
+  id: string
+  admin: boolean
+  displayName?: string
+  avatarUrl?: string
+}
+
+const ME_CACHE_TTL_MS = 60_000
+let cachedToken = ''
+let cachedMe: AdminMeProfile | null = null
+let cachedAt = 0
+let inflightMe: Promise<AdminMeProfile> | null = null
+
+export function clearAdminMeCache() {
+  cachedToken = ''
+  cachedMe = null
+  cachedAt = 0
+  inflightMe = null
+}
+
+export async function getAdminMe(force = false): Promise<AdminMeProfile> {
+  const token = getAccessToken() || ''
+  if (!token) {
+    clearAdminMeCache()
+    return request.get<AdminMeProfile>('/v1/me')
+  }
+  const now = Date.now()
+  if (!force && cachedMe && cachedToken === token && now - cachedAt < ME_CACHE_TTL_MS) {
+    return cachedMe
+  }
+  if (!force && inflightMe && cachedToken === token) {
+    return inflightMe
+  }
+  cachedToken = token
+  const task = request.get<AdminMeProfile>('/v1/me').then(me => {
+    if (cachedToken === token) {
+      cachedMe = me
+      cachedAt = Date.now()
+    }
+    return me
+  }).catch(err => {
+    if (cachedToken === token) clearAdminMeCache()
+    throw err
+  }).finally(() => {
+    if (inflightMe === task) inflightMe = null
+  })
+  inflightMe = task
+  return task
+}
+
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -32,7 +82,7 @@ const router = createRouter({
 router.beforeEach(async to => {
   if (to.path === '/404' || to.path === '/unavailable') return
   try {
-    const result = await adminAccess(to.fullPath, getAccessToken, () => request.get<{ admin: boolean }>('/v1/me'))
+    const result = await adminAccess(to.fullPath, getAccessToken, () => getAdminMe())
     if (result === 'not-found') return '/404'
     if (result !== 'allow') {
       window.location.replace(result)

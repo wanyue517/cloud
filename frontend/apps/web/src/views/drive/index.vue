@@ -145,6 +145,7 @@ function startTreeResize(event: PointerEvent) {
   const move = (e: PointerEvent) => { layout.treeWidth = clampTreeWidth(startWidth + (e.clientX - startX)) }
   const end = () => {
     resizingTree.value = false
+    saveLayoutPreferences(layout)
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
     window.removeEventListener('pointercancel', end)
@@ -410,14 +411,30 @@ const uploadQueue = createUploadQueue(
       pathKey = nextKey
     }
     await uploadFile(item.spaceId, parent, item.file, onProgress, signal)
-    treeRevision.value++
-    await refresh()
+    scheduleUploadRefresh()
   },
   items => {
     uploadTasks.value = items
-    if (!items.length || items.every(item => item.status === 'completed' || item.status === 'cancelled')) uploadPanelVisible.value = false
+    if (!items.length || items.every(item => item.status === 'completed' || item.status === 'cancelled')) {
+      uploadPanelVisible.value = false
+      flushUploadRefresh()
+    }
   },
 )
+let uploadRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let uploadRefreshDirty = false
+function flushUploadRefresh() {
+  if (uploadRefreshTimer) { clearTimeout(uploadRefreshTimer); uploadRefreshTimer = undefined }
+  if (!uploadRefreshDirty) return
+  uploadRefreshDirty = false
+  treeRevision.value++
+  void refresh()
+}
+function scheduleUploadRefresh() {
+  uploadRefreshDirty = true
+  if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer)
+  uploadRefreshTimer = setTimeout(flushUploadRefresh, 800)
+}
 function retryFailedUploads() {
   for (const task of uploadTasks.value.filter(task => task.status === 'error')) uploadQueue.resume(task.id)
 }
@@ -594,14 +611,20 @@ async function refresh() {
   } finally { if (current === generation) loading.value = false }
 }
 
+function resetPageSilently() {
+  if (page.value !== 1) {
+    suppressPageWatch = true
+    page.value = 1
+  }
+}
 function navigate(id: string, space = spaceId.value) {
   if (space) lastSpaceId.value = space
-  query.value = ''; category.value = ''; page.value = 1; crumbMenuOpen.value = false; cancelInlineEdit(); closeDrawers()
+  query.value = ''; category.value = ''; resetPageSilently(); crumbMenuOpen.value = false; cancelInlineEdit(); closeDrawers()
   const target = id === '0' ? `/app/spaces/${space}` : `/app/spaces/${space}/folders/${id}`
   if (route.path === target) void refresh(); else void router.push(target)
 }
 function openFavorites() {
-  query.value = ''; category.value = ''; page.value = 1; crumbMenuOpen.value = false; cancelInlineEdit(); closeDrawers()
+  query.value = ''; category.value = ''; resetPageSilently(); crumbMenuOpen.value = false; cancelInlineEdit(); closeDrawers()
   if (route.path === '/app/favorites') void refresh(); else void router.push('/app/favorites')
 }
 function openSettings(section: SettingsSection = 'profile') {
@@ -619,7 +642,7 @@ function backToFiles() {
 
 function selectCategory(cat: string) {
   category.value = category.value === cat ? '' : cat
-  page.value = 1
+  resetPageSilently()
   void refresh()
 }
 function cancelInlineEdit() {
@@ -735,17 +758,38 @@ async function submitCreateSpace() {
   }
 }
 
+const MAX_THUMB_URLS = 180
 const thumbUrls = reactive<Record<string, string>>({})
+const thumbLruOrder = new Set<string>()
 const thumbLoading = new Set<string>()
 const thumbAttempts = new Map<string, number>()
 const thumbWaiting = new Set<string>()
 let thumbRetryTimer: number | undefined
 let thumbnailsDisposed = false
 let thumbGeneration = 0
+function setThumbUrl(key: string, url: string) {
+  if (thumbUrls[key]) {
+    URL.revokeObjectURL(thumbUrls[key]!)
+    thumbLruOrder.delete(key)
+  }
+  thumbUrls[key] = url
+  thumbLruOrder.add(key)
+  while (thumbLruOrder.size > MAX_THUMB_URLS) {
+    const oldest = thumbLruOrder.values().next().value as string | undefined
+    if (!oldest) break
+    thumbLruOrder.delete(oldest)
+    if (thumbUrls[oldest]) {
+      URL.revokeObjectURL(thumbUrls[oldest]!)
+      delete thumbUrls[oldest]
+    }
+    thumbAttempts.delete(oldest)
+    thumbWaiting.delete(oldest)
+  }
+}
 function clearThumbnailMemory() {
   thumbGeneration++; window.clearTimeout(thumbRetryTimer)
   for (const key of Object.keys(thumbUrls)) { URL.revokeObjectURL(thumbUrls[key]!); delete thumbUrls[key] }
-  thumbLoading.clear(); thumbAttempts.clear(); thumbWaiting.clear()
+  thumbLruOrder.clear(); thumbLoading.clear(); thumbAttempts.clear(); thumbWaiting.clear()
 }
 onBeforeUnmount(() => { thumbnailsDisposed = true; clearThumbnailMemory() })
 watch(spaceId, clearThumbnailMemory)
@@ -797,7 +841,7 @@ async function ensureThumbnails() {
         const fetch = () => drive.thumbnail(node, 320, node.currentVersionId || undefined)
         const blob = await (sensitive ? fetch() : getOrFetchThumbnail(`${key}:320`, fetch))
         if (revision !== thumbGeneration || privateContentLocked.value || thumbnailsDisposed) return
-        if (blob && blob.size > 0) { thumbUrls[key] = URL.createObjectURL(blob); thumbWaiting.delete(key) }
+        if (blob && blob.size > 0) { setThumbUrl(key, URL.createObjectURL(blob)); thumbWaiting.delete(key) }
         else thumbWaiting.add(key)
       } catch {
         thumbWaiting.delete(key)
@@ -1032,26 +1076,32 @@ const topbarTitle = computed(() => {
   return ''
 })
 
+let suppressPageWatch = false
 watch(() => route.fullPath, () => {
   searchOpen.value = false
   if (route.params.spaceId) lastSpaceId.value = String(route.params.spaceId)
-  page.value = 1
+  resetPageSilently()
   if (mode.value !== 'settings') void refresh()
 })
-watch([sort, page], () => { if (mode.value !== 'settings') void refresh() })
-watch(query, () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { page.value = 1; if (mode.value !== 'settings') void refresh() }, 300) })
+watch([sort, page], () => {
+  if (suppressPageWatch) { suppressPageWatch = false; return }
+  if (mode.value !== 'settings') void refresh()
+})
+watch(query, () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { resetPageSilently(); if (mode.value !== 'settings') void refresh() }, 300) })
 watch(view, value => localStorage.setItem('cloudlane.view', value))
 watch(sort, value => localStorage.setItem('cloudlane.sort', value))
-watch(layout, value => { saveLayoutPreferences(value) }, { deep: true })
+watch(layout, value => { if (!resizingTree.value) saveLayoutPreferences(value) }, { deep: true })
 
 onMounted(async () => {
   void loadSiteConfig(true)
   document.addEventListener('keydown', key)
   window.addEventListener('resize', handleResize)
   try {
-    await loadSpaces()
+    const [, me] = await Promise.all([
+      loadSpaces(),
+      request.get<UserProfile>('/v1/me'),
+    ])
     void loadQuickAccess()
-    const me = await request.get<UserProfile>('/v1/me')
     profile.value = me
     const firstSpace = visibleSpaces.value[0] || spaces.value[0]
     if (route.params.spaceId) lastSpaceId.value = String(route.params.spaceId)
@@ -1060,7 +1110,7 @@ onMounted(async () => {
     else if (mode.value !== 'settings') await refresh()
   } catch (e) { fail(e) }
 })
-onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abortAll(); stopResize?.(); document.removeEventListener('keydown', key); window.removeEventListener('resize', handleResize) })
+onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer); uploadQueue.abortAll(); stopResize?.(); document.removeEventListener('keydown', key); window.removeEventListener('resize', handleResize) })
 </script>
 
 <template>

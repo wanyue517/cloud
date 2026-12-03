@@ -7,6 +7,7 @@ import { confirm } from '@repo/ui/confirm-dialog'
 import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
+import { getAdminMe } from '@/router'
 
 interface AdminUser {
   id: string
@@ -111,7 +112,7 @@ watch([query, statusFilter], () => {
 
 onMounted(async () => {
   try {
-    const me = await request.get<{ id: string }>('/v1/me')
+    const me = await getAdminMe()
     myUserId.value = me.id
   } catch { /* ignore */ }
   void load()

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { FileSpreadsheet, Printer } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { drive, type DriveNode, type ExcelSheetInfo, type Version } from '@/api/drive'
 import { computeVirtualWindow } from '@/lib/tree'
-import OfficePreviewer from './OfficePreviewer.vue'
+
+const OfficePreviewer = defineAsyncComponent(() => import('./OfficePreviewer.vue'))
 
 const props = defineProps<{ node: DriveNode; version?: Version }>()
 const emit = defineEmits<{ download: [] }>()

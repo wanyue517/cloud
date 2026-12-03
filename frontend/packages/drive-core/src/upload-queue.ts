@@ -122,8 +122,31 @@ export function createUploadQueue(
   let running = false
   let seq = 0
 
+  let lastProgressNotifyAt = 0
+  let progressNotifyTimer: ReturnType<typeof setTimeout> | undefined
+
   function notify() {
+    if (progressNotifyTimer !== undefined) {
+      clearTimeout(progressNotifyTimer)
+      progressNotifyTimer = undefined
+    }
+    lastProgressNotifyAt = Date.now()
     onStateChange?.(items.map(i => ({ ...i })))
+  }
+
+  function notifyProgressThrottled() {
+    const now = Date.now()
+    const elapsed = now - lastProgressNotifyAt
+    if (elapsed >= 120) {
+      notify()
+      return
+    }
+    if (progressNotifyTimer === undefined) {
+      progressNotifyTimer = setTimeout(() => {
+        progressNotifyTimer = undefined
+        notify()
+      }, 120 - elapsed)
+    }
   }
 
   async function pump() {
@@ -143,7 +166,7 @@ export function createUploadQueue(
           await executor(next, (percent, message) => {
             next.percent = percent
             if (message !== undefined) next.message = message
-            notify()
+            notifyProgressThrottled()
           }, ctrl.signal)
           if (next.status === 'uploading') {
             next.percent = 100

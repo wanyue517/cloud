@@ -24,6 +24,7 @@ import ThemeSettings from '@repo/ui/ThemeSettings.vue'
 import { logout } from '@repo/session/session'
 import { loginUrl } from '@repo/session/navigation'
 import { request } from '@repo/session/request'
+import { clearAdminMeCache } from '@/router'
 import { ADMIN_NAV_GROUPS, ADMIN_NAV_ITEMS } from './navigation'
 
 const route = useRoute()
@@ -90,6 +91,7 @@ async function signOut() {
   signingOut.value = true
   error.value = ''
   try {
+    clearAdminMeCache()
     await logout()
     window.location.assign(loginUrl('/admin/'))
   } catch (e) {
