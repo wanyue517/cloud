@@ -73,7 +73,8 @@ watch(() => form.values.email?.trim().toLowerCase(), (email, previous) => {
         >
           <span
               class="flex size-8 items-center justify-center
-                   rounded-lg bg-primary text-primary-foreground overflow-hidden"
+                   rounded-lg overflow-hidden"
+              :class="siteConfig.siteLogoUrl ? '' : 'bg-primary text-primary-foreground'"
           >
             <img v-if="siteConfig.siteLogoUrl" :src="siteConfig.siteLogoUrl" :alt="siteConfig.siteName" class="size-full object-contain" />
             <svg

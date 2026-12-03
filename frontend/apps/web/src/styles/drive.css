@@ -172,9 +172,12 @@
   gap: 2px;
 }
 .drive-brand > span {
-  background: var(--app-selected);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
   color: var(--drive-accent);
-  padding: 6px;
+  padding: 0;
   border-radius: var(--radius);
   grid-row: span 2;
 }

@@ -138,7 +138,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
     >
       <div class="h-14 px-4 border-b border-sidebar-border flex items-center justify-between gap-2 shrink-0">
         <RouterLink to="/" class="flex items-center gap-2.5 min-w-0 font-semibold text-base" @click="closeMobileMenu">
-          <span class="size-7 rounded-md bg-primary/10 text-primary flex items-center justify-center shrink-0 overflow-hidden">
+          <span class="size-7 rounded-md flex items-center justify-center shrink-0 overflow-hidden" :class="siteLogoUrl ? '' : 'bg-primary/10 text-primary'">
             <img v-if="siteLogoUrl" :src="siteLogoUrl" :alt="siteName" class="size-full object-contain" />
             <ShieldCheck v-else class="size-4" />
           </span>

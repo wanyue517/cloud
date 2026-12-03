@@ -1080,7 +1080,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); uploadQueue.abo
       <div class="drive-brand-row">
         <a class="drive-brand" href="/app" :title="siteConfig.siteName">
           <span>
-            <img v-if="siteConfig.siteLogoUrl" :src="siteConfig.siteLogoUrl" :alt="siteConfig.siteName" class="size-6 object-contain" />
+            <img v-if="siteConfig.siteLogoUrl" :src="siteConfig.siteLogoUrl" :alt="siteConfig.siteName" class="size-8 object-contain" />
             <Cloud v-else :size="24" />
           </span>
           <div class="drive-brand-text">

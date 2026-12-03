@@ -113,7 +113,7 @@ onBeforeUnmount(() => { stopQrPolling() })
     <div class="w-full max-w-[400px]">
       <header class="mb-9">
         <RouterLink to="/" class="mb-8 inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight">
-          <span class="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground overflow-hidden">
+          <span class="flex size-8 items-center justify-center rounded-lg overflow-hidden" :class="siteConfig.siteLogoUrl ? '' : 'bg-primary text-primary-foreground'">
             <img v-if="siteConfig.siteLogoUrl" :src="siteConfig.siteLogoUrl" :alt="siteConfig.siteName" class="size-full object-contain" />
             <Cloud v-else :size="19" aria-hidden="true" />
           </span>
