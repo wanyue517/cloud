@@ -270,7 +270,8 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   assert.match(filesView, /m-icon-action-plain/)
   assert.match(filesView, /aria-label="目录路径"/)
   assert.match(filesView, /@click="goBreadcrumb\(anc.id\)"/)
-  assert.doesNotMatch(filesView, /<ParentFolderIcon/)
+  assert.match(filesView, /<ParentFolderIcon/)
+  assert.match(filesView, /返回上一级/)
 })
 
 test('persistent thumbnail store avoids redundant network fetches after memory eviction and clears on reset', async () => {

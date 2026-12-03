@@ -13,7 +13,6 @@ import { showConfirmDialog, showDialog, showToast } from '@/lib/feedback'
 import {
   ArrowUpDown,
   ListChecks,
-  CornerLeftUp,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -80,6 +79,7 @@ import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
+import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import SortSheet from '@/components/drive/SortSheet.vue'
 import SpaceFormSheet from '@/components/drive/SpaceFormSheet.vue'
@@ -674,6 +674,17 @@ function goBreadcrumb(folderId?: string) {
     if (idx >= 0) ancestors.value = ancestors.value.slice(0, idx + 1)
   }
   void router.push(!folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`)
+}
+
+function goParentFolder() {
+  if (routeFolderId.value === '0') return
+  if (ancestors.value.at(-1)?.id === routeFolderId.value) {
+    goBreadcrumb(ancestors.value.at(-2)?.id)
+  } else if (ancestors.value.length > 0) {
+    goBreadcrumb(ancestors.value.at(-1)?.id)
+  } else {
+    goBreadcrumb()
+  }
 }
 
 
@@ -1347,18 +1358,6 @@ async function confirmTrashNode(node: DriveNode) {
         class="m-file-breadcrumb flex h-11 min-h-11 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
         :class="{ invisible: !currentSpace }"
       >
-        <Transition name="m-crumb">
-          <button
-            v-if="routeFolderId !== '0'"
-            type="button"
-            class="m-crumb-item min-h-11 px-1.5 text-primary"
-            aria-label="返回上一级"
-            :disabled="ancestors.at(-1)?.id !== routeFolderId"
-            @click="goBreadcrumb(ancestors.at(-2)?.id)"
-          >
-            <CornerLeftUp :size="17" /> 上一级
-          </button>
-        </Transition>
         <button
           type="button"
           class="shrink-0 rounded-md px-1.5 py-0.5 active:bg-accent"
@@ -1513,6 +1512,22 @@ async function confirmTrashNode(node: DriveNode) {
         <!-- 列表视图 -->
         <div v-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-5 mt-3">
           <div
+            v-if="routeFolderId !== '0' && !selecting"
+            role="button"
+            tabindex="0"
+            class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
+            aria-label="返回上一级"
+            @click="goParentFolder"
+            @keydown.enter.self.prevent="goParentFolder"
+            @keydown.space.self.prevent="goParentFolder"
+          >
+            <ParentFolderIcon variant="list" />
+            <div class="flex-1 min-w-0">
+              <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
+              <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
+            </div>
+          </div>
+          <div
             v-for="node in nodes"
             :key="node.id"
             class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
@@ -1571,6 +1586,25 @@ async function confirmTrashNode(node: DriveNode) {
 
         <!-- 3 列网格视图 -->
         <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3 pb-24">
+          <div
+            v-if="routeFolderId !== '0' && !selecting"
+            role="button"
+            tabindex="0"
+            class="file-grid-card file-folder-card flex flex-col select-none"
+            aria-label="返回上一级"
+            @click="goParentFolder"
+            @keydown.enter.self.prevent="goParentFolder"
+            @keydown.space.self.prevent="goParentFolder"
+          >
+            <div class="relative flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
+              <ParentFolderIcon variant="grid" />
+            </div>
+            <div class="flex items-center gap-1 px-2 pb-2 pt-0 text-center">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
+              </div>
+            </div>
+          </div>
           <div
             v-for="node in nodes"
             :key="node.id"
