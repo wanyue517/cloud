@@ -206,7 +206,7 @@ body { font-family:'PingFang SC',-apple-system,BlinkMacSystemFont,'Microsoft YaH
 .m-empty-state > p:nth-of-type(2) { line-height:1.8; max-width:260px; margin-top:8px; }
 .m-empty-art { width:132px; max-width:none; object-fit:contain; }
 .mobile-app .m-file-grid { gap:18px 12px; }
-.mobile-app .file-grid-card { background:transparent; border-color:transparent; border-radius:16px; box-shadow:none; }
+.mobile-app .file-grid-card { min-width:0; background:transparent; border-color:transparent; border-radius:0; overflow:visible; box-shadow:none; }
 .mobile-app .file-grid-card.bg-card { background:transparent; box-shadow:none; }
 .mobile-app .file-grid-card > .relative { border-radius:16px; overflow:hidden; }
 .mobile-app .file-grid-card > div:last-child { padding:8px 0 0; text-align:left; }
