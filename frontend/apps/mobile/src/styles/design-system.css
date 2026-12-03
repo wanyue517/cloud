@@ -306,6 +306,10 @@ html.ios-overlay-locked .tab-body-scroll { overflow-y: hidden; }
   overflow-y: auto;
   overscroll-behavior-y: none;
   -webkit-overflow-scrolling: touch;
+  padding-bottom: max(16px, var(--safe-bottom));
+}
+.ios-page.m-shell-fixed > main > * {
+  flex-shrink: 0;
 }
 html.ios-overlay-locked .ios-page.m-shell-fixed > main { overflow-y: hidden; }
 /* Dim (after a short delay) instead of swapping in a loading placeholder while changing folders. */
