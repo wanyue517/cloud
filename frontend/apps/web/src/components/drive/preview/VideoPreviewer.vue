@@ -207,6 +207,7 @@ async function waitForPlayable(
         cancelAnimationFrame(frameRafId)
         frameRafId = 0
       }
+      el.removeEventListener('progress', extendDeadline)
       el.removeEventListener('loadedmetadata', onMetadata)
       el.removeEventListener('loadeddata', onMediaProgress)
       el.removeEventListener('canplay', onMediaProgress)
@@ -351,16 +352,23 @@ async function waitForPlayable(
       done(classifyMediaFailure(el.error?.code) === 'media' ? 'decode-error' : 'failed')
     }
 
-    const timer = window.setTimeout(() => {
-      if (settled || finalizing || seq !== runSeq) return
+    const deadline = performance.now() + 120_000
+    const onTimeout = () => {
+      if (seq !== runSeq) { done('failed'); return }
+      if (settled || finalizing) return
       if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2) {
         void commitSyncedStart()
       } else {
         try { el.pause() } catch { /* ignore */ }
         done('failed')
       }
-    }, timeoutMs)
-
+    }
+    let timer = window.setTimeout(onTimeout, timeoutMs)
+    const extendDeadline = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(onTimeout, Math.max(0, Math.min(timeoutMs, deadline - performance.now())))
+    }
+    el.addEventListener('progress', extendDeadline)
     el.addEventListener('loadedmetadata', onMetadata)
     el.addEventListener('loadeddata', onMediaProgress)
     el.addEventListener('canplay', onMediaProgress)
@@ -477,7 +485,7 @@ async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<
   return null
 }
 
-async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<PlaybackOutcome> {
+async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false, retry = true): Promise<PlaybackOutcome> {
   const versionId = props.version?.id ?? props.node.currentVersionId ?? undefined
   let ticket
   try {
@@ -489,12 +497,13 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
   activeStreamMode = ticket.mode
   activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
   const resolvedAsset = ticket.assetType ?? assetType
-  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 8_000 : 18_000
+  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 8_000 : 20_000
   const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
   if (seq !== runSeq) return 'failed'
-  if (outcome === 'failed' && ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy) {
+  if ((outcome === 'failed' || outcome === 'decode-error') && ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy) {
     return tryAssetStream(resolvedAsset, seq, startPos, true)
   }
+  if (retry && outcome === 'failed') return tryAssetStream(resolvedAsset, seq, startPos, forceProxy, false)
   return outcome
 }
 
