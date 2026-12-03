@@ -20,7 +20,8 @@ import {
 } from '@/native'
 import { mergeNativeBackgroundCompletions } from '@/native/photo-backup-runner'
 
-import { clearPersistentCache, mobileThumbCache } from '@/lib/thumb-cache'
+import { clearPersistentCache, mobileThumbCache, setDefaultPersistentThumbStore } from '@/lib/thumb-cache'
+import { mobileMediaCache } from '@/lib/media-cache'
 import { clearImagePreviewCaches } from '@/lib/image-preview-cache'
 import { clearAllOfflineFiles } from '@/native/offline-cache'
 import { stopAndCloseAudioPlayer } from '@/stores/audio-player'
@@ -37,15 +38,31 @@ window.addEventListener('cloudlane-session-reset', () => {
   mobileThumbCache.clear(); clearImagePreviewCaches(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
 })
 onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); clearImagePreviewCaches(); clearPageScroll() } })
+setDefaultPersistentThumbStore({
+  get: (key) => mobileMediaCache.get('thumb', key),
+  set: (key, blob) => mobileMediaCache.set('thumb', key, blob),
+  clear: () => mobileMediaCache.clearCategory('thumb'),
+})
+
+const LEGACY_THUMB_MIGRATION_KEY = 'cloudlane:legacy-thumb-cache-migrated-v1'
+
 async function loadStartupState() {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
+    // Only clear legacy Cache Storage / v1 thumb DB once per device, non-blocking.
+    try {
+      if (!localStorage.getItem(LEGACY_THUMB_MIGRATION_KEY)) {
+        localStorage.setItem(LEGACY_THUMB_MIGRATION_KEY, '1')
+        void clearPersistentCache().catch(() => {})
+      }
+    } catch {
+      // ignore storage errors
+    }
     return await Promise.race([
-      (async () => {
-        await clearPersistentCache()
-        await hydrateNativeTokenStorage()
-        return hydrateServerOriginFromNative()
-      })(),
+      Promise.all([
+        hydrateNativeTokenStorage(),
+        hydrateServerOriginFromNative(),
+      ]).then(([, origin]) => origin),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('启动初始化超时')), 12000)
       }),

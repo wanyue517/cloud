@@ -1,3 +1,29 @@
+<script lang="ts">
+const thumbVisibilityCallbacks = new WeakMap<Element, () => void>()
+let sharedThumbObserver: IntersectionObserver | null = null
+
+function getSharedThumbObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null
+  if (!sharedThumbObserver) {
+    sharedThumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const cb = thumbVisibilityCallbacks.get(entry.target)
+          if (cb) {
+            thumbVisibilityCallbacks.delete(entry.target)
+            sharedThumbObserver?.unobserve(entry.target)
+            cb()
+          }
+        }
+      },
+      { rootMargin: '160px' },
+    )
+  }
+  return sharedThumbObserver
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
@@ -5,14 +31,7 @@ import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
 import folderFilledIllustration from '@/assets/illustrations/folder-filled.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
-import { acquireCachedNodeThumbnail, mobileThumbCache, setDefaultPersistentThumbStore, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
-import { mobileMediaCache } from '@/lib/media-cache'
-
-setDefaultPersistentThumbStore({
-  get: (key) => mobileMediaCache.get('thumb', key),
-  set: (key, blob) => mobileMediaCache.set('thumb', key, blob),
-  clear: () => mobileMediaCache.clearCategory('thumb'),
-})
+import { acquireCachedNodeThumbnail, mobileThumbCache, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
 
 export interface ThumbNodeLike {
   id: string
@@ -76,7 +95,6 @@ function showNew(url: string) {
   thumbUrl.value = url
 }
 const visible = ref(false)
-let observer: IntersectionObserver | null = null
 let ephemeralObjectUrl: string | null = null
 let thumbnailRetry: ReturnType<typeof setTimeout> | undefined
 let thumbnailAttempts = 0
@@ -171,19 +189,13 @@ const unsubscribeClear = mobileThumbCache.onClear(() => {
 onMounted(() => {
   if (!canThumb.value) return
   if (thumbUrl.value) { visible.value = true; return }
-  if (typeof IntersectionObserver !== 'undefined' && rootEl.value) {
-    observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          visible.value = true
-          observer?.disconnect()
-          observer = null
-          void loadThumb()
-        }
-      },
-      { rootMargin: '160px' },
-    )
-    observer.observe(rootEl.value)
+  const shared = getSharedThumbObserver()
+  if (shared && rootEl.value) {
+    thumbVisibilityCallbacks.set(rootEl.value, () => {
+      visible.value = true
+      void loadThumb()
+    })
+    shared.observe(rootEl.value)
   } else {
     visible.value = true
     void loadThumb()
@@ -214,8 +226,10 @@ watch(
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(thumbnailRetry)
-  observer?.disconnect()
-  observer = null
+  if (rootEl.value) {
+    thumbVisibilityCallbacks.delete(rootEl.value)
+    sharedThumbObserver?.unobserve(rootEl.value)
+  }
   unsubscribeClear()
   releaseDisplayed()
 })
@@ -249,6 +263,7 @@ onBeforeUnmount(() => {
       :class="[props.fit === 'contain' ? 'object-contain' : 'object-cover', { 'opacity-0': !imageReady, 'transition-opacity duration-150': !fromCache }]"
       @load="imageReady = true"
       loading="eager"
+      decoding="async"
       @error="releaseDisplayed(); thumbUrl = null; imageReady = false"
     />
     <CloudIllustration

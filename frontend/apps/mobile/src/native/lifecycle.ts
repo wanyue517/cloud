@@ -3,72 +3,63 @@ import { Network as CapNetwork } from '@capacitor/network'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { isNativeApp } from './platform'
 
-/**
- * 统一监听前后台切换：
- * - Capacitor 原生 App：订阅 App.addListener('appStateChange')
- * - Web H5：监听 document.visibilitychange
- */
-export function onAppStateChange(callback: (isActive: boolean) => void): () => void {
-  const cleanups: Array<() => void> = []
-  let previous: boolean | undefined
-  const notify = (active: boolean) => {
-    if (previous === active) return
-    previous = active
-    callback(active)
+const appStateSubscribers = new Set<(isActive: boolean) => void>()
+let appStateInitialized = false
+let appStatePrevious: boolean | undefined
+
+function broadcastAppState(active: boolean) {
+  if (appStatePrevious === active) return
+  appStatePrevious = active
+  for (const subscriber of appStateSubscribers) {
+    try { subscriber(active) } catch { /* ignore */ }
   }
+}
+
+function ensureAppStateListeners() {
+  if (appStateInitialized) return
+  appStateInitialized = true
 
   if (!isNativeApp() && typeof document !== 'undefined') {
-    const onVis = () => {
-      notify(document.visibilityState === 'visible')
-    }
+    const onVis = () => broadcastAppState(document.visibilityState === 'visible')
+    const onFocus = () => { if (document.visibilityState === 'visible') broadcastAppState(true) }
     document.addEventListener('visibilitychange', onVis)
-    const onFocus = () => { if (document.visibilityState === 'visible') notify(true) }
     window.addEventListener('focus', onFocus)
     window.addEventListener('pageshow', onFocus)
-    cleanups.push(() => { window.removeEventListener('focus', onFocus); window.removeEventListener('pageshow', onFocus) })
-    cleanups.push(() => document.removeEventListener('visibilitychange', onVis))
+    return
   }
 
   if (isNativeApp()) {
-    let removed = false
     let checking = false
     const reconcile = () => {
-      if (removed || checking || previous === true || document.visibilityState !== 'visible') return
+      if (checking || appStatePrevious === true || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return
       checking = true
       void CapApp.getState().then(state => {
-        if (!removed && previous !== true && state.isActive && document.visibilityState === 'visible') notify(true)
+        if (appStatePrevious !== true && state.isActive) broadcastAppState(true)
       }).catch(() => undefined).finally(() => { checking = false })
     }
-    const reconcileTimer = setInterval(reconcile, 1000)
-    cleanups.push(() => clearInterval(reconcileTimer))
-    void CapApp.addListener('appStateChange', ({ isActive }) => {
-      if (!removed) notify(isActive)
-    }).then((handle) => {
-      if (removed) {
-        void handle.remove()
-      } else {
-        cleanups.push(() => {
-          void handle.remove()
-        })
-      }
-    }).catch(() => undefined)
-    void CapApp.addListener('resume', () => { if (!removed) notify(true) }).then(handle => {
-      if (removed) void handle.remove()
-      else cleanups.push(() => { void handle.remove() })
-    }).catch(() => undefined)
-    cleanups.push(() => {
-      removed = true
-    })
-  }
-
-  return () => {
-    for (const fn of cleanups) {
-      try {
-        fn()
-      } catch {
-        // ignore
-      }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', reconcile)
+      window.addEventListener('focus', reconcile)
     }
+    void CapApp.addListener('appStateChange', ({ isActive }) => {
+      broadcastAppState(isActive)
+    }).catch(() => undefined)
+    void CapApp.addListener('resume', () => {
+      broadcastAppState(true)
+    }).catch(() => undefined)
+  }
+}
+
+/**
+ * 统一监听前后台切换（全局单例监听器，避免多订阅者重复注册与轮询）：
+ * - Capacitor 原生 App：订阅 App.addListener('appStateChange') / 'resume' + visibilitychange 兜底
+ * - Web H5：监听 document.visibilitychange / focus / pageshow
+ */
+export function onAppStateChange(callback: (isActive: boolean) => void): () => void {
+  ensureAppStateListeners()
+  appStateSubscribers.add(callback)
+  return () => {
+    appStateSubscribers.delete(callback)
   }
 }
 

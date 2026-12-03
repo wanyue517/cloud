@@ -62,6 +62,9 @@ let loadSeq = 0
 let alive = true
 onBeforeUnmount(() => { alive = false; loadSeq++ })
 
+let lastHomeLoadedAt = 0
+const HOME_STALE_MS = 30_000
+
 async function loadHomeData(forceSpaces = false) {
   const seq = ++loadSeq
   try {
@@ -73,6 +76,7 @@ async function loadHomeData(forceSpaces = false) {
         if (alive && seq === loadSeq) { recentItems.value = []; recentError.value = normalizeErrorMessage(err,'加载最近使用失败') }
       }),
     ])
+    if (seq === loadSeq) lastHomeLoadedAt = Date.now()
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -82,7 +86,10 @@ async function loadHomeData(forceSpaces = false) {
 }
 
 onActivated(() => {
-  void loadHomeData(true)
+  const isFirst = lastHomeLoadedAt === 0
+  if (!isFirst && Date.now() - lastHomeLoadedAt < HOME_STALE_MS) return
+  // First activation reuses already-bootstrapped profile/spaces instead of duplicating /v1/me.
+  void loadHomeData(!isFirst)
 })
 
 async function onRefresh() {

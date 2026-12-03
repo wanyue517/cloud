@@ -42,14 +42,21 @@ onDeactivated(() => { profilePressed.value = false })
 const loggingOut = ref(false)
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
+let lastProfileRefreshAt = 0
+const PROFILE_STALE_MS = 30_000
+
 onActivated(() => {
-  void fetchUserProfile(true)
+  const now = Date.now()
+  if (userState.profile && now - lastProfileRefreshAt < PROFILE_STALE_MS) return
+  lastProfileRefreshAt = now
+  void fetchUserProfile(Boolean(userState.profile))
 })
 
 async function onRefresh() {
   refreshing.value = true
   try {
     await fetchUserProfile(true)
+    lastProfileRefreshAt = Date.now()
   } finally {
     refreshing.value = false
   }

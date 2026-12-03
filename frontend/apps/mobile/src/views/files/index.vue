@@ -138,6 +138,8 @@ const pinnedNodeIds = ref<Set<string>>(new Set())
 const favoriteNodeIds = ref<Set<string>>(new Set())
 let favoriteLoadSeq = 0
 let favoriteSpace = ""
+let favoriteLoadedAt = 0
+const FAVORITE_STALE_MS = 60_000
 const favoritePending = new Set<string>()
 
 // Action sheets & dialogs
@@ -388,9 +390,10 @@ async function loadQuickAccessPins() {
   }
 }
 
-async function loadSpaceFavorites(spaceId: string) {
+async function loadSpaceFavorites(spaceId: string, force = false) {
+  if (!force && favoriteSpace === spaceId && Date.now() - favoriteLoadedAt < FAVORITE_STALE_MS) return
   const seq = ++favoriteLoadSeq
-  if (favoriteSpace !== spaceId) { favoriteSpace = spaceId; favoriteNodeIds.value = new Set() }
+  if (favoriteSpace !== spaceId) { favoriteSpace = spaceId; favoriteLoadedAt = 0; favoriteNodeIds.value = new Set() }
   if (favoritePending.size) return
   try {
     const ids = new Set<string>()
@@ -401,6 +404,7 @@ async function loadSpaceFavorites(spaceId: string) {
       if (res.items.length < 200 || page * 200 >= res.total) break
     }
     favoriteNodeIds.value = ids
+    favoriteLoadedAt = Date.now()
   } catch {
     // Keep the last confirmed state for this space.
   }
@@ -578,7 +582,8 @@ onMounted(async () => {
       void loadDirectory(true)
     }
   })
-  await Promise.all([fetchSpaces(), loadQuickAccessPins()])
+  void loadQuickAccessPins()
+  await fetchSpaces()
   if (isFilesRoute.value && !routeSpaceId.value && currentSpace.value) {
     await router.replace(`/files/${currentSpace.value.id}`)
   }
@@ -594,8 +599,14 @@ onBeforeUnmount(() => {
   clearLongPress()
 })
 
+let lastFilesActivatedAt = 0
+const FILES_STALE_MS = 30_000
+
 onActivated(() => {
+  const now = Date.now()
   if (mountedReady.value && loadedDirectoryKey === directoryKey.value) {
+    if (now - lastFilesActivatedAt < FILES_STALE_MS) return
+    lastFilesActivatedAt = now
     void loadQuickAccessPins()
     void fetchSpaces(true)
     void loadDirectory(true)
@@ -1628,7 +1639,7 @@ async function confirmTrashNode(node: DriveNode) {
               <NodeThumb :node="node" variant="grid" :aspect-ratio="node.nodeType === 'FOLDER' ? '4:3' : '1:1'" :ephemeral="node.hidden" />
               <span
                 v-if="isMediaGridNode(node)"
-                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white backdrop-blur-xs"
+                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white"
               >
                 {{ formatBytes(node.size) }}
               </span>

@@ -841,7 +841,7 @@ function formatGridDate(iso?: string): string {
                   <NodeThumb :node="node" variant="grid" :aspect-ratio="node.nodeType === 'FOLDER' ? '4:3' : '1:1'" ephemeral />
                   <span
                     v-if="isMediaGridNode(node)"
-                    class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white backdrop-blur-xs"
+                    class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white"
                   >
                     {{ formatBytes(node.size) }}
                   </span>

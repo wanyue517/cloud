@@ -106,12 +106,21 @@ async function loadAll() {
   }
 }
 
+let lastSharedLoadedAt = 0
+const SHARED_STALE_MS = 30_000
+
 onActivated(() => {
-  void loadAll()
-  stopSse = subscribeSseWithBackoff('/api/v1/shares/events', () => {
+  if (!loaded.value || Date.now() - lastSharedLoadedAt >= SHARED_STALE_MS) {
+    lastSharedLoadedAt = Date.now()
     void loadAll()
-    void fetchSpaces(true)
-  })
+  }
+  if (!stopSse) {
+    stopSse = subscribeSseWithBackoff('/api/v1/shares/events', () => {
+      lastSharedLoadedAt = Date.now()
+      void loadAll()
+      void fetchSpaces(true)
+    })
+  }
 })
 
 function stopEvents() {
