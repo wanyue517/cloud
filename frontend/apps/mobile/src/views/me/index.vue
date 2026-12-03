@@ -167,21 +167,21 @@ async function handleLogout() {
         <section class="m-menu-section">
         <h2 class="m-section-title">文件与工具</h2>
         <IosCellGroup inset class="me-menu-group">
-          <IosCell title="相册" is-link to="/photos"><template #icon><ImageIcon :size="22" class="text-violet-500" /></template></IosCell>
-          <IosCell v-if="mobileCapabilities.photoAutoBackup" title="照片备份" is-link to="/settings/photo-backup"><template #icon><CloudUpload :size="22" class="text-teal-500" /></template></IosCell>
-          <IosCell title="传输任务" :value="mobileUi.activeUploadCount || ''" is-link to="/tasks"><template #icon><ArrowDownUp :size="22" class="text-blue-500" /></template></IosCell>
-          <IosCell title="我的收藏" is-link to="/favorites"><template #icon><Star :size="22" class="text-amber-500" /></template></IosCell>
-          <IosCell title="消息中心" :value="mobileUi.unreadMessageCount || ''" is-link to="/messages"><template #icon><Bell :size="22" class="text-indigo-500" /></template></IosCell>
+          <IosCell title="相册" is-link to="/photos"><template #icon><ImageIcon :size="20" class="text-violet-500" /></template></IosCell>
+          <IosCell v-if="mobileCapabilities.photoAutoBackup" title="照片备份" is-link to="/settings/photo-backup"><template #icon><CloudUpload :size="20" class="text-teal-500" /></template></IosCell>
+          <IosCell title="传输任务" :value="mobileUi.activeUploadCount || ''" is-link to="/tasks"><template #icon><ArrowDownUp :size="20" class="text-blue-500" /></template></IosCell>
+          <IosCell title="我的收藏" is-link to="/favorites"><template #icon><Star :size="20" class="text-amber-500" /></template></IosCell>
+          <IosCell title="消息中心" :value="mobileUi.unreadMessageCount || ''" is-link to="/messages"><template #icon><Bell :size="20" class="text-indigo-500" /></template></IosCell>
           <IosCell title="私密空间" is-link to="/private">
             <template #icon>
-              <LockKeyhole :size="22" class="text-indigo-600 dark:text-indigo-400" />
+              <LockKeyhole :size="20" class="text-indigo-600 dark:text-indigo-400" />
             </template>
           </IosCell>
-          <IosCell v-if="mobileCapabilities.offlineCache" title="离线文件" label="无网也能阅读" is-link to="/offline"><template #icon><DownloadCloud :size="20" class="text-teal-600 dark:text-teal-400" /></template></IosCell>
-          <IosCell v-if="mobileCapabilities.documentScanner" title="文档扫描" label="拍照、裁切并保存为 PDF" is-link to="/tools/doc-scan"><template #icon><FileScan :size="20" class="text-orange-600 dark:text-orange-400" /></template></IosCell>
+          <IosCell v-if="mobileCapabilities.offlineCache" title="离线文件" is-link to="/offline"><template #icon><DownloadCloud :size="20" class="text-teal-600 dark:text-teal-400" /></template></IosCell>
+          <IosCell v-if="mobileCapabilities.documentScanner" title="文档扫描" is-link to="/tools/doc-scan"><template #icon><FileScan :size="20" class="text-orange-600 dark:text-orange-400" /></template></IosCell>
           <IosCell title="回收站" is-link to="/trash">
             <template #icon>
-              <Trash2 :size="22" class="text-slate-500 dark:text-slate-400" />
+              <Trash2 :size="20" class="text-slate-500 dark:text-slate-400" />
             </template>
           </IosCell>
         </IosCellGroup>
@@ -199,12 +199,12 @@ async function handleLogout() {
         <IosCellGroup inset class="me-menu-group">
           <IosCell title="切换到桌面版" is-link @click="switchToDesktop">
             <template #icon>
-              <Monitor :size="22" class="text-slate-600 dark:text-slate-400" />
+              <Monitor :size="20" class="text-slate-600 dark:text-slate-400" />
             </template>
           </IosCell>
           <IosCell title="退出登录" clickable @click="handleLogout">
             <template #icon>
-              <LogOut :size="22" class="text-destructive" />
+              <LogOut :size="20" class="text-destructive" />
             </template>
             <template #title>
               <span class="text-destructive font-medium">{{ loggingOut ? '正在退出…' : '退出登录' }}</span>

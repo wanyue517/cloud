@@ -6,7 +6,7 @@
   --m-font-caption:.75rem; --m-font-meta:.8125rem; --m-font-body:.9375rem; --m-font-control:.875rem; --m-font-input:1rem;
   --m-font-title:1.0625rem; --m-font-section:1.125rem; --m-font-display:1.75rem;
   --m-touch:44px; --m-control:50px; --m-control-large:50px; --m-control-compact:36px; --m-icon-visual:32px;
-  --m-icon:20px; --m-icon-small:18px; --m-row:76px; --m-settings-row:68px; --m-media:44px; --m-navbar:56px;
+  --m-icon:20px; --m-icon-small:18px; --m-row:76px; --m-settings-row:56px; --m-media:44px; --m-navbar:56px;
   --m-progress:4px; --m-record-padding-x:16px; --m-record-padding-y:14px;
 }
 :root[data-density='compact'] { --m-row:58px; --m-settings-row:48px; --m-record-padding-y:8px; }
@@ -63,11 +63,14 @@
 .ios-list-group ul { border-radius:var(--m-radius-card) !important; }
 .ios-settings-row,.ios-settings-row a,.ios-settings-row button { min-height:var(--m-settings-row); }
 .ios-settings-row { font-size:var(--m-font-body); }
-/* Press feedback lives on the full row so it always matches the row bounds. */
+/* Press feedback and dividers live on the full <li> row so highlights and hairlines align pixel-perfectly. */
 .ios-list-group > ul { overflow:hidden; }
-.ios-list-group .ios-settings-row { transition: background-color 100ms ease; }
-.ios-list-group .ios-settings-row > :is(button,a) { -webkit-tap-highlight-color: transparent; margin:0; border-radius:0; background-color: transparent !important; }
-.ios-list-group .ios-settings-row.ios-settings-row-pressed { background-color: var(--accent); }
+.ios-list-group .ios-settings-row { position:relative; min-height:var(--m-settings-row); transition: background-color 100ms ease; }
+.ios-list-group .ios-settings-row:not(:last-child)::after { content:''; position:absolute; left:52px; right:16px; bottom:0; height:0.5px; background:var(--border); pointer-events:none; }
+.ios-list-group .ios-settings-row .hairline-b::after { display:none !important; }
+.ios-list-group .ios-settings-row > :is(button,a) { -webkit-tap-highlight-color: transparent; display:flex; align-items:center; width:100%; min-height:var(--m-settings-row); margin:0; padding-block:0; border-radius:0; background-color: transparent !important; }
+.ios-list-group .ios-settings-row > :is(button,a):is(:active,:hover,:focus) { background-color: transparent !important; }
+.ios-list-group .ios-settings-row.ios-settings-row-pressed { background-color: var(--accent) !important; }
 .mobile-app .ios-list-group.me-menu-group { margin:0 !important; border:1px solid color-mix(in srgb,var(--border) 60%,var(--card)); border-radius:var(--m-radius-card); overflow:hidden; background:var(--m-card-bg); box-shadow:var(--soft-shadow-card); }
 .mobile-app .ios-list-group.me-menu-group > ul { border-radius:0 !important; background:transparent !important; box-shadow:none; border:0; }
 .m-menu-section { display:flex; flex-direction:column; gap:var(--m-space-2); }
@@ -132,7 +135,7 @@
 body { font-family:'PingFang SC',-apple-system,BlinkMacSystemFont,'Microsoft YaHei','Segoe UI',sans-serif; }
 .mobile-app,.ios-tab-layout { background:var(--m-page-bg); }
 .mobile-app .ios-page { background:var(--m-page-bg) !important; background-attachment:local; }
-.mobile-app .ios-navbar,.mobile-app header.sticky {
+.mobile-app .ios-navbar,.mobile-app header.sticky,.mobile-app .m-files-header {
   background:color-mix(in srgb,var(--background) 78%,transparent); border-bottom-color:transparent;
 }
 .mobile-app .m-root-page > .ios-navbar .m-nav-title { font-size:28px; font-weight:750; letter-spacing:-.035em; }
@@ -176,7 +179,7 @@ body { font-family:'PingFang SC',-apple-system,BlinkMacSystemFont,'Microsoft YaH
 .ios-sheet .ios-action-item.ios-button-danger { color:var(--destructive); }
 .ios-sheet .create-action-card { border-radius:20px; background:var(--m-card-bg); box-shadow:var(--soft-shadow-card); }
 .ios-sheet .create-action-card > svg { width:28px; height:28px; filter:drop-shadow(0 2px 2px #3461af12); }
-.mobile-app .ios-settings-row { --k-list-item-min-height:68px; }
+.mobile-app .ios-settings-row { --k-list-item-min-height:56px; }
 .mobile-app .ios-settings-icon { width:36px; height:36px; border-radius:12px; background:color-mix(in srgb,var(--primary) 8%,var(--card)); display:grid; place-items:center; box-shadow:inset 0 1px 0 var(--m-highlight); }
 .mobile-app .ios-settings-icon svg { width:20px; height:20px; }
 .mobile-app .me-menu-group .ios-settings-media { margin-inline-end:12px; }

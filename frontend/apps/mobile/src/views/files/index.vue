@@ -431,7 +431,7 @@ async function loadDirectory(reset = true) {
     if (!silent) finished.value = false
     loadMoreError.value = false
     if (!refreshing.value && !silent) {
-      if (nodes.value.length > 0 && !error.value) switchingDirectory.value = true
+      if ((loadedDirectoryKey || nodes.value.length > 0) && !error.value) switchingDirectory.value = true
       else initialLoading.value = true
       // Trim the breadcrumb immediately when moving up so the path bar does not lag behind the route.
       const target = routeFolderId.value
@@ -1289,7 +1289,7 @@ async function confirmTrashNode(node: DriveNode) {
 <template>
   <k-page class="fixed-tab-header ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部空间切换栏 / 多选顶栏 -->
-    <header class="m-files-header sticky top-0 z-20 safe-top">
+    <header class="m-files-header relative z-20 shrink-0 safe-top">
       <div v-if="selecting" class="flex h-16 items-center justify-between gap-2 px-3.5 py-3">
         <button
           type="button"
@@ -1330,7 +1330,7 @@ async function confirmTrashNode(node: DriveNode) {
         v-if="routeFolderId !== '0'"
         ref="breadcrumbRef"
         aria-label="目录路径"
-        class="m-file-breadcrumb flex items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 pb-2 text-xs text-muted-foreground no-scrollbar"
+        class="m-file-breadcrumb flex h-11 min-h-11 items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
       >
         <button v-if="routeFolderId !== '0'" type="button" class="inline-flex min-h-11 shrink-0 items-center gap-1 px-1.5 text-primary" aria-label="返回上一级" :disabled="ancestors.at(-1)?.id !== routeFolderId" @click="goBreadcrumb(ancestors.at(-2)?.id)">
           <CornerLeftUp :size="17" /> 上一级
