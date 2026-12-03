@@ -16,9 +16,8 @@ export function isJwtFresh(token: string | null | undefined, minRemainingSeconds
   try {
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
     const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
-    const decoded = typeof atob === 'function'
-      ? atob(padded)
-      : Buffer.from(padded, 'base64').toString('utf8')
+    if (typeof globalThis.atob !== 'function') return true
+    const decoded = globalThis.atob(padded)
     const payload = JSON.parse(decoded) as { exp?: unknown }
     if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return true
     return payload.exp * 1000 > Date.now() + minRemainingSeconds * 1000
