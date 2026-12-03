@@ -13,10 +13,22 @@ const props = defineProps<{
 }>()
 const router = useRouter()
 const pressed = ref(false)
+let pressStartY = 0
+let pressStartX = 0
 const release = () => { pressed.value = false }
 onDeactivated(release)
 function press(event: PointerEvent) {
-  if (event.isPrimary && event.button === 0 && (props.to || props.isLink || props.clickable)) pressed.value = true
+  if (event.isPrimary && event.button === 0 && (props.to || props.isLink || props.clickable)) {
+    pressStartX = event.clientX
+    pressStartY = event.clientY
+    pressed.value = true
+  }
+}
+function move(event: PointerEvent) {
+  if (!pressed.value) return
+  if (Math.abs(event.clientX - pressStartX) > 8 || Math.abs(event.clientY - pressStartY) > 8) {
+    release()
+  }
 }
 function navigate(event: MouseEvent) {
   release()
@@ -36,6 +48,7 @@ function navigate(event: MouseEvent) {
     :class="{ 'ios-settings-row-pressed': pressed }"
     media-class="ios-settings-media"
     @pointerdown="press"
+    @pointermove="move"
     @pointerup="release"
     @pointercancel="release"
     @pointerleave="release"

@@ -44,8 +44,8 @@
 :is(.mobile-app,.ios-sheet) button.m-icon-action::before { content:''; position:absolute; inset:6px; border-radius:var(--m-radius-small); z-index:-1; background:var(--muted); }
 :is(.mobile-app,.ios-sheet) button.m-icon-action.m-icon-action-plain::before { background:transparent; }
 :is(.mobile-app,.ios-sheet) button.m-icon-action:active::before { background:var(--accent); }
-:is(.mobile-app,.ios-sheet) button.m-icon-action > svg { width:var(--m-icon-small); height:var(--m-icon-small); min-width:0; min-height:0; }
-:is(.mobile-app,.ios-sheet) button.m-icon-action.m-icon-action-lg > svg { width:21px; height:21px; }
+:is(.mobile-app,.ios-sheet) button.m-icon-action > svg { width:var(--m-icon); height:var(--m-icon); min-width:0; min-height:0; }
+:is(.mobile-app,.ios-sheet) button.m-icon-action.m-icon-action-lg > svg { width:var(--m-icon); height:var(--m-icon); }
 :is(.mobile-app,.ios-sheet) button.m-text-action { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:var(--m-touch); min-height:var(--m-touch); padding:0 8px; font-size:var(--m-font-meta); line-height:1.4; font-weight:500; flex-shrink:0; border:0; background:transparent; border-radius:var(--m-radius-small); }
 :is(.mobile-app,.ios-sheet) button.m-text-action:active { background:var(--accent); }
 :is(.mobile-app,.ios-sheet) button.m-text-action > svg { width:var(--m-icon-small); height:var(--m-icon-small); min-width:0; min-height:0; }
@@ -63,9 +63,16 @@
 .ios-list-group ul { border-radius:var(--m-radius-card) !important; }
 .ios-settings-row,.ios-settings-row a,.ios-settings-row button { min-height:var(--m-settings-row); }
 .ios-settings-row { font-size:var(--m-font-body); }
-.me-menu-group .ios-settings-row :is(button,a) { -webkit-tap-highlight-color: transparent; transition: background-color 100ms ease; }
-.me-menu-group .ios-settings-row:not(.ios-settings-row-pressed) :is(button,a):is(:active,:hover) { background-color: transparent !important; }
-.me-menu-group .ios-settings-row.ios-settings-row-pressed :is(button,a) { background-color: var(--accent) !important; }
+/* Press feedback lives on the full row so it always matches the row bounds. */
+.ios-list-group > ul { overflow:hidden; }
+.ios-list-group .ios-settings-row { transition: background-color 100ms ease; }
+.ios-list-group .ios-settings-row > :is(button,a) { -webkit-tap-highlight-color: transparent; margin:0; border-radius:0; background-color: transparent !important; }
+.ios-list-group .ios-settings-row.ios-settings-row-pressed { background-color: var(--accent); }
+.mobile-app .ios-list-group.me-menu-group { margin:0 !important; border:1px solid color-mix(in srgb,var(--border) 60%,var(--card)); border-radius:var(--m-radius-card); overflow:hidden; background:var(--m-card-bg); box-shadow:var(--soft-shadow-card); }
+.mobile-app .ios-list-group.me-menu-group > ul { border-radius:0 !important; background:transparent !important; box-shadow:none; border:0; }
+.m-menu-section { display:flex; flex-direction:column; gap:var(--m-space-2); }
+.m-menu-section > .m-section-title { padding-inline:var(--m-space-1); }
+.m-menu-section > .m-menu-caption { padding-inline:var(--m-space-1); font-size:var(--m-font-caption); color:var(--muted-foreground); line-height:1.5; }
 .mobile-app .me-profile-button { -webkit-tap-highlight-color: transparent; transition: background-color 100ms ease, opacity 100ms ease; }
 .mobile-app .me-profile-button.me-profile-pressed { background-color: var(--accent); opacity: .85; }
 .ios-sheet .version-preview-button > span { width:var(--m-icon-visual); height:var(--m-icon-visual); }
@@ -285,7 +292,21 @@ body { font-family:'PingFang SC',-apple-system,BlinkMacSystemFont,'Microsoft YaH
 }
 html.ios-overlay-locked .tab-body-scroll { overflow-y: hidden; }
 .ios-tabs-hidden .tab-body-scroll { padding-bottom: var(--safe-bottom); }
-.mobile-app button.m-icon-action.m-header-action > svg { width: 24px; height: 24px; }
+.mobile-app button.m-icon-action.m-header-action > svg { width: var(--m-icon); height: var(--m-icon); }
+/* Secondary pages: header stays fixed, only the body scrolls (no header rubber-band). */
+.mobile-app .ios-page.m-shell-fixed { overflow: hidden !important; }
+.m-shell-fixed > header { touch-action: pan-x; }
+.ios-page.m-shell-fixed > main {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: none;
+  -webkit-overflow-scrolling: touch;
+}
+html.ios-overlay-locked .ios-page.m-shell-fixed > main { overflow-y: hidden; }
+/* Dim (after a short delay) instead of swapping in a loading placeholder while changing folders. */
+.mobile-app .m-dir-switching { opacity: .55; pointer-events: none; transition: opacity 160ms ease 120ms; }
 .mobile-app .me-menu-group .ios-settings-icon {
   width: 24px;
   height: 28px;

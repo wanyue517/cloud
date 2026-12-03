@@ -35,7 +35,7 @@ function handleBack() {
 </script>
 
 <template>
-  <k-page class="ios-page flex-1 min-h-dvh flex flex-col !bg-background text-foreground" :class="{ 'm-root-page': !showBack }">
+  <k-page class="ios-page flex-1 min-h-dvh flex flex-col !bg-background text-foreground" :class="showBack ? 'm-shell-fixed' : 'm-root-page'">
     <header class="ios-navbar sticky top-0 z-20 safe-top">
       <div class="m-navbar-row flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0 flex-1">
@@ -47,7 +47,7 @@ function handleBack() {
               aria-label="返回"
               @click="handleBack"
             >
-              <ChevronLeft :size="22" />
+              <ChevronLeft :size="20" />
             </button>
           </slot>
           <slot name="title">
@@ -61,7 +61,7 @@ function handleBack() {
       <slot name="subheader" />
     </header>
 
-    <main class="flex-1 min-h-0 flex flex-col" :class="padded ? 'm-page py-4' : ''">
+    <main class="flex-1 min-h-0 flex flex-col" :class="padded ? 'm-page py-4' : ''" :data-page-scroll="showBack ? '' : undefined">
       <slot />
     </main>
 

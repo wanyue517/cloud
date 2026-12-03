@@ -291,7 +291,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 </script>
 
 <template>
-  <k-page class="ios-page min-h-dvh flex flex-col bg-background text-foreground">
+  <k-page class="m-shell-fixed ios-page min-h-dvh flex flex-col bg-background text-foreground">
     <!-- 极简公开页顶栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 py-3 safe-top flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -315,7 +315,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       </button>
     </header>
 
-    <main class="flex-1 min-h-0 flex flex-col">
+    <main class="flex-1 min-h-0 flex flex-col" data-page-scroll>
       <DirectoryLoading v-if="loading" label="正在加载分享" />
 
       <ErrorState v-else-if="error || !meta" :message="error || '分享链接已失效'" @retry="loadMeta" />

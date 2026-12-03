@@ -116,6 +116,9 @@ const finished = ref(false)
 const refreshing = ref(false)
 const error = ref('')
 const directoryLoading = ref(false)
+// Folder-to-folder navigation keeps the previous list on screen (dimmed) until the new one arrives,
+// instead of collapsing into the loading placeholder and jumping back.
+const switchingDirectory = ref(false)
 let loadedDirectoryKey = ''
 
 // View / filter / sort / hidden state
@@ -264,7 +267,7 @@ function closePreview() {
 const PREVIEW_SEEK_MAX_PAGES = 10
 let previewSeekPages = 0
 watch(
-  () => [previewNodeId.value, nodes.value.length, initialLoading.value, loadingMore.value, finished.value] as const,
+  () => [previewNodeId.value, nodes.value.length, initialLoading.value || switchingDirectory.value, loadingMore.value, finished.value] as const,
   async ([targetId, , isInitial, isMore, isFinished]) => {
     if (!targetId) {
       previewSeekPages = 0
@@ -427,7 +430,17 @@ async function loadDirectory(reset = true) {
     directoryLoading.value = true
     if (!silent) finished.value = false
     loadMoreError.value = false
-    if (!refreshing.value && !silent) initialLoading.value = true
+    if (!refreshing.value && !silent) {
+      if (nodes.value.length > 0 && !error.value) switchingDirectory.value = true
+      else initialLoading.value = true
+      // Trim the breadcrumb immediately when moving up so the path bar does not lag behind the route.
+      const target = routeFolderId.value
+      if (target === '0') ancestors.value = []
+      else {
+        const idx = ancestors.value.findIndex(item => item.id === target)
+        if (idx >= 0) ancestors.value = ancestors.value.slice(0, idx + 1)
+      }
+    }
     error.value = ''
   }
 
@@ -519,6 +532,7 @@ async function loadDirectory(reset = true) {
   } finally {
     if (!signal.aborted && seq === directorySeq) {
       initialLoading.value = false
+      switchingDirectory.value = false
       directoryLoading.value = false
       loadingMore.value = false
       refreshing.value = false
@@ -541,7 +555,7 @@ function expireHiddenView() {
   if (wasHidden && isFilesRoute.value) hiddenExpiryOpen.value = true
   directorySeq++; abortPendingDirectoryRequest(); loadedDirectoryKey = ''
   showHidden.value = false; nodes.value = []; ancestors.value = []; stats.value = null
-  directoryLoading.value = loadingMore.value = refreshing.value = false
+  directoryLoading.value = loadingMore.value = refreshing.value = switchingDirectory.value = false
   activeNode.value = null; replacingNode.value = null; shareTargetNode.value = null
   actionSheetOpen.value = detailSheetOpen.value = versionsSheetOpen.value = renameSheetOpen.value = pickerOpen.value = shareChoiceOpen.value = shareLinkOpen.value = folderShareOpen.value = unlockHiddenOpen.value = false
   exitSelectMode(); clearLongPress()
@@ -606,6 +620,7 @@ watch(
       ancestors.value = []
       stats.value = null
       initialLoading.value = false
+      switchingDirectory.value = false
       finished.value = true
     }
   },
@@ -1303,16 +1318,16 @@ async function confirmTrashNode(node: DriveNode) {
           </button>
         </h1>
         <div class="flex shrink-0 items-center -mr-2">
-          <button v-if="nodes.length" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="多选" @click="enterSelectMode()"><ListChecks :size="18" /></button>
-          <button v-if="currentSpace?.kind === 'SHARED'" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间成员" @click="spaceMembersOpen = true"><Users :size="18" /></button>
-          <button v-if="canEditSpace(currentSpace)" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间设置" @click="currentSpace && openManageSpace(currentSpace)"><Settings :size="18" /></button>
-          <button type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="搜索" @click="router.push('/search')"><Search :size="18" /></button>
+          <button v-if="nodes.length" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="多选" @click="enterSelectMode()"><ListChecks :size="20" /></button>
+          <button v-if="currentSpace?.kind === 'SHARED'" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间成员" @click="spaceMembersOpen = true"><Users :size="20" /></button>
+          <button v-if="canEditSpace(currentSpace)" type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="空间设置" @click="currentSpace && openManageSpace(currentSpace)"><Settings :size="20" /></button>
+          <button type="button" class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground" aria-label="搜索" @click="router.push('/search')"><Search :size="20" /></button>
         </div>
       </div>
 
       <!-- 面包屑条 -->
       <nav
-        v-if="ancestors.length > 0 || routeFolderId !== '0'"
+        v-if="routeFolderId !== '0'"
         ref="breadcrumbRef"
         aria-label="目录路径"
         class="m-file-breadcrumb flex items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 pb-2 text-xs text-muted-foreground no-scrollbar"
@@ -1399,12 +1414,12 @@ async function confirmTrashNode(node: DriveNode) {
 
         <button
           type="button"
-          class="file-filter-button relative inline-flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground active:bg-accent"
+          class="m-icon-action m-icon-action-plain -mr-2 text-muted-foreground"
           :aria-label="viewMode === 'list' ? '切换网格视图' : '切换列表视图'"
           @click="toggleViewMode"
         >
-          <LayoutGrid v-if="viewMode === 'list'" :size="18" />
-          <List v-else :size="18" />
+          <LayoutGrid v-if="viewMode === 'list'" :size="20" />
+          <List v-else :size="20" />
         </button>
       </div>
     </header>
@@ -1429,7 +1444,7 @@ async function confirmTrashNode(node: DriveNode) {
         action-text="新建空间"
         @action="openCreateSpace"
       />
-      <div v-else-if="nodes.length === 0 && routeFolderId === '0'" class="px-6 py-12 text-center">
+      <div v-else-if="!directoryLoading && nodes.length === 0 && routeFolderId === '0'" class="px-6 py-12 text-center">
         <EmptyState
           :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
           :description="
@@ -1464,6 +1479,7 @@ async function confirmTrashNode(node: DriveNode) {
         v-else
         v-model:loading="loadingMore"
         v-model:error="loadMoreError"
+        :class="{ 'm-dir-switching': switchingDirectory }"
         :finished="finished"
         :finished-text="total > PAGE_SIZE ? `已全部加载（共 ${total} 项）` : ''"
         @load="onLoadMore"

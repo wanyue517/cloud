@@ -17,12 +17,10 @@ import {
   LogOut,
   Monitor,
   Palette,
-  QrCode,
-  Shield,
+  ScanLine,
   Trash2,
   ArrowDownUp,
   Settings2,
-  User,
 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
 import { logout as endSession } from '@repo/session/session'
@@ -104,19 +102,18 @@ async function handleLogout() {
 <template>
   <MobileShell class="fixed-tab-header" title="我的" :show-back="false">
     <template #right>
-      <button type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="设置" @click="router.push('/settings')"><Settings2 :size="21" /></button>
       <button
         v-if="mobileCapabilities.isNative"
         type="button"
-        class="inline-flex h-10 w-10 items-center justify-center rounded-full text-foreground"
+        class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground"
         aria-label="扫一扫登录 PC"
         @click="router.push('/qr-confirm')"
       >
-        <QrCode :size="23" />
+        <ScanLine :size="20" />
       </button>
     </template>
     <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
-      <div class="flex flex-col gap-4 px-4 py-4 pb-10">
+      <div class="flex flex-col gap-6 px-4 pt-2 pb-10">
         <LoadingSurface :loading="userState.loading && !userState.profile">
         <!-- 用户资料卡片 -->
         <button
@@ -167,8 +164,9 @@ async function handleLogout() {
         </section>
 
         </LoadingSurface>
-        <h2 class="m-section-title mt-2">文件与工具</h2>
-        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
+        <section class="m-menu-section">
+        <h2 class="m-section-title">文件与工具</h2>
+        <IosCellGroup inset class="me-menu-group">
           <IosCell title="相册" is-link to="/photos"><template #icon><ImageIcon :size="22" class="text-violet-500" /></template></IosCell>
           <IosCell v-if="mobileCapabilities.photoAutoBackup" title="照片备份" is-link to="/settings/photo-backup"><template #icon><CloudUpload :size="22" class="text-teal-500" /></template></IosCell>
           <IosCell title="传输任务" :value="mobileUi.activeUploadCount || ''" is-link to="/tasks"><template #icon><ArrowDownUp :size="22" class="text-blue-500" /></template></IosCell>
@@ -187,29 +185,18 @@ async function handleLogout() {
             </template>
           </IosCell>
         </IosCellGroup>
+        </section>
 
-        <h2 class="m-section-title mt-2">偏好与安全</h2>
-        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
-          <IosCell title="个人资料" is-link to="/settings/profile">
-            <template #icon>
-              <User :size="22" class="text-blue-600 dark:text-blue-400" />
-            </template>
-          </IosCell>
-          <IosCell title="账户与安全" is-link to="/settings/security">
-            <template #icon>
-              <Shield :size="22" class="text-emerald-600 dark:text-emerald-400" />
-            </template>
-          </IosCell>
-          <IosCell title="主题与外观" is-link to="/settings/appearance">
-            <template #icon>
-              <Palette :size="22" class="text-fuchsia-600 dark:text-fuchsia-400" />
-            </template>
-          </IosCell>
-          <IosCell title="更多设置" label="文件偏好、网络、缓存与系统" is-link to="/settings"><template #icon><Settings2 :size="20" class="text-primary" /></template></IosCell>
-        </IosCellGroup>
+        <section class="m-menu-section">
+          <h2 class="m-section-title">常用设置</h2>
+          <IosCellGroup inset class="me-menu-group">
+            <IosCell title="主题与外观" is-link to="/settings/appearance"><template #icon><Palette :size="20" class="text-fuchsia-600 dark:text-fuchsia-400" /></template></IosCell>
+            <IosCell title="更多设置" label="账户安全、文件偏好、网络与缓存" is-link to="/settings"><template #icon><Settings2 :size="20" class="text-primary" /></template></IosCell>
+          </IosCellGroup>
+        </section>
 
         <!-- 切换与退出 -->
-        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
+        <IosCellGroup inset class="me-menu-group">
           <IosCell title="切换到桌面版" is-link @click="switchToDesktop">
             <template #icon>
               <Monitor :size="22" class="text-slate-600 dark:text-slate-400" />

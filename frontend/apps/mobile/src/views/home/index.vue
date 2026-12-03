@@ -118,11 +118,11 @@ async function unpinItem(item: QuickAccessItem) {
         </div>
         <div class="flex items-center">
           <button type="button" class="m-header-action m-icon-action m-icon-action-plain relative text-muted-foreground" aria-label="传输任务" @click="router.push('/tasks')">
-            <ArrowDownUp :size="24" />
+            <ArrowDownUp :size="20" />
             <span v-if="mobileUi.activeUploadCount" class="m-status-dot" />
           </button>
           <button type="button" class="m-header-action m-icon-action m-icon-action-plain relative text-muted-foreground" aria-label="消息中心" @click="router.push('/messages')">
-            <Mail :size="24" />
+            <Mail :size="20" />
             <span v-if="mobileUi.unreadMessageCount" class="m-status-dot" />
           </button>
         </div>
