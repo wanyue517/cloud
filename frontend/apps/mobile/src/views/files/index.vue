@@ -489,7 +489,12 @@ async function loadDirectory(reset = true) {
       nodes.value = pageRes.items
       loadedDirectoryKey = key
       stats.value = statsRes
-      ancestors.value = ancestorsRes
+      const sameAncestors =
+        ancestors.value.length === ancestorsRes.length &&
+        ancestors.value.every((item, idx) => item.id === ancestorsRes[idx]?.id && item.name === ancestorsRes[idx]?.name)
+      if (!sameAncestors) {
+        ancestors.value = ancestorsRes
+      }
       await scrollBreadcrumbsToEnd()
     } else {
       const existing = new Set(nodes.value.map(n => n.id))
@@ -662,6 +667,12 @@ async function onSpaceDeleted(deletedId: string) {
 function goBreadcrumb(folderId?: string) {
   if (!currentSpace.value) return
   if ((folderId || '0') === routeFolderId.value) return
+  if (!folderId) {
+    ancestors.value = []
+  } else {
+    const idx = ancestors.value.findIndex(item => item.id === folderId)
+    if (idx >= 0) ancestors.value = ancestors.value.slice(0, idx + 1)
+  }
   void router.push(!folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`)
 }
 
@@ -742,6 +753,10 @@ function openNode(node: DriveNode) {
     return
   }
   if (node.nodeType === 'FOLDER') {
+    if (!ancestors.value.some(item => item.id === node.id)) {
+      ancestors.value = [...ancestors.value, node]
+      void scrollBreadcrumbsToEnd()
+    }
     void router.push(`/files/${node.spaceId}/folders/${node.id}`)
   } else {
     void router.push({ query: { ...route.query, preview: node.id } })
@@ -1290,7 +1305,7 @@ async function confirmTrashNode(node: DriveNode) {
   <k-page class="fixed-tab-header ios-page flex-1 min-h-0 flex flex-col bg-background text-foreground">
     <!-- 顶部空间切换栏 / 多选顶栏 -->
     <header class="m-files-header relative z-20 shrink-0 safe-top">
-      <div v-if="selecting" class="flex h-16 items-center justify-between gap-2 px-3.5 py-3">
+      <div v-if="selecting" class="flex min-h-[68px] items-center justify-between gap-2 px-3.5 py-3">
         <button
           type="button"
           class="rounded-lg px-2 py-1 text-sm text-muted-foreground active:bg-accent"
@@ -1325,35 +1340,46 @@ async function confirmTrashNode(node: DriveNode) {
         </div>
       </div>
 
-      <!-- 面包屑条 -->
+      <!-- 面包屑条：固定高度常驻占位，避免进入/返回目录时下方分类条与工具条跳动 -->
       <nav
-        v-if="routeFolderId !== '0'"
         ref="breadcrumbRef"
         aria-label="目录路径"
-        class="m-file-breadcrumb flex h-11 min-h-11 items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
+        class="m-file-breadcrumb flex h-11 min-h-11 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
+        :class="{ invisible: !currentSpace }"
       >
-        <button v-if="routeFolderId !== '0'" type="button" class="inline-flex min-h-11 shrink-0 items-center gap-1 px-1.5 text-primary" aria-label="返回上一级" :disabled="ancestors.at(-1)?.id !== routeFolderId" @click="goBreadcrumb(ancestors.at(-2)?.id)">
-          <CornerLeftUp :size="17" /> 上一级
-        </button>
+        <Transition name="m-crumb">
+          <button
+            v-if="routeFolderId !== '0'"
+            type="button"
+            class="m-crumb-item min-h-11 px-1.5 text-primary"
+            aria-label="返回上一级"
+            :disabled="ancestors.at(-1)?.id !== routeFolderId"
+            @click="goBreadcrumb(ancestors.at(-2)?.id)"
+          >
+            <CornerLeftUp :size="17" /> 上一级
+          </button>
+        </Transition>
         <button
           type="button"
           class="shrink-0 rounded-md px-1.5 py-0.5 active:bg-accent"
-          :class="ancestors.length === 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
+          :class="routeFolderId === '0' ? 'font-semibold text-foreground' : 'text-muted-foreground'"
           @click="goBreadcrumb()"
         >
           {{ currentSpace?.name || '目录' }}
         </button>
-        <template v-for="(anc, idx) in ancestors" :key="anc.id">
-          <ChevronRight :size="13" class="shrink-0 opacity-60" />
-          <button
-            type="button"
-            class="shrink-0 max-w-[140px] truncate rounded-md px-1.5 py-0.5 active:bg-accent"
-            :class="idx === ancestors.length - 1 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
-            @click="goBreadcrumb(anc.id)"
-          >
-            {{ anc.name }}
-          </button>
-        </template>
+        <TransitionGroup name="m-crumb" tag="span" class="m-breadcrumb-track">
+          <span v-for="(anc, idx) in ancestors" :key="anc.id" class="m-crumb-item">
+            <ChevronRight :size="13" class="shrink-0 opacity-60" />
+            <button
+              type="button"
+              class="shrink-0 max-w-[140px] truncate rounded-md px-1.5 py-0.5 active:bg-accent"
+              :class="idx === ancestors.length - 1 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
+              @click="goBreadcrumb(anc.id)"
+            >
+              {{ anc.name }}
+            </button>
+          </span>
+        </TransitionGroup>
       </nav>
 
       <!-- 目录分类统计胶囊条 -->

@@ -310,6 +310,18 @@ html.ios-overlay-locked .tab-body-scroll { overflow-y: hidden; }
 html.ios-overlay-locked .ios-page.m-shell-fixed > main { overflow-y: hidden; }
 /* Dim (after a short delay) instead of swapping in a loading placeholder while changing folders. */
 .mobile-app .m-dir-switching { opacity: .55; pointer-events: none; transition: opacity 160ms ease 120ms; }
+/* Breadcrumb segments slide in/out smoothly without shifting sibling header rows. */
+.m-breadcrumb-track { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.m-crumb-item { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.m-crumb-enter-active,
+.m-crumb-leave-active {
+  transition: opacity 180ms var(--motion-ease, ease), transform 180ms var(--motion-ease, ease);
+}
+.m-crumb-enter-from,
+.m-crumb-leave-to {
+  opacity: 0;
+  transform: translateX(10px);
+}
 .mobile-app .me-menu-group .ios-settings-icon {
   width: 24px;
   height: 28px;

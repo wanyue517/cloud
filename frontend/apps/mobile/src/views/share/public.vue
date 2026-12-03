@@ -427,23 +427,25 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         </div>
 
         <!-- 面包屑 -->
-        <nav class="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground no-scrollbar">
-          <template v-for="(crumb, idx) in breadcrumbs" :key="crumb.id">
-            <ChevronRight v-if="idx > 0" :size="12" class="shrink-0 opacity-60" />
-            <button
-              type="button"
-              class="shrink-0 max-w-[140px] truncate rounded px-1.5 py-0.5 active:bg-accent"
-              :class="idx === breadcrumbs.length - 1 ? 'font-semibold text-foreground' : ''"
-              @click="jumpBreadcrumb(idx)"
-            >
-              {{ crumb.name }}
-            </button>
-          </template>
+        <nav class="flex h-11 min-h-11 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-muted/20 px-3.5 text-xs text-muted-foreground no-scrollbar">
+          <TransitionGroup name="m-crumb" tag="span" class="m-breadcrumb-track">
+            <span v-for="(crumb, idx) in breadcrumbs" :key="crumb.id" class="m-crumb-item">
+              <ChevronRight v-if="idx > 0" :size="12" class="shrink-0 opacity-60" />
+              <button
+                type="button"
+                class="shrink-0 max-w-[140px] truncate rounded px-1.5 py-0.5 active:bg-accent"
+                :class="idx === breadcrumbs.length - 1 ? 'font-semibold text-foreground' : ''"
+                @click="jumpBreadcrumb(idx)"
+              >
+                {{ crumb.name }}
+              </button>
+            </span>
+          </TransitionGroup>
         </nav>
 
-        <DirectoryLoading v-if="folderLoading" />
-        <EmptyState v-else-if="folderNodes.length === 0" title="当前共享目录为空" />
-        <div v-else-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
+        <DirectoryLoading v-if="folderLoading && folderNodes.length === 0" />
+        <EmptyState v-else-if="!folderLoading && folderNodes.length === 0" title="当前共享目录为空" />
+        <div v-else-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3" :class="{ 'm-dir-switching': folderLoading }">
           <div v-for="node in folderNodes" :key="node.id" class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50" role="button" tabindex="0" :aria-label="node.name" @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)" @keydown.enter.self.prevent="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)">
             <NodeThumb :node="thumbNode(node)" variant="list" public-share :load-public-thumbnail="width => loadThumb(node.id, width)" />
             <div class="flex-1 min-w-0">
