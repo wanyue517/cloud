@@ -90,8 +90,14 @@ export const drive = {
     request.get<VideoProbe>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/video/probe`, { versionId }),
   videoSession: (node: DriveNode, versionId?: string, retry = false) =>
     request.post<VideoStreamState>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/video/session`, undefined, { params: { versionId, retry }, silent: true }),
-  streamTicket: (node: DriveNode, params: { versionId?: string; assetType?: VideoAssetType; forceProxy?: boolean } = {}) =>
+  streamTicket: (node: DriveNode, params: { versionId?: string; assetType?: VideoAssetType; forceProxy?: boolean; quality?: 'AUTO' | 'ORIGINAL' } = {}) =>
     request.post<StreamTicket>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/stream-ticket`, undefined, { params }),
+  downloadUrl: (node: DriveNode, versionId?: string) =>
+    request.post<{ mode: 'DIRECT' | 'PROXY'; url: string; filename: string; size: number; expiresInSeconds: number }>(
+      `/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/download-url`,
+      undefined,
+      { params: versionId ? { versionId } : undefined },
+    ),
   archiveEntries: (node: DriveNode, versionId?: string) =>
     request.get<ArchiveListing>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/archive/entries`, { versionId }),
   archiveExtract: (node: DriveNode, entryPath: string, versionId?: string) =>

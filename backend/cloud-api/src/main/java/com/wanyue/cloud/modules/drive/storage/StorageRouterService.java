@@ -90,6 +90,10 @@ public class StorageRouterService {
     }
 
     public String signedReadUrl(long profileId, String key, int ttl, boolean browser, String responseContentType) {
+        return signedReadUrl(profileId, key, ttl, browser, responseContentType, null);
+    }
+
+    public String signedReadUrl(long profileId, String key, int ttl, boolean browser, String responseContentType, String responseContentDisposition) {
         var profile = getProfile(profileId);
         if (!"S3".equalsIgnoreCase(profile.provider())) throw BizException.conflict("当前存储不支持签名直连");
         if (browser) {
@@ -97,7 +101,27 @@ public class StorageRouterService {
             if (!endpoint.isBlank()) profile = new StorageProfileMeta(profile.id(), profile.provider(), profile.rootPath(), endpoint,
                     profile.bucket(), profile.region(), profile.accessKey(), profile.secretCipher(), profile.maxFileBytes());
         }
-        return s3Provider.generatePresignedGetUrl(profile, cipher.decrypt(profile.secretCipher()), key, ttl, responseContentType);
+        return s3Provider.generatePresignedGetUrl(profile, cipher.decrypt(profile.secretCipher()), key, ttl, responseContentType, responseContentDisposition);
+    }
+
+    public String signedDownloadUrl(long profileId, String key, int ttl, String fileName, String responseContentType) {
+        String disposition = org.springframework.http.ContentDisposition.attachment()
+                .filename(fileName == null || fileName.isBlank() ? "download" : fileName, java.nio.charset.StandardCharsets.UTF_8)
+                .build().toString();
+        return signedReadUrl(profileId, key, ttl, true, responseContentType, disposition);
+    }
+
+    public String signedPutUrl(long profileId, String key, int ttl) {
+        var profile = getProfile(profileId);
+        if (!"S3".equalsIgnoreCase(profile.provider())) throw BizException.conflict("当前存储不支持直传");
+        return s3Provider.generatePresignedPutUrl(profile.endpoint(), profile.bucket(), profile.region(),
+                profile.accessKey(), cipher.decrypt(profile.secretCipher()), key, ttl);
+    }
+
+    public long headRemoteObjectSize(long profileId, String key) throws IOException {
+        var profile = getProfile(profileId);
+        if (!"S3".equalsIgnoreCase(profile.provider())) return -1L;
+        return s3Provider.headObjectSize(profile, cipher.decrypt(profile.secretCipher()), key);
     }
 
     public String probeInput(com.wanyue.cloud.modules.drive.DriveModels.MediaSource source) {

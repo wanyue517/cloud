@@ -90,6 +90,27 @@ public class MediaStreamController {
         return streamAuthorizedSource(path, source, fileName, mimeType, requestHeaders, request);
     }
 
+    @GetMapping("/download")
+    public ResponseEntity<StreamingResponseBody> downloadByTicket(
+            @RequestParam("ticket") String ticket,
+            @RequestHeader HttpHeaders requestHeaders,
+            HttpServletRequest request) throws IOException {
+        JwtTokenProvider.MediaStreamTicket claims;
+        try {
+            claims = jwtTokenProvider.verifyMediaStreamTicket(ticket);
+        } catch (JwtException | IllegalArgumentException e) {
+            throw new BizException(HttpStatus.UNAUTHORIZED, 401, "下载链接已过期或无效，请重试");
+        }
+        drive.validateMediaTicket(claims.userId(), claims.spaceId(), claims.nodeId(), claims.privateSessionId());
+        var source = drive.mediaSourceByVerifiedTicket(claims.spaceId(), claims.nodeId(), claims.versionId());
+        ResponseEntity<StreamingResponseBody> base = streamAuthorizedSource(null, source, source.name(), source.mimeType(), requestHeaders, request);
+        HttpHeaders headers = new HttpHeaders();
+        headers.putAll(base.getHeaders());
+        headers.setContentDisposition(org.springframework.http.ContentDisposition.attachment()
+                .filename(source.name(), java.nio.charset.StandardCharsets.UTF_8).build());
+        return new ResponseEntity<>(base.getBody(), headers, base.getStatusCode());
+    }
+
     /** Caller must authorize the exact source/version before invoking this method. */
     public ResponseEntity<StreamingResponseBody> streamAuthorizedSource(Path path, DriveModels.MediaSource source,
             String fileName, String mimeType, HttpHeaders requestHeaders, HttpServletRequest request) throws IOException {

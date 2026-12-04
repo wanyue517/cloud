@@ -414,7 +414,7 @@ export const mobileDriveApi = {
   streamTicket: async (
     spaceId: string,
     nodeId: string,
-    params: { versionId?: string; assetType?: 'ORIGINAL' | 'VIDEO_MP4' | 'VIDEO_HLS'; forceProxy?: boolean } = {},
+    params: { versionId?: string; assetType?: 'ORIGINAL' | 'VIDEO_MP4' | 'VIDEO_HLS'; forceProxy?: boolean; quality?: 'AUTO' | 'ORIGINAL' } = {},
   ) => {
     const ticket = await request.post<StreamTicket>(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/stream-ticket`,

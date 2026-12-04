@@ -161,6 +161,32 @@ public class PreviewAssetService {
         return resolved;
     }
 
+    public record RemotePreviewRef(long profileId, String storageKey, long sizeBytes) {}
+
+    public Optional<RemotePreviewRef> findReadyRemoteVideo(long versionId) {
+        var rows = db.queryForList(
+                "SELECT storage_profile_id, storage_key, size_bytes FROM preview_asset "
+                        + "WHERE version_id=? AND asset_type='VIDEO_MP4' AND status='READY' "
+                        + "AND storage_profile_id IS NOT NULL AND storage_key IS NOT NULL",
+                versionId);
+        if (rows.isEmpty()) return Optional.empty();
+        var row = rows.get(0);
+        return Optional.of(new RemotePreviewRef(
+                ((Number) row.get("storage_profile_id")).longValue(),
+                String.valueOf(row.get("storage_key")),
+                row.get("size_bytes") == null ? 0L : ((Number) row.get("size_bytes")).longValue()));
+    }
+
+    public void registerClientRemoteVideo(long fileId, long versionId, long profileId, String storageKey, long sizeBytes) {
+        long id = IdWorker.getId();
+        db.update(
+                "INSERT INTO preview_asset(id, file_id, version_id, asset_type, status, mime_type, storage_key, storage_profile_id, size_bytes, error_message, attempt_count, updated_at) "
+                        + "VALUES (?, ?, ?, 'VIDEO_MP4', 'READY', 'video/mp4', ?, ?, ?, NULL, 1, UTC_TIMESTAMP(3)) "
+                        + "ON DUPLICATE KEY UPDATE status='READY', mime_type='video/mp4', storage_key=VALUES(storage_key), "
+                        + "storage_profile_id=VALUES(storage_profile_id), size_bytes=VALUES(size_bytes), error_message=NULL, updated_at=UTC_TIMESTAMP(3)",
+                id, fileId, versionId, storageKey, profileId, sizeBytes);
+    }
+
     public boolean hasReadyVideo(long versionId) {
         var asset = findAsset(versionId, "VIDEO_MP4");
         if (asset.isEmpty() || !"READY".equals(asset.get().status())) return false;

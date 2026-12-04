@@ -61,6 +61,8 @@ const userMuted = ref(false)
 const volume = ref(1)
 const isFullscreen = ref(false)
 const resumePromptSec = ref<number | null>(null)
+const qualityMode = ref<'AUTO' | 'ORIGINAL'>('AUTO')
+const hasPreviewVariant = ref(false)
 
 const supportsPip = typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && Boolean(document.pictureInPictureEnabled)
 
@@ -496,7 +498,7 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
   const versionId = props.version?.id ?? props.node.currentVersionId ?? undefined
   let ticket
   try {
-    ticket = await drive.streamTicket(props.node, { versionId, assetType, forceProxy })
+    ticket = await drive.streamTicket(props.node, { versionId, assetType, forceProxy, quality: qualityMode.value })
   } catch {
     return 'failed'
   }
@@ -504,6 +506,7 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
   activeStreamMode = ticket.mode
   activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
   const resolvedAsset = ticket.assetType ?? assetType
+  if (resolvedAsset === 'VIDEO_MP4') hasPreviewVariant.value = true
   const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 15_000 : 25_000
   const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
   if (seq !== runSeq) return 'failed'
@@ -634,6 +637,13 @@ function onVolumeInput(next: number) {
     videoRef.value.muted = userMuted.value
   }
   revealControls()
+}
+
+function toggleQualityMode() {
+  const next = qualityMode.value === 'ORIGINAL' ? 'AUTO' : 'ORIGINAL'
+  qualityMode.value = next
+  const pos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
+  void loadVideo(pos, false)
 }
 
 function applyPlaybackRate(rate: number) {
@@ -888,7 +898,11 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-watch(() => [props.node.id, props.version?.id], () => { void loadVideo() })
+watch(() => [props.node.id, props.version?.id], () => {
+  qualityMode.value = 'AUTO'
+  hasPreviewVariant.value = false
+  void loadVideo()
+})
 
 onMounted(() => {
   document.addEventListener('keydown', onKeydown)
@@ -1068,6 +1082,17 @@ onBeforeUnmount(() => {
                 @input="onVolumeInput(Number(($event.target as HTMLInputElement).value))"
               />
             </div>
+
+            <!-- 清晰度切换（有 R2 轻量预览副本时可一键切换 流畅 / 原画） -->
+            <button
+              v-if="hasPreviewVariant || qualityMode === 'ORIGINAL'"
+              type="button"
+              class="inline-flex h-7 items-center justify-center rounded-full bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
+              :title="qualityMode === 'ORIGINAL' ? '当前为原画，点击切回流畅预览' : '当前为流畅预览，点击切换原画'"
+              @click="toggleQualityMode"
+            >
+              {{ qualityMode === 'ORIGINAL' ? '原画' : '流畅' }}
+            </button>
 
             <!-- 倍速 -->
             <div class="relative">

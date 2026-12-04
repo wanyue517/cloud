@@ -6,7 +6,7 @@ import { Loader2, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/
 import { isConflictError } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { canUseCompleteVideoFallback, classifyMediaFailure, COMPLETE_VIDEO_FALLBACK_MESSAGE, hasDecodedVideoFrame, monitorPlaybackClock } from '@repo/drive-core/media-playback'
+import { canUseCompleteVideoFallback, classifyMediaFailure, COMPLETE_VIDEO_FALLBACK_MESSAGE, hasDecodedVideoFrame, isQuickTimeVideo, monitorPlaybackClock } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
   supportsNativeHls,
@@ -62,6 +62,9 @@ const rateMenuOpen = ref(false)
 const gestureBadge = ref('')
 const resumePromptSec = ref<number | null>(null)
 const launchingNative = ref(false)
+const qualityMode = ref<'AUTO' | 'ORIGINAL'>('AUTO')
+const hasPreviewVariant = ref(false)
+const nativeDirectOnly = ref(false)
 
 let runSeq = 0
 let posterSeq = 0
@@ -523,6 +526,7 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
       versionId,
       assetType,
       forceProxy,
+      quality: qualityMode.value,
     })
   } catch {
     return 'failed'
@@ -531,6 +535,7 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
   activeStreamMode = ticket.mode
   activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
   const resolvedAsset = ticket.assetType ?? assetType
+  if (resolvedAsset === 'VIDEO_MP4') hasPreviewVariant.value = true
   const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 15_000 : 25_000
   const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
   if (seq !== runSeq) return 'failed'
@@ -589,8 +594,39 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTran
     .catch(() => undefined)
 
   let outcome: PlaybackOutcome = 'failed'
+  nativeDirectOnly.value = false
 
-  if (!forceTranscodeRetry) {
+  // iOS App 遇到原始 QuickTime .MOV：若 R2 上尚无轻量 faststart MP4 预览副本，直接唤起 iOS 原生 AVPlayerViewController，
+  // 100% 硬件直解 HEVC / LPCM / HDR / 旋转矩阵，彻底绕开 WKWebView <video> 兼容性问题。
+  if (!forceTranscodeRetry && nativePlayerAvailable && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
+    try {
+      const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+      const ticket = await mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
+        versionId,
+        assetType: 'ORIGINAL',
+        forceProxy: false,
+        quality: qualityMode.value,
+      })
+      if (seq !== runSeq) return
+      activeStreamUrl = ticket.streamUrl
+      activeStreamMode = ticket.mode
+      activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
+      const resolvedAsset = ticket.assetType ?? 'ORIGINAL'
+      if (resolvedAsset === 'VIDEO_MP4') {
+        hasPreviewVariant.value = true
+        outcome = await attachAndVerify(ticket.streamUrl, 'VIDEO_MP4', seq, startPos, 15_000)
+        if (seq !== runSeq) return
+      } else {
+        nativeDirectOnly.value = true
+        phase.value = 'ready'
+        controlsVisible.value = true
+        void launchNativePlayback(seq)
+        return
+      }
+    } catch {
+      if (seq !== runSeq) return
+    }
+  } else if (!forceTranscodeRetry) {
     outcome = await tryAssetStream('ORIGINAL', seq, startPos, false)
     if (seq !== runSeq) return
   }
@@ -637,6 +673,10 @@ async function handleRetryPlayback(compatible = false) {
 }
 
 function playVideoNow() {
+  if (nativeDirectOnly.value && nativePlayerAvailable) {
+    void launchNativePlayback()
+    return
+  }
   const el = videoRef.value
   if (!el) return
   el.muted = false
@@ -690,6 +730,13 @@ function onStageClick() {
     controlsVisible.value = !controlsVisible.value
     if (controlsVisible.value) scheduleHideControls()
   }
+}
+
+function toggleQualityMode() {
+  const next = qualityMode.value === 'ORIGINAL' ? 'AUTO' : 'ORIGINAL'
+  qualityMode.value = next
+  const pos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
+  void startPlaybackFlow(true, pos, false)
 }
 
 function applyPlaybackRate(rate: number) {
@@ -1158,7 +1205,7 @@ onBeforeUnmount(() => {
           :loading="launchingNative"
           @click="launchNativePlayback()"
         >
-          使用原生播放器播放
+          系统播放器播放
         </IosButton>
         <IosButton
           block
@@ -1268,6 +1315,15 @@ onBeforeUnmount(() => {
       <span class="shrink-0 text-[11px] font-medium text-white/70 tabular-nums w-10">
         {{ formatMediaTime(duration) }}
       </span>
+
+      <button
+        v-if="hasPreviewVariant || qualityMode === 'ORIGINAL'"
+        type="button"
+        class="inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-white/10 px-2.5 text-xs font-medium text-white active:bg-white/20"
+        @click="toggleQualityMode"
+      >
+        {{ qualityMode === 'ORIGINAL' ? '原画' : '流畅' }}
+      </button>
 
       <div class="relative shrink-0">
         <button

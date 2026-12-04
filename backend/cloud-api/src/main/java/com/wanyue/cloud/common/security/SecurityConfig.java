@@ -30,7 +30,7 @@ public class SecurityConfig {
         if (!(manager instanceof WebAsyncManager async) || !async.hasConcurrentResult()) return false;
         String path = request.getRequestURI().substring(request.getContextPath().length());
         // The original REQUEST is still authenticated (or media-ticket checked). Resume its MVC result only.
-        return path.equals("/api/v1/messages/events") || path.equals("/api/v1/shares/events") || path.equals("/api/v1/media/stream");
+        return path.equals("/api/v1/messages/events") || path.equals("/api/v1/shares/events") || path.equals("/api/v1/media/stream") || path.equals("/api/v1/media/download");
     }
 
     private static boolean isContainerErrorInclude(HttpServletRequest request) {
@@ -97,6 +97,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/shares/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/media/stream").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/v1/media/stream").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/media/download").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/media/hls").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/v1/media/hls").permitAll()
                         .requestMatchers(HttpMethod.POST, registerPaths).permitAll()

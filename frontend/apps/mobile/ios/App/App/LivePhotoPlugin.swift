@@ -2433,6 +2433,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
     private var activeCompletedChunks: Set<Int> = []
     private var activeInFlightChunks: Set<Int> = []
     private var activeChunkProgress: [Int: Double] = [:]
+    private var activeChunkRetries: [Int: Int] = [:]
     private var activeMaxConcurrency: Int = 4
     private var privateTokens: [String: String] = [:] // spaceId (or "*") -> transient in-memory token only
     private var bgSessionCompletion: (() -> Void)?
@@ -2930,6 +2931,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         activeCompletedChunks.removeAll()
         activeInFlightChunks.removeAll()
         activeChunkProgress.removeAll()
+        activeChunkRetries.removeAll()
         activeMaxConcurrency = 4
         records[idx].status = "uploading"
         records[idx].attempts += 1
@@ -3036,15 +3038,31 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    private func completeRecord(_ id: String) {
+    private func isVideoFilename(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ["mov", "mp4", "m4v", "mkv", "avi", "webm", "ogv"].contains(ext)
+    }
+
+    private func completeRecord(_ id: String, fileId: String? = nil) {
         workQueue.async {
             var completedRec: ManualUploadRecord?
+            var previewSourceURL: URL?
             if let idx = self.records.firstIndex(where: { $0.id == id }) {
                 self.records[idx].status = "completed"
                 self.records[idx].percent = 100
                 self.records[idx].message = ""
                 self.records[idx].error = ""
                 completedRec = self.records[idx]
+                // 非私密视频（2 MiB ~ 500 MiB）：在清理源文件前将其移出，后台硬件生成 720p faststart 预览副本直传 R2（零服务器带宽）
+                if let rec = completedRec, !rec.isPrivate, let fid = fileId, !fid.isEmpty,
+                   self.isVideoFilename(rec.name), rec.size >= 2 * 1024 * 1024, rec.size <= 500 * 1024 * 1024,
+                   let staged = try? self.stagedFileURL(id: id), FileManager.default.fileExists(atPath: staged.path),
+                   let dst = try? self.partFileURL(name: "preview-src-\(id).\((rec.name as NSString).pathExtension.isEmpty ? "mov" : (rec.name as NSString).pathExtension)") {
+                    try? FileManager.default.removeItem(at: dst)
+                    if (try? FileManager.default.moveItem(at: staged, to: dst)) != nil {
+                        previewSourceURL = dst
+                    }
+                }
             }
             self.cleanupRecordFiles(id: id)
             if self.activeRecordId == id { self.activeRecordId = nil; self.pumping = false }
@@ -3052,8 +3070,60 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             self.emitUpdateLocked()
             if let rec = completedRec {
                 self.emitCompletedLocked(spaceId: rec.spaceId, parentId: rec.parentId, name: rec.name)
+                if let src = previewSourceURL, let fid = fileId, !fid.isEmpty {
+                    let origin = rec.serverOrigin
+                    let spaceId = rec.spaceId
+                    Task.detached(priority: .background) {
+                        await self.generateAndUploadClientVideoPreview(sourceURL: src, origin: origin, spaceId: spaceId, fileId: fid)
+                    }
+                }
             }
             self.pumpLocked()
+        }
+    }
+
+    /// 利用 iPhone 硬件编码器在本地生成 720p +faststart 轻量 MP4 预览副本并直传 R2，服务器零入站/出站带宽与 CPU 开销。
+    private func generateAndUploadClientVideoPreview(sourceURL: URL, origin: String, spaceId: String, fileId: String) async {
+        let outURL = sourceURL.deletingLastPathComponent().appendingPathComponent("preview-out-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        do {
+            // 1. 向服务端申请 R2 预签名 PUT 地址（若非远程 R2 存储会自动拒绝并静默退出）
+            let ticket = try await apiJSON(origin: origin, method: "POST", path: "/v1/spaces/\(spaceId)/nodes/\(fileId)/preview/video/client-upload", privateToken: nil)
+            guard let uploadUrlStr = ticket["uploadUrl"] as? String,
+                  let uploadURL = URL(string: uploadUrlStr),
+                  let storageKey = ticket["storageKey"] as? String, !storageKey.isEmpty else { return }
+            let versionIdStr = String(describing: ticket["versionId"] ?? "")
+
+            // 2. 硬件导出 720p H.264+AAC + moov-at-front faststart MP4
+            let asset = AVURLAsset(url: sourceURL)
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else { return }
+            exporter.outputURL = outURL
+            exporter.outputFileType = .mp4
+            exporter.shouldOptimizeForNetworkUse = true
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                exporter.exportAsynchronously { cont.resume() }
+            }
+            guard exporter.status == .completed,
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: outURL.path),
+                  let outSize = attrs[.size] as? Int64, outSize > 0, outSize <= 120 * 1024 * 1024 else { return }
+
+            // 3. 直传至 R2（完全不经过应用服务器）
+            var putReq = URLRequest(url: uploadURL)
+            putReq.httpMethod = "PUT"
+            putReq.httpShouldHandleCookies = false
+            putReq.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
+            let (_, putResp) = try await apiSession.upload(for: putReq, fromFile: outURL)
+            guard let http = putResp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+
+            // 4. 通知服务端校验 R2 对象并登记 READY 预览副本
+            var body: [String: Any] = ["storageKey": storageKey]
+            if let vid = Int64(versionIdStr) { body["versionId"] = vid }
+            _ = try await apiJSON(origin: origin, method: "POST", path: "/v1/spaces/\(spaceId)/nodes/\(fileId)/preview/video/client-complete", privateToken: nil, body: body)
+        } catch {
+            // 预览副本生成为尽力而为的后台增强，绝不影响原件上传结果
         }
     }
 
@@ -3301,7 +3371,8 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         for attempt in 0..<180 {
             let st = (state["status"] as? String) ?? ""
             if st == "COMPLETED" || st == "SKIPPED" {
-                completeRecord(recordId)
+                let fid = state["fileId"].map { String(describing: $0) }
+                completeRecord(recordId, fileId: st == "COMPLETED" ? fid : nil)
                 return
             }
             if st == "FAILED" {
@@ -3393,6 +3464,47 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private func isRetryableTransportError(_ error: Error?, statusCode: Int) -> Bool {
+        if let err = error {
+            let code = (err as NSError).code
+            let retryableCodes: Set<Int> = [
+                NSURLErrorSecureConnectionFailed,       // -1200 TLS handshake failure
+                NSURLErrorNetworkConnectionLost,        // -1005 connection reset
+                NSURLErrorTimedOut,                     // -1001 timeout
+                NSURLErrorCannotConnectToHost,          // -1004
+                NSURLErrorCannotFindHost,               // -1003
+                NSURLErrorNotConnectedToInternet,       // -1009
+                NSURLErrorDNSLookupFailed               // -1006
+            ]
+            return retryableCodes.contains(code)
+        }
+        return statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode)
+    }
+
+    private func scheduleChunkRetryLocked(recordId: String, runId: Int, chunkIdx: Int, idx: Int) -> Bool {
+        let attempts = self.activeChunkRetries[chunkIdx] ?? 0
+        guard attempts < 3 else { return false }
+        let nextAttempt = attempts + 1
+        self.activeChunkRetries[chunkIdx] = nextAttempt
+        self.activeInFlightChunks.remove(chunkIdx)
+        self.activeChunkProgress.removeValue(forKey: chunkIdx)
+        self.records[idx].message = "网络抖动，正在重试分片 \(chunkIdx + 1)（\(nextAttempt)/3）…"
+        self.emitUpdateLocked()
+        let delaySec = UInt64(1 << attempts) // 1s, 2s, 4s
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: delaySec * 1_000_000_000)
+            guard self.isRunActive(recordId: recordId, runId: runId) else { return }
+            do {
+                try await self.dispatchNextChunks(recordId: recordId, runId: runId)
+            } catch {
+                if self.isRunActive(recordId: recordId, runId: runId) {
+                    self.failRecord(recordId, message: error.localizedDescription)
+                }
+            }
+        }
+        return true
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let desc = task.taskDescription, let parsed = parseTaskDescription(desc) else { return }
         let recordId = parsed.recordId
@@ -3410,6 +3522,10 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             let coldWake = self.activeRecordId != recordId
             if let err = error {
                 if (err as NSError).code == NSURLErrorCancelled { return }
+                if !coldWake && self.isRetryableTransportError(err, statusCode: 0)
+                    && self.scheduleChunkRetryLocked(recordId: recordId, runId: self.activeRunId, chunkIdx: chunkIdx, idx: idx) {
+                    return
+                }
                 self.cancelBackgroundTasksLocked(forRecordId: recordId, runId: parsed.runId)
                 self.failRecord(recordId, message: err.localizedDescription)
                 return
@@ -3434,6 +3550,10 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 return
             }
             guard (200..<300).contains(code) else {
+                if !coldWake && self.isRetryableTransportError(nil, statusCode: code)
+                    && self.scheduleChunkRetryLocked(recordId: recordId, runId: self.activeRunId, chunkIdx: chunkIdx, idx: idx) {
+                    return
+                }
                 self.cancelBackgroundTasksLocked(forRecordId: recordId, runId: parsed.runId)
                 self.failRecord(recordId, message: "分片上传失败（HTTP \(code)）")
                 return
