@@ -2,7 +2,7 @@ import { computed, reactive } from 'vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { formatBytes } from '@repo/drive-core/format'
 import { createUploadQueue, type UploadQueueItem } from '@repo/drive-core/upload-queue'
-import { getPrivateSpaceToken, isTrackedPrivateSpace } from '@repo/session/private-session'
+import { getPrivateSpaceToken, isTrackedPrivateSpace, onPrivateSessionChange } from '@repo/session/private-session'
 import { mobileDriveApi } from '@/api/drive'
 import type { BackupConflict } from '@/native/photo-backup'
 import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
@@ -17,6 +17,7 @@ import {
   clearFinishedNativeManualUploads,
   endNativeUploadLease,
   listNativeManualUploads,
+  lockNativePrivateManualUploads,
   pauseAllNativeManualUploads,
   pauseNativeManualUpload,
   previewNativeManualUpload,
@@ -477,6 +478,20 @@ export function initUploadNetworkBridge() {
       if (detail?.spaceId) emitCompleted(detail)
     })
   }
+
+  onPrivateSessionChange(event => {
+    if (event.reason !== 'lock' && event.reason !== 'expired') return
+    if (supportsNativeLivePhoto()) {
+      void lockNativePrivateManualUploads().catch(() => {})
+    }
+    for (const item of jsQueueItems) {
+      if ((item.status === 'uploading' || item.status === 'queued') && isPrivateSpaceId(item.spaceId)) {
+        if (!event.scope || event.scope === item.spaceId) {
+          queue.pause(item.id)
+        }
+      }
+    }
+  })
 
   window.addEventListener('offline', () => {
     const running = jsQueueItems

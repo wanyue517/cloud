@@ -300,11 +300,13 @@ async function refreshOperationVersion() {
 
 const privateOnlySpaces = computed(() => privateSpaces.value.filter(s => s.privateEnabled))
 
-function wipeAllPrivateMemory() {
+function wipeAllPrivateMemory(pauseUploads = true) {
   privateLoadSeq++
   clearPress()
-  const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
-  for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
+  if (pauseUploads) {
+    const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
+    for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
+  }
   createSpaceOpen.value = createFolderOpen.value = false
   newSpaceName.value = ''
   unlocked.value = false
@@ -410,7 +412,9 @@ onBeforeUnmount(() => {
   unsubUpload = null
   unsubVault?.()
   stopAppState?.()
-  wipeAllPrivateMemory()
+  // 仅清理当前页面内存，不因切到任务列表等普通导航而暂停进行中的私密上传；
+  // 私密会话真正锁定或过期时由 onPrivateSessionChange / lockNow / onVault423 立即中止上传。
+  wipeAllPrivateMemory(false)
 })
 
 async function handleUnlock() {
