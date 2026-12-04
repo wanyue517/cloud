@@ -67,6 +67,7 @@ let runSeq = 0
 let posterSeq = 0
 let posterAbort: AbortController | undefined
 let pollTimer: ReturnType<typeof setTimeout> | undefined
+let waitingTimer: ReturnType<typeof setTimeout> | undefined
 let controlsHideTimer: ReturnType<typeof setTimeout> | undefined
 let longPressTimer: ReturnType<typeof setTimeout> | undefined
 let disposeClock: (() => void) | undefined
@@ -77,6 +78,8 @@ let activeStreamMode: 'DIRECT' | 'PROXY' | undefined
 let activeProxyFallbackAllowed = false
 let progressiveVideo = preferProgressiveVideo
 let midPlaybackRecovered = false
+let recoveringMidPlayback = false
+let lastPlayingTime = 0
 let savedResumePosition: number | null = null
 let resumePromptEvaluated = false
 let speedBoosting = false
@@ -107,6 +110,7 @@ const showBottomControls = computed(
 
 function clearTimers() {
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined }
+  if (waitingTimer) { clearTimeout(waitingTimer); waitingTimer = undefined }
   if (controlsHideTimer) { clearTimeout(controlsHideTimer); controlsHideTimer = undefined }
   clearLongPress()
 }
@@ -361,14 +365,14 @@ async function waitForPlayable(
 
     const onTimeUpdate = () => {
       if (settled || finalizing || seq !== runSeq) return
-      // Audio-only / undecodable video codec guard: if the silent clock advances > 1.8s
-      // with zero decoded video frames, fall back cleanly to compatibility transcode with zero leaked audio.
-      if (warmupStarted && !el.seeking && !el.paused && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
+      // Audio-only / undecodable video codec guard: only fail when there is truly no decoded video geometry.
+      if (warmupStarted && !el.seeking && !el.paused && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || el.videoHeight === 0)) {
         try { el.pause() } catch { /* ignore */ }
         done('decode-error')
         return
       }
-      if (typeof video.requestVideoFrameCallback !== 'function' && el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2 && hasDecodedVideoFrame(el)) {
+      // Fallback if WebKit/WKWebView skips or delays requestVideoFrameCallback while the video is already advancing.
+      if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2 && (el.currentTime > startPos + 0.05 || hasDecodedVideoFrame(el))) {
         void commitSyncedStart()
       }
     }
@@ -553,6 +557,8 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTran
   progressiveVideo = preferProgressiveVideo
   playbackError.value = ''
   midPlaybackRecovered = false
+  recoveringMidPlayback = false
+  lastPlayingTime = 0
   activeAsset = 'ORIGINAL'
   activeStreamUrl = ''
   activeStreamMode = undefined
@@ -785,27 +791,44 @@ function handleFullscreen() {
 }
 
 // Mid-playback HTMLVideoElement event handlers
+function clearWaitingTimer() {
+  if (waitingTimer) {
+    clearTimeout(waitingTimer)
+    waitingTimer = undefined
+  }
+}
+
 function onVideoPlaying() {
   if (phase.value === 'loading') return
+  clearWaitingTimer()
   firstFrame.value = true
   phase.value = 'playing'
   scheduleHideControls()
 }
 
 function onVideoWaiting() {
-  if (phase.value === 'playing') {
-    phase.value = 'buffering'
-  }
+  if (phase.value !== 'playing' || recoveringMidPlayback) return
+  clearWaitingTimer()
+  waitingTimer = setTimeout(() => {
+    waitingTimer = undefined
+    const el = videoRef.value
+    if (phase.value === 'playing' && el && !el.paused && el.readyState < 3) {
+      phase.value = 'buffering'
+    }
+  }, 300)
 }
 
 function onVideoCanPlay() {
-  if (phase.value === 'buffering' && videoRef.value && !videoRef.value.paused) {
+  clearWaitingTimer()
+  if (phase.value === 'buffering' && !recoveringMidPlayback && videoRef.value && !videoRef.value.paused) {
+    firstFrame.value = true
     phase.value = 'playing'
     scheduleHideControls()
   }
 }
 
 function onVideoPause() {
+  clearWaitingTimer()
   progressReporter.flush()
   if (phase.value === 'playing' || phase.value === 'buffering') {
     phase.value = 'paused'
@@ -815,6 +838,7 @@ function onVideoPause() {
 }
 
 function onVideoEnded() {
+  clearWaitingTimer()
   progressReporter.flush()
   phase.value = 'paused'
   controlsVisible.value = true
@@ -826,6 +850,16 @@ function onVideoTimeUpdate() {
   if (!el || scrubbing.value) return
   const sec = Number(el.currentTime)
   if (Number.isFinite(sec)) {
+    const advanced = Math.abs(sec - lastPlayingTime) >= 0.05
+    if (advanced) {
+      lastPlayingTime = sec
+      clearWaitingTimer()
+      if (phase.value === 'buffering' && !recoveringMidPlayback && !el.paused && !el.seeking && el.readyState >= 3) {
+        firstFrame.value = true
+        phase.value = 'playing'
+        scheduleHideControls()
+      }
+    }
     currentTime.value = sec
     if (sec >= 1) progressReporter.report(sec)
   }
@@ -852,35 +886,50 @@ function updateBuffered(el: HTMLVideoElement) {
 }
 
 async function recoverMidPlaybackError(reason = classifyMediaFailure(videoRef.value?.error?.code)) {
-  if (phase.value === 'loading' || phase.value === 'error' || phase.value === 'idle') return
+  if (phase.value === 'loading' || phase.value === 'error' || phase.value === 'idle' || recoveringMidPlayback) return
+  const el = videoRef.value
+  // If this was a stall callback without a real media error, verify the video didn't already resume playing.
+  if (el && !el.error && !el.paused && el.readyState >= 3 && Math.abs(el.currentTime - lastPlayingTime) >= 0.1) {
+    clearWaitingTimer()
+    firstFrame.value = true
+    phase.value = 'playing'
+    scheduleHideControls()
+    return
+  }
   const seq = runSeq
-  const resumePos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
+  const resumePos = el ? Number(el.currentTime || 0) : currentTime.value
   if (midPlaybackRecovered) {
     teardownVideo()
     phase.value = 'error'
     return
   }
   midPlaybackRecovered = true
+  recoveringMidPlayback = true
+  clearWaitingTimer()
   phase.value = 'buffering'
 
-  let outcome: PlaybackOutcome = 'failed'
-  if (activeAsset === 'ORIGINAL' && reason === 'network') {
-    outcome = await tryAssetStream('ORIGINAL', seq, resumePos, activeStreamMode === 'DIRECT' && activeProxyFallbackAllowed)
-  }
-  if (seq !== runSeq) return
-  if (activeAsset === 'ORIGINAL' && (reason === 'media' || outcome === 'decode-error')) {
-    const compatAsset = await waitForCompatibleAsset(seq, false)
+  try {
+    let outcome: PlaybackOutcome = 'failed'
+    if (activeAsset === 'ORIGINAL' && reason === 'network') {
+      outcome = await tryAssetStream('ORIGINAL', seq, resumePos, activeStreamMode === 'DIRECT' && activeProxyFallbackAllowed)
+    }
     if (seq !== runSeq) return
-    if (compatAsset) outcome = await tryAssetStream(compatAsset, seq, resumePos, false)
-  }
-  if (seq !== runSeq) return
-  if (outcome === 'playing' || outcome === 'ready') {
-    firstFrame.value = true
-    phase.value = outcome
-    if (outcome === 'playing') scheduleHideControls()
-  } else {
-    teardownVideo()
-    phase.value = 'error'
+    if (activeAsset === 'ORIGINAL' && (reason === 'media' || outcome === 'decode-error')) {
+      const compatAsset = await waitForCompatibleAsset(seq, false)
+      if (seq !== runSeq) return
+      if (compatAsset) outcome = await tryAssetStream(compatAsset, seq, resumePos, false)
+    }
+    if (seq !== runSeq) return
+    if (outcome === 'playing' || outcome === 'ready') {
+      firstFrame.value = true
+      phase.value = outcome
+      if (outcome === 'playing') scheduleHideControls()
+    } else {
+      teardownVideo()
+      phase.value = 'error'
+    }
+  } finally {
+    if (seq === runSeq) recoveringMidPlayback = false
   }
 }
 
@@ -1030,20 +1079,20 @@ onBeforeUnmount(() => {
         alt=""
         aria-hidden="true"
         draggable="false"
-        class="viewer-video-poster pointer-events-none absolute inset-0 z-[1] h-full w-full object-contain transition-opacity duration-150"
-        :class="firstFrame ? 'opacity-0' : 'opacity-100'"
+        class="viewer-video-poster pointer-events-none absolute inset-0 h-full w-full object-contain transition-opacity duration-150"
+        :class="firstFrame ? 'z-[1] opacity-0' : 'z-[3] opacity-100'"
       />
 
       <!-- 非当前页（邻页滑动预览）仅显示轻量化封面 + 播放图标，绝不创建多余视频流 -->
       <span
         v-if="!active"
-        class="pointer-events-none relative z-[2] inline-flex h-14 w-14 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm"
+        class="pointer-events-none relative z-[4] inline-flex h-14 w-14 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm"
         aria-hidden="true"
       >
         <Play :size="26" class="translate-x-0.5 fill-white" />
       </span>
 
-      <!-- 原生 HTML5 视频画面 -->
+      <!-- 原生 HTML5 视频画面（首帧解码期间保持 opacity-[0.001] 以避免 WebKit 跳过合成与 requestVideoFrameCallback） -->
       <video
         v-if="active && videoMounted"
         ref="videoRef"
@@ -1053,7 +1102,7 @@ onBeforeUnmount(() => {
         disablepictureinpicture
         controlslist="nodownload noplaybackrate noremoteplayback"
         class="viewer-video-element relative z-[2] h-full w-full object-contain transition-opacity duration-150"
-        :class="firstFrame ? 'opacity-100' : 'opacity-0'"
+        :class="firstFrame ? 'opacity-100' : 'opacity-[0.001]'"
         @playing="onVideoPlaying"
         @waiting="onVideoWaiting"
         @canplay="onVideoCanPlay"
