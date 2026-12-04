@@ -535,7 +535,11 @@ export const mobileDriveApi = {
     signal?: AbortSignal,
     requestId?: string,
     backupConflict?: UploadBackupConflict,
-  ) => request.post<UploadSession>('/v1/uploads', payload, { signal, params: { ...(requestId ? { requestId } : {}), ...(backupConflict ? { backupConflict } : {}) } }),
+  ) => request.post<UploadSession>('/v1/uploads', payload, {
+    signal,
+    privateSpaceId: payload.spaceId,
+    params: { ...(requestId ? { requestId } : {}), ...(backupConflict ? { backupConflict } : {}) },
+  }),
   uploadChunk: (
     uploadId: string,
     chunkIndex: number,

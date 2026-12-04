@@ -40,6 +40,17 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "backupClearConfig", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "uploadLeaseBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "uploadLeaseEnd", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadStageBegin", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadStageAppend", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadStageCommit", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadList", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadPause", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadResume", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadRetryAll", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadPauseAll", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadCancel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadClearFinished", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadLockPrivate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
@@ -347,6 +358,56 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             ManualUploadLease.shared.end()
             call.resolve()
         }
+    }
+
+    @objc func manualUploadStageBegin(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.attachWebView(self.bridge?.webView)
+        NativeManualUploadManager.shared.stageBegin(call)
+    }
+
+    @objc func manualUploadStageAppend(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.stageAppend(call)
+    }
+
+    @objc func manualUploadStageCommit(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.attachWebView(self.bridge?.webView)
+        NativeManualUploadManager.shared.stageCommit(call)
+    }
+
+    @objc func manualUploadList(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.attachWebView(self.bridge?.webView)
+        NativeManualUploadManager.shared.list(call)
+    }
+
+    @objc func manualUploadPause(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.pause(call)
+    }
+
+    @objc func manualUploadResume(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.attachWebView(self.bridge?.webView)
+        NativeManualUploadManager.shared.resume(call)
+    }
+
+    @objc func manualUploadRetryAll(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.attachWebView(self.bridge?.webView)
+        NativeManualUploadManager.shared.retryAll(call)
+    }
+
+    @objc func manualUploadPauseAll(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.pauseAll(call)
+    }
+
+    @objc func manualUploadCancel(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.cancel(call)
+    }
+
+    @objc func manualUploadClearFinished(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.clearFinished(call)
+    }
+
+    @objc func manualUploadLockPrivate(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.lockPrivate()
+        call.resolve()
     }
 
     private func backupAuthorized() -> Bool {
@@ -2301,5 +2362,876 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: ["cloudlane-backup-state"])
         center.add(UNNotificationRequest(identifier: "cloudlane-backup-state", content: content, trigger: nil))
+    }
+}
+
+// MARK: - Persistent Background Manual Upload Manager (No 30s Limit, Survives App Kill)
+
+private struct ManualUploadRecord: Codable {
+    let id: String
+    let spaceId: String
+    let parentId: String
+    let name: String
+    let mimeType: String
+    let size: Int64
+    let serverOrigin: String
+    let isPrivate: Bool
+    var status: String        // staging | queued | uploading | paused | completed | error | cancelled
+    var percent: Int
+    var message: String
+    var error: String
+    var uploadSessionId: String?
+    var uploadMode: String?
+    var chunkSize: Int
+    var chunkCount: Int
+    var nextChunkIndex: Int
+    var sha256: String?
+    var attempts: Int
+    var createdAt: Double
+
+    func toDict() -> [String: Any] {
+        return [
+            "id": id,
+            "spaceId": spaceId,
+            "parentId": parentId,
+            "name": name,
+            "mimeType": mimeType,
+            "size": size,
+            "isPrivate": isPrivate,
+            "status": status,
+            "percent": percent,
+            "message": message,
+            "error": error,
+            "attempts": attempts
+        ]
+    }
+}
+
+final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
+    static let shared = NativeManualUploadManager()
+    static let sessionIdentifier = "com.wanyue.cloudlane.manual-upload"
+
+    private let workQueue = DispatchQueue(label: "com.wanyue.cloudlane.manual-upload.work")
+    private weak var webView: WKWebView?
+    private var records: [ManualUploadRecord] = []
+    private var loaded = false
+    private var pumping = false
+    private var activeRecordId: String?
+    private var privateTokens: [String: String] = [:] // spaceId (or "*") -> transient in-memory token only
+    private var bgSessionCompletion: (() -> Void)?
+
+    private lazy var apiSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 45
+        cfg.timeoutIntervalForResource = 120
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        return URLSession(configuration: cfg)
+    }()
+
+    private lazy var uploadSession: URLSession = {
+        let cfg = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+        cfg.sessionSendsLaunchEvents = true
+        cfg.isDiscretionary = false
+        cfg.timeoutIntervalForResource = 7200
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.urlCredentialStorage = nil
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    func attachWebView(_ view: WKWebView?) {
+        guard let view = view else { return }
+        DispatchQueue.main.async { self.webView = view }
+    }
+
+    func reconnect(_ handler: @escaping () -> Void) {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            self.bgSessionCompletion = handler
+            _ = self.uploadSession
+        }
+    }
+
+    // MARK: - Persistence Helpers
+
+    private func baseDir() throws -> URL {
+        let appSupport = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var dir = appSupport.appendingPathComponent("manual-uploads", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        return dir
+    }
+
+    private func manifestURL() throws -> URL {
+        try baseDir().appendingPathComponent("queue.json")
+    }
+
+    private func stagedFileURL(id: String) throws -> URL {
+        try baseDir().appendingPathComponent("\(id).bin")
+    }
+
+    private func partFileURL(name: String) throws -> URL {
+        try baseDir().appendingPathComponent(name)
+    }
+
+    private func ensureLoadedLocked() {
+        guard !loaded else { return }
+        loaded = true
+        guard let url = try? manifestURL(),
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([ManualUploadRecord].self, from: data) else {
+            records = []
+            return
+        }
+        // Drop incomplete staging entries left from a crash mid-copy
+        records = decoded.filter { $0.status != "staging" }
+        saveManifestLocked()
+    }
+
+    private func saveManifestLocked() {
+        guard let url = try? manifestURL(),
+              let data = try? JSONEncoder().encode(records) else { return }
+        try? data.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+    }
+
+    private func cleanupRecordFiles(id: String) {
+        if let staged = try? stagedFileURL(id: id) {
+            try? FileManager.default.removeItem(at: staged)
+        }
+        if let dir = try? baseDir(),
+           let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for f in files where f.lastPathComponent.hasPrefix("\(id)-part-") {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+    }
+
+    private func emitUpdateLocked() {
+        let payload = records.filter { $0.status != "staging" }.map { $0.toDict() }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(
+                "window.dispatchEvent(new CustomEvent('cloudlane-manual-upload-update',{detail:\(json)}))",
+                completionHandler: nil
+            )
+        }
+    }
+
+    private func emitCompletedLocked(spaceId: String, parentId: String, name: String) {
+        let dict: [String: String] = ["spaceId": spaceId, "parentId": parentId, "name": name]
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(
+                "window.dispatchEvent(new CustomEvent('cloudlane-manual-upload-completed',{detail:\(json)}))",
+                completionHandler: nil
+            )
+        }
+    }
+
+    // MARK: - Bridge API
+
+    func stageBegin(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), !id.isEmpty,
+              let spaceId = call.getString("spaceId"), !spaceId.isEmpty,
+              let name = call.getString("name"), !name.isEmpty,
+              let serverOrigin = call.getString("serverOrigin"), !serverOrigin.isEmpty else {
+            call.reject("上传任务参数无效"); return
+        }
+        let parentId = call.getString("parentId") ?? "0"
+        let mimeType = call.getString("mimeType") ?? "application/octet-stream"
+        let size = Int64(call.getInt("size") ?? 0)
+        let isPrivate = call.getBool("isPrivate") ?? false
+        let sha256 = call.getString("sha256")
+        let cleanOrigin = serverOrigin.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+
+        workQueue.async {
+            self.ensureLoadedLocked()
+            do {
+                let fileURL = try self.stagedFileURL(id: id)
+                try? FileManager.default.removeItem(at: fileURL)
+                guard FileManager.default.createFile(atPath: fileURL.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+                    call.reject("无法创建上传缓存文件"); return
+                }
+                let record = ManualUploadRecord(
+                    id: id,
+                    spaceId: spaceId,
+                    parentId: parentId,
+                    name: name,
+                    mimeType: mimeType.isEmpty ? "application/octet-stream" : mimeType,
+                    size: size,
+                    serverOrigin: cleanOrigin,
+                    isPrivate: isPrivate,
+                    status: "staging",
+                    percent: 0,
+                    message: "准备上传…",
+                    error: "",
+                    uploadSessionId: nil,
+                    uploadMode: nil,
+                    chunkSize: 0,
+                    chunkCount: 0,
+                    nextChunkIndex: 0,
+                    sha256: (sha256?.isEmpty == false) ? sha256 : nil,
+                    attempts: 0,
+                    createdAt: Date().timeIntervalSince1970
+                )
+                self.records.removeAll { $0.id == id }
+                self.records.append(record)
+                call.resolve()
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    func stageAppend(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), !id.isEmpty,
+              let b64 = call.getString("data"),
+              let chunk = Data(base64Encoded: b64) else {
+            call.reject("分块数据无效"); return
+        }
+        workQueue.async {
+            do {
+                let fileURL = try self.stagedFileURL(id: id)
+                let handle = try FileHandle(forWritingTo: fileURL)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: chunk)
+                call.resolve()
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    func stageCommit(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), !id.isEmpty else {
+            call.reject("任务 ID 无效"); return
+        }
+        let privateToken = call.getString("privateToken") ?? ""
+        workQueue.async {
+            self.ensureLoadedLocked()
+            guard let idx = self.records.firstIndex(where: { $0.id == id }) else {
+                call.reject("未找到待提交的上传任务"); return
+            }
+            if !privateToken.isEmpty {
+                self.privateTokens[self.records[idx].spaceId] = privateToken
+                self.privateTokens["*"] = privateToken
+            }
+            self.records[idx].status = "queued"
+            self.records[idx].message = ""
+            self.records[idx].error = ""
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            call.resolve(["items": self.records.filter { $0.status != "staging" }.map { $0.toDict() }])
+            self.pumpLocked()
+        }
+    }
+
+    func list(_ call: CAPPluginCall) {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            // Reconcile any interrupted non-private tasks after cold start / process kill
+            self.uploadSession.getAllTasks { tasks in
+                self.workQueue.async {
+                    let liveRecordIds = Set(tasks.compactMap { $0.taskDescription?.split(separator: "|").first.map(String.init) })
+                    var changed = false
+                    for i in self.records.indices {
+                        let rec = self.records[i]
+                        if rec.status == "uploading" && !liveRecordIds.contains(rec.id) && self.activeRecordId != rec.id {
+                            if rec.isPrivate {
+                                self.records[i].status = "error"
+                                self.records[i].error = "私密空间已锁定，请解锁后重试"
+                                self.records[i].message = ""
+                            } else {
+                                self.records[i].status = "queued"
+                                self.records[i].message = ""
+                            }
+                            changed = true
+                        }
+                    }
+                    if changed { self.saveManifestLocked() }
+                    let visible = self.records.filter { $0.status != "staging" }.map { $0.toDict() }
+                    call.resolve(["items": visible])
+                    if self.records.contains(where: { $0.status == "queued" }) {
+                        self.pumpLocked()
+                    }
+                }
+            }
+        }
+    }
+
+    func pause(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { call.resolve(); return }
+        workQueue.async {
+            self.ensureLoadedLocked()
+            if let idx = self.records.firstIndex(where: { $0.id == id }) {
+                if self.records[idx].status == "uploading" || self.records[idx].status == "queued" {
+                    self.records[idx].status = "paused"
+                    self.records[idx].message = ""
+                    self.saveManifestLocked()
+                    self.cancelBackgroundTasksLocked(forRecordId: id)
+                    if self.activeRecordId == id { self.activeRecordId = nil; self.pumping = false }
+                    self.emitUpdateLocked()
+                    self.pumpLocked()
+                }
+            }
+            call.resolve()
+        }
+    }
+
+    func pauseAll(_ call: CAPPluginCall) {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            for i in self.records.indices where self.records[i].status == "uploading" || self.records[i].status == "queued" {
+                self.records[i].status = "paused"
+                self.records[i].message = ""
+                self.cancelBackgroundTasksLocked(forRecordId: self.records[i].id)
+            }
+            self.activeRecordId = nil
+            self.pumping = false
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            call.resolve()
+        }
+    }
+
+    func resume(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { call.resolve(); return }
+        let privateToken = call.getString("privateToken") ?? ""
+        workQueue.async {
+            self.ensureLoadedLocked()
+            if let idx = self.records.firstIndex(where: { $0.id == id }) {
+                if !privateToken.isEmpty {
+                    self.privateTokens[self.records[idx].spaceId] = privateToken
+                    self.privateTokens["*"] = privateToken
+                }
+                if self.records[idx].status == "paused" || self.records[idx].status == "error" {
+                    self.records[idx].status = "queued"
+                    self.records[idx].error = ""
+                    self.records[idx].message = ""
+                    self.saveManifestLocked()
+                    self.emitUpdateLocked()
+                    self.pumpLocked()
+                }
+            }
+            call.resolve()
+        }
+    }
+
+    func retryAll(_ call: CAPPluginCall) {
+        let privateToken = call.getString("privateToken") ?? ""
+        workQueue.async {
+            self.ensureLoadedLocked()
+            if !privateToken.isEmpty {
+                self.privateTokens["*"] = privateToken
+            }
+            var retried = 0
+            for i in self.records.indices where self.records[i].status == "paused" || self.records[i].status == "error" {
+                if self.records[i].isPrivate && privateToken.isEmpty && self.privateTokens[self.records[i].spaceId] == nil {
+                    continue
+                }
+                if !privateToken.isEmpty && self.records[i].isPrivate {
+                    self.privateTokens[self.records[i].spaceId] = privateToken
+                }
+                self.records[i].status = "queued"
+                self.records[i].error = ""
+                self.records[i].message = ""
+                retried += 1
+            }
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            if retried > 0 { self.pumpLocked() }
+            call.resolve(["retried": retried])
+        }
+    }
+
+    func cancel(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { call.resolve(); return }
+        workQueue.async {
+            self.ensureLoadedLocked()
+            self.cancelBackgroundTasksLocked(forRecordId: id)
+            self.cleanupRecordFiles(id: id)
+            self.records.removeAll { $0.id == id }
+            if self.activeRecordId == id { self.activeRecordId = nil; self.pumping = false }
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            self.pumpLocked()
+            call.resolve()
+        }
+    }
+
+    func clearFinished(_ call: CAPPluginCall) {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            let finishedIds = self.records.filter { $0.status == "completed" || $0.status == "cancelled" }.map { $0.id }
+            for id in finishedIds { self.cleanupRecordFiles(id: id) }
+            self.records.removeAll { $0.status == "completed" || $0.status == "cancelled" }
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            call.resolve()
+        }
+    }
+
+    func lockPrivate() {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            self.privateTokens.removeAll()
+            var changed = false
+            for i in self.records.indices where self.records[i].isPrivate && (self.records[i].status == "uploading" || self.records[i].status == "queued") {
+                self.cancelBackgroundTasksLocked(forRecordId: self.records[i].id)
+                self.records[i].status = "error"
+                self.records[i].error = "私密空间已锁定，请解锁后重试"
+                self.records[i].message = ""
+                if self.activeRecordId == self.records[i].id {
+                    self.activeRecordId = nil
+                    self.pumping = false
+                }
+                changed = true
+            }
+            if changed {
+                self.saveManifestLocked()
+                self.emitUpdateLocked()
+                self.pumpLocked()
+            }
+        }
+    }
+
+    private func cancelBackgroundTasksLocked(forRecordId id: String) {
+        uploadSession.getAllTasks { tasks in
+            for t in tasks where t.taskDescription?.hasPrefix("\(id)|") == true {
+                t.cancel()
+            }
+        }
+    }
+
+    // MARK: - Pump & Background Upload State Machine
+
+    private func pumpLocked() {
+        guard !pumping, activeRecordId == nil else { return }
+        guard let idx = records.firstIndex(where: { $0.status == "queued" }) else { return }
+        pumping = true
+        activeRecordId = records[idx].id
+        records[idx].status = "uploading"
+        records[idx].attempts += 1
+        records[idx].error = ""
+        records[idx].message = "准备传输…"
+        let record = records[idx]
+        saveManifestLocked()
+        emitUpdateLocked()
+        Task.detached(priority: .utility) {
+            await self.startOrContinue(recordId: record.id)
+        }
+    }
+
+    private func readToken(_ key: String) -> String? {
+        if let v = UserDefaults.standard.string(forKey: "CapacitorStorage.cloudlane.\(key)"), !v.isEmpty { return v }
+        return nil
+    }
+
+    private func refreshAccessToken(origin: String) async -> Bool {
+        guard let refresh = readToken("refreshToken"),
+              let url = URL(string: origin + "/api/v1/auth/refresh") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Cloudlane", forHTTPHeaderField: "X-Requested-With")
+        req.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
+        req.setValue(refresh, forHTTPHeaderField: "X-Refresh-Token")
+        guard let (data, resp) = try? await apiSession.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["code"] as? Int) == 0,
+              let payload = json["data"] as? [String: Any],
+              let newAccess = payload["accessToken"] as? String, !newAccess.isEmpty else { return false }
+        let nowMs = String(Int64(Date().timeIntervalSince1970 * 1000))
+        UserDefaults.standard.set(newAccess, forKey: "CapacitorStorage.cloudlane.accessToken")
+        if let newRefresh = payload["refreshToken"] as? String, !newRefresh.isEmpty {
+            UserDefaults.standard.set(newRefresh, forKey: "CapacitorStorage.cloudlane.refreshToken")
+        }
+        UserDefaults.standard.set(nowMs, forKey: "CapacitorStorage.cloudlane.tokenUpdatedAt")
+        return true
+    }
+
+    private func apiJSON(origin: String, method: String, path: String, privateToken: String?, body: [String: Any]? = nil, allowRefresh: Bool = true) async throws -> [String: Any] {
+        guard let url = URL(string: origin + "/api" + path) else {
+            throw NSError(domain: "ManualUpload", code: 400, userInfo: [NSLocalizedDescriptionKey: "服务器地址无效"])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
+        if let access = readToken("accessToken") {
+            req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        }
+        if let pt = privateToken, !pt.isEmpty {
+            req.setValue(pt, forHTTPHeaderField: "X-Private-Token")
+        }
+        if let body = body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await apiSession.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 && allowRefresh {
+            if await refreshAccessToken(origin: origin) {
+                return try await apiJSON(origin: origin, method: method, path: path, privateToken: privateToken, body: body, allowRefresh: false)
+            }
+            throw NSError(domain: "ManualUpload", code: 401, userInfo: [NSLocalizedDescriptionKey: "登录已失效，请重新登录"])
+        }
+        if status == 423 {
+            throw NSError(domain: "ManualUpload", code: 423, userInfo: [NSLocalizedDescriptionKey: "私密空间已锁定，请解锁后重试"])
+        }
+        let parsed = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        if let code = parsed["code"] as? Int, code != 0 {
+            let msg = (parsed["msg"] as? String) ?? "上传失败（\(code)）"
+            throw NSError(domain: "ManualUpload", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        guard (200..<300).contains(status) else {
+            throw NSError(domain: "ManualUpload", code: status, userInfo: [NSLocalizedDescriptionKey: "上传失败（HTTP \(status)）"])
+        }
+        return (parsed["data"] as? [String: Any]) ?? [:]
+    }
+
+    private func getRecord(_ id: String) -> (ManualUploadRecord, String?)? {
+        return workQueue.sync {
+            guard let rec = records.first(where: { $0.id == id }) else { return nil }
+            let pt = rec.isPrivate ? (privateTokens[rec.spaceId] ?? privateTokens["*"]) : nil
+            return (rec, pt)
+        }
+    }
+
+    private func failRecord(_ id: String, message: String) {
+        workQueue.async {
+            if let idx = self.records.firstIndex(where: { $0.id == id }) {
+                if self.records[idx].status == "uploading" {
+                    self.records[idx].status = "error"
+                    self.records[idx].error = message
+                    self.records[idx].message = ""
+                }
+            }
+            if self.activeRecordId == id { self.activeRecordId = nil; self.pumping = false }
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            self.pumpLocked()
+        }
+    }
+
+    private func completeRecord(_ id: String) {
+        workQueue.async {
+            var completedRec: ManualUploadRecord?
+            if let idx = self.records.firstIndex(where: { $0.id == id }) {
+                self.records[idx].status = "completed"
+                self.records[idx].percent = 100
+                self.records[idx].message = ""
+                self.records[idx].error = ""
+                completedRec = self.records[idx]
+            }
+            self.cleanupRecordFiles(id: id)
+            if self.activeRecordId == id { self.activeRecordId = nil; self.pumping = false }
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+            if let rec = completedRec {
+                self.emitCompletedLocked(spaceId: rec.spaceId, parentId: rec.parentId, name: rec.name)
+            }
+            self.pumpLocked()
+        }
+    }
+
+    private func startOrContinue(recordId: String) async {
+        guard let (rec, pt) = getRecord(recordId), rec.status == "uploading" else { return }
+        if rec.isPrivate && (pt == nil || pt!.isEmpty) {
+            failRecord(recordId, message: "私密空间已锁定，请解锁后重试")
+            return
+        }
+        guard let stagedURL = try? stagedFileURL(id: recordId), FileManager.default.fileExists(atPath: stagedURL.path) else {
+            failRecord(recordId, message: "本地缓存文件已失效，请重新选择上传")
+            return
+        }
+        do {
+            var session: [String: Any]
+            if let sid = rec.uploadSessionId, !sid.isEmpty {
+                do {
+                    session = try await apiJSON(origin: rec.serverOrigin, method: "GET", path: "/v1/uploads/\(sid)", privateToken: pt)
+                } catch {
+                    session = try await createServerSession(rec: rec, privateToken: pt)
+                }
+            } else {
+                session = try await createServerSession(rec: rec, privateToken: pt)
+            }
+            let status = (session["status"] as? String) ?? "UPLOADING"
+            if status == "COMPLETED" {
+                completeRecord(recordId)
+                return
+            }
+            if status == "CANCELLED" || status == "EXPIRED" {
+                session = try await createServerSession(rec: rec, privateToken: pt)
+                if ((session["status"] as? String) ?? "") == "COMPLETED" {
+                    completeRecord(recordId)
+                    return
+                }
+            }
+            let sid = String(describing: session["id"] ?? "")
+            let chunkSize = (session["chunkSize"] as? Int) ?? (5 * 1024 * 1024)
+            let chunkCount = max(1, (session["chunkCount"] as? Int) ?? 1)
+            let uploadMode = (session["uploadMode"] as? String) ?? "PROXY"
+            let received = Set((session["received"] as? [Int]) ?? [])
+
+            workQueue.sync {
+                if let idx = self.records.firstIndex(where: { $0.id == recordId }) {
+                    self.records[idx].uploadSessionId = sid
+                    self.records[idx].chunkSize = chunkSize
+                    self.records[idx].chunkCount = chunkCount
+                    self.records[idx].uploadMode = uploadMode
+                    self.records[idx].percent = min(99, Int(Double(received.count) / Double(chunkCount) * 95.0))
+                    self.saveManifestLocked()
+                    self.emitUpdateLocked()
+                }
+            }
+
+            if status == "QUEUED" || status == "PROCESSING" {
+                try await finalizeAndPoll(recordId: recordId, origin: rec.serverOrigin, sessionId: sid, privateToken: pt, alreadyQueued: true)
+                return
+            }
+
+            // Find next missing chunk index
+            if let nextIdx = (0..<chunkCount).first(where: { !received.contains($0) }) {
+                try await scheduleBackgroundChunk(
+                    recordId: recordId,
+                    rec: rec,
+                    stagedURL: stagedURL,
+                    sessionId: sid,
+                    uploadMode: uploadMode,
+                    chunkIndex: nextIdx,
+                    chunkSize: chunkSize,
+                    chunkCount: chunkCount,
+                    privateToken: pt
+                )
+            } else {
+                try await finalizeAndPoll(recordId: recordId, origin: rec.serverOrigin, sessionId: sid, privateToken: pt, alreadyQueued: false)
+            }
+        } catch {
+            failRecord(recordId, message: error.localizedDescription)
+        }
+    }
+
+    private func createServerSession(rec: ManualUploadRecord, privateToken: String?) async throws -> [String: Any] {
+        var body: [String: Any] = [
+            "spaceId": rec.spaceId,
+            "parentId": rec.parentId,
+            "name": rec.name,
+            "size": rec.size,
+            "mimeType": rec.mimeType
+        ]
+        if let sha = rec.sha256, !sha.isEmpty { body["expectedSha256"] = sha }
+        return try await apiJSON(origin: rec.serverOrigin, method: "POST", path: "/v1/uploads", privateToken: privateToken, body: body)
+    }
+
+    private func scheduleBackgroundChunk(
+        recordId: String,
+        rec: ManualUploadRecord,
+        stagedURL: URL,
+        sessionId: String,
+        uploadMode: String,
+        chunkIndex: Int,
+        chunkSize: Int,
+        chunkCount: Int,
+        privateToken: String?
+    ) async throws {
+        let start = Int64(chunkIndex) * Int64(chunkSize)
+        let end = min(rec.size, start + Int64(chunkSize))
+        let partName = "\(recordId)-part-\(chunkIndex).tmp"
+        let partURL = try partFileURL(name: partName)
+        try? FileManager.default.removeItem(at: partURL)
+
+        var req: URLRequest
+        if uploadMode == "DIRECT" {
+            _ = try await apiJSON(origin: rec.serverOrigin, method: "POST", path: "/v1/uploads/\(sessionId)/direct", privateToken: privateToken)
+            let presigned = try await apiJSON(origin: rec.serverOrigin, method: "GET", path: "/v1/uploads/\(sessionId)/direct/parts/\(chunkIndex)", privateToken: privateToken)
+            guard let rawUrl = presigned["url"] as? String, let targetURL = URL(string: rawUrl) else {
+                throw NSError(domain: "ManualUpload", code: 500, userInfo: [NSLocalizedDescriptionKey: "获取直传分片地址失败"])
+            }
+            try writeFileSlice(from: stagedURL, start: start, end: end, to: partURL)
+            req = URLRequest(url: targetURL)
+            req.httpMethod = "PUT"
+            req.httpShouldHandleCookies = false
+        } else {
+            guard let targetURL = URL(string: rec.serverOrigin + "/api/v1/uploads/\(sessionId)/chunks/\(chunkIndex)") else {
+                throw NSError(domain: "ManualUpload", code: 400, userInfo: [NSLocalizedDescriptionKey: "分片地址无效"])
+            }
+            let boundary = "----CloudlaneManual\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            try writeMultipartSlice(from: stagedURL, start: start, end: end, filename: rec.name, boundary: boundary, to: partURL)
+            req = URLRequest(url: targetURL)
+            req.httpMethod = "PUT"
+            req.httpShouldHandleCookies = false
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.setValue("IOS", forHTTPHeaderField: "X-Client-Type")
+            if let access = readToken("accessToken") {
+                req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+            }
+            if let pt = privateToken, !pt.isEmpty {
+                req.setValue(pt, forHTTPHeaderField: "X-Private-Token")
+            }
+        }
+
+        workQueue.sync {
+            if let idx = self.records.firstIndex(where: { $0.id == recordId }) {
+                self.records[idx].nextChunkIndex = chunkIndex
+                self.records[idx].message = chunkCount > 1 ? "上传分片 \(chunkIndex + 1)/\(chunkCount)" : "正在上传…"
+                self.saveManifestLocked()
+                self.emitUpdateLocked()
+            }
+        }
+
+        let task = uploadSession.uploadTask(with: req, fromFile: partURL)
+        task.taskDescription = "\(recordId)|\(chunkIndex)|\(partName)"
+        task.resume()
+    }
+
+    private func finalizeAndPoll(recordId: String, origin: String, sessionId: String, privateToken: String?, alreadyQueued: Bool) async throws {
+        workQueue.sync {
+            if let idx = self.records.firstIndex(where: { $0.id == recordId }) {
+                self.records[idx].percent = 99
+                self.records[idx].message = "正在合并与校验…"
+                self.saveManifestLocked()
+                self.emitUpdateLocked()
+            }
+        }
+        var state: [String: Any] = alreadyQueued
+            ? try await apiJSON(origin: origin, method: "GET", path: "/v1/uploads/\(sessionId)", privateToken: privateToken)
+            : try await apiJSON(origin: origin, method: "POST", path: "/v1/uploads/\(sessionId)/finalize", privateToken: privateToken)
+        for _ in 0..<180 {
+            let st = (state["status"] as? String) ?? ""
+            if st == "COMPLETED" {
+                completeRecord(recordId)
+                return
+            }
+            if st == "FAILED" {
+                let msg = (state["errorMessage"] as? String) ?? "文件合并失败，请重试"
+                throw NSError(domain: "ManualUpload", code: 500, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            if st != "QUEUED" && st != "PROCESSING" {
+                throw NSError(domain: "ManualUpload", code: 409, userInfo: [NSLocalizedDescriptionKey: "上传会话已取消或过期"])
+            }
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            state = try await apiJSON(origin: origin, method: "GET", path: "/v1/uploads/\(sessionId)", privateToken: privateToken)
+        }
+        throw NSError(domain: "ManualUpload", code: 504, userInfo: [NSLocalizedDescriptionKey: "服务端合并超时，请重试"])
+    }
+
+    private func writeFileSlice(from source: URL, start: Int64, end: Int64, to destination: URL) throws {
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+            throw NSError(domain: "ManualUpload", code: 11, userInfo: [NSLocalizedDescriptionKey: "无法创建临时分片文件"])
+        }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try input.seek(toOffset: UInt64(start))
+        var remaining = max(0, end - start)
+        while remaining > 0 {
+            let data = try input.read(upToCount: Int(min(remaining, 256 * 1024))) ?? Data()
+            if data.isEmpty { break }
+            try output.write(contentsOf: data)
+            remaining -= Int64(data.count)
+        }
+    }
+
+    private func writeMultipartSlice(from source: URL, start: Int64, end: Int64, filename: String, boundary: String, to destination: URL) throws {
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+            throw NSError(domain: "ManualUpload", code: 11, userInfo: [NSLocalizedDescriptionKey: "无法创建分片表单文件"])
+        }
+        let safeName = filename.replacingOccurrences(of: "\"", with: "_").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+        let head = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        let tail = "\r\n--\(boundary)--\r\n"
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try output.write(contentsOf: Data(head.utf8))
+        try input.seek(toOffset: UInt64(start))
+        var remaining = max(0, end - start)
+        while remaining > 0 {
+            let data = try input.read(upToCount: Int(min(remaining, 256 * 1024))) ?? Data()
+            if data.isEmpty { break }
+            try output.write(contentsOf: data)
+            remaining -= Int64(data.count)
+        }
+        try output.write(contentsOf: Data(tail.utf8))
+    }
+
+    // MARK: - URLSessionTaskDelegate
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard let desc = task.taskDescription else { return }
+        let parts = desc.split(separator: "|")
+        guard parts.count >= 2 else { return }
+        let recordId = String(parts[0])
+        let chunkIdx = Int(parts[1]) ?? 0
+        let frac = totalBytesExpectedToSend > 0 ? min(1.0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)) : 0
+        workQueue.async {
+            guard let idx = self.records.firstIndex(where: { $0.id == recordId }),
+                  self.records[idx].status == "uploading" else { return }
+            let totalChunks = max(1, self.records[idx].chunkCount)
+            let pct = min(98, Int(((Double(chunkIdx) + frac) / Double(totalChunks)) * 96.0))
+            if pct > self.records[idx].percent {
+                self.records[idx].percent = pct
+                self.emitUpdateLocked()
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let desc = task.taskDescription else { return }
+        let parts = desc.split(separator: "|")
+        guard parts.count >= 3 else { return }
+        let recordId = String(parts[0])
+        let partName = String(parts[2])
+        if let partURL = try? partFileURL(name: partName) {
+            try? FileManager.default.removeItem(at: partURL)
+        }
+        let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        workQueue.async {
+            self.ensureLoadedLocked()
+            guard let idx = self.records.firstIndex(where: { $0.id == recordId }) else { return }
+            guard self.records[idx].status == "uploading" else { return }
+            if let err = error {
+                if (err as NSError).code == NSURLErrorCancelled { return }
+                self.failRecord(recordId, message: err.localizedDescription)
+                return
+            }
+            if code == 423 {
+                self.failRecord(recordId, message: "私密空间已锁定，请解锁后重试")
+                return
+            }
+            if code == 401 {
+                let origin = self.records[idx].serverOrigin
+                Task.detached(priority: .utility) {
+                    if await self.refreshAccessToken(origin: origin) {
+                        await self.startOrContinue(recordId: recordId)
+                    } else {
+                        self.failRecord(recordId, message: "登录已失效，请重新登录")
+                    }
+                }
+                return
+            }
+            guard (200..<300).contains(code) else {
+                self.failRecord(recordId, message: "分片上传失败（HTTP \(code)）")
+                return
+            }
+            Task.detached(priority: .utility) {
+                await self.startOrContinue(recordId: recordId)
+            }
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        workQueue.async {
+            let handler = self.bgSessionCompletion
+            self.bgSessionCompletion = nil
+            DispatchQueue.main.async { handler?() }
+        }
     }
 }

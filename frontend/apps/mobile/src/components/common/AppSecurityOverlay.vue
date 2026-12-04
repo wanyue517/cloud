@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { hasVaultToken, getPrivateSpaceToken, clearPrivateSpaceToken, onPrivateSessionChange } from '@repo/session/private-session'
 import { acknowledgeNativePrivacy, syncNativePrivacy } from '@/native/privacy'
+import { lockNativePrivateManualUploads } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import { Fingerprint } from '@lucide/vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
@@ -40,6 +41,7 @@ function lockAfterBackground() {
     clearPrivateSpaceToken()
     if (token) void mobileDriveApi.lockCurrentPrivateSession(token).catch(() => {})
   }
+  void lockNativePrivateManualUploads().catch(() => {})
 }
 async function onActive(event?: Event) {
   if ((event as CustomEvent<{ backgrounded?: boolean }> | undefined)?.detail?.backgrounded) lockAfterBackground()

@@ -20,6 +20,7 @@ import {
   pauseUploadTask,
   resumeOfflinePausedTasks,
   resumeUploadTask,
+  retryAllUploadTasks,
   uploadState,
 } from '@/stores/uploads'
 import { DirectoryLoading, EmptyState, ErrorState, MobileShell, PullRefresh } from '@/components/common'
@@ -110,6 +111,16 @@ const sessionLabels: Record<string, string> = {
         @click="pauseAllUploadTasks"
       >
         全部暂停
+      </button>
+      <button
+        v-else-if="activeTab === 'paused' && pausedOrFailedUploadItems.length > 0"
+        type="button"
+        class="m-icon-action text-primary active:bg-accent"
+        aria-label="全部重试"
+        title="一键全部重试"
+        @click="retryAllUploadTasks"
+      >
+        <RotateCcw :size="16" />
       </button>
       <button
         v-else-if="activeTab === 'completed' && completedUploadItems.length > 0"

@@ -32,6 +32,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         if identifier == BackupBackgroundTransfer.identifier { BackupBackgroundTransfer.shared.reconnect(completionHandler) }
         else if identifier == NativeBackgroundBackupManager.sessionIdentifier { NativeBackgroundBackupManager.shared.reconnect(completionHandler) }
+        else if identifier == NativeManualUploadManager.sessionIdentifier { NativeManualUploadManager.shared.reconnect(completionHandler) }
         else { completionHandler() }
     }
 

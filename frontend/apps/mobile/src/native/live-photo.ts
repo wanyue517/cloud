@@ -23,6 +23,27 @@ interface LivePhotoBridge {
   backupEnd(options: { state: string }): Promise<void>
   uploadLeaseBegin(): Promise<void>
   uploadLeaseEnd(): Promise<void>
+  manualUploadStageBegin(options: {
+    id: string
+    spaceId: string
+    parentId: string
+    name: string
+    mimeType: string
+    size: number
+    serverOrigin: string
+    isPrivate: boolean
+    sha256?: string
+  }): Promise<void>
+  manualUploadStageAppend(options: { id: string; data: string }): Promise<void>
+  manualUploadStageCommit(options: { id: string; privateToken?: string }): Promise<{ items: NativeManualUploadItem[] }>
+  manualUploadList(): Promise<{ items: NativeManualUploadItem[] }>
+  manualUploadPause(options: { id: string }): Promise<void>
+  manualUploadResume(options: { id: string; privateToken?: string }): Promise<void>
+  manualUploadRetryAll(options: { privateToken?: string }): Promise<{ retried: number }>
+  manualUploadPauseAll(): Promise<void>
+  manualUploadCancel(options: { id: string }): Promise<void>
+  manualUploadClearFinished(): Promise<void>
+  manualUploadLockPrivate(): Promise<void>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
   backupSyncConfig(options: {
@@ -339,6 +360,98 @@ export function beginNativeUploadLease() {
   if (!supportsNativeLivePhoto()) return Promise.resolve()
   return bridge.uploadLeaseBegin()
 }
+export interface NativeManualUploadItem {
+  id: string
+  spaceId: string
+  parentId: string
+  name: string
+  mimeType: string
+  size: number
+  isPrivate: boolean
+  status: 'queued' | 'uploading' | 'paused' | 'completed' | 'error' | 'cancelled'
+  percent: number
+  message: string
+  error: string
+  attempts: number
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  const step = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step))
+  }
+  return btoa(binary)
+}
+
+export async function stageNativeManualUpload(options: {
+  spaceId: string
+  parentId: string
+  file: File
+  name: string
+  isPrivate: boolean
+  serverOrigin: string
+  privateToken?: string
+  sha256?: string
+}): Promise<NativeManualUploadItem[]> {
+  const id = `native-${typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
+  await bridge.manualUploadStageBegin({
+    id,
+    spaceId: options.spaceId,
+    parentId: options.parentId,
+    name: options.name,
+    mimeType: options.file.type || 'application/octet-stream',
+    size: options.file.size,
+    serverOrigin: options.serverOrigin,
+    isPrivate: options.isPrivate,
+    sha256: options.sha256,
+  })
+  const CHUNK_BYTES = 2 * 1024 * 1024
+  for (let offset = 0; offset < options.file.size; offset += CHUNK_BYTES) {
+    const slice = options.file.slice(offset, Math.min(options.file.size, offset + CHUNK_BYTES))
+    const buf = await slice.arrayBuffer()
+    await bridge.manualUploadStageAppend({ id, data: arrayBufferToBase64(buf) })
+  }
+  const { items } = await bridge.manualUploadStageCommit({ id, privateToken: options.privateToken })
+  return items ?? []
+}
+
+export async function listNativeManualUploads(): Promise<NativeManualUploadItem[]> {
+  if (!supportsNativeLivePhoto()) return []
+  const { items } = await bridge.manualUploadList()
+  return items ?? []
+}
+export function pauseNativeManualUpload(id: string) {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadPause({ id })
+}
+export function pauseAllNativeManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadPauseAll()
+}
+export function resumeNativeManualUpload(id: string, privateToken?: string) {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadResume({ id, privateToken })
+}
+export async function retryAllNativeManualUploads(privateToken?: string): Promise<number> {
+  if (!supportsNativeLivePhoto()) return 0
+  const res = await bridge.manualUploadRetryAll({ privateToken })
+  return res?.retried ?? 0
+}
+export function cancelNativeManualUpload(id: string) {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadCancel({ id })
+}
+export function clearFinishedNativeManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadClearFinished()
+}
+export function lockNativePrivateManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadLockPrivate()
+}
+
 export function endNativeUploadLease() {
   if (!supportsNativeLivePhoto()) return Promise.resolve()
   return bridge.uploadLeaseEnd()
