@@ -53,8 +53,10 @@
 .drive-sidebar {
   width: var(--app-sidebar-width);
   flex-shrink: 0;
-  background: var(--card);
-  border-right: 1px solid var(--border);
+  background: var(--glass-l1-bg);
+  backdrop-filter: var(--glass-blur-l1);
+  -webkit-backdrop-filter: var(--glass-blur-l1);
+  border-right: 1px solid var(--glass-border);
   padding: 16px 14px;
   display: flex;
   flex-direction: column;
@@ -1548,17 +1550,21 @@
 }
 
 /* ============================================================
-   IDEA 2026 风格：岛屿式布局 (data-layout="islands")
+   Luminous Glass v2 岛屿式布局 (data-layout="islands")
+   底部柔和渐变画布 + L1 轻雾侧栏/顶栏 + L2 毛玻璃主工作区
    ============================================================ */
 :root[data-layout="islands"] .drive-app {
-  background: var(--island-canvas);
+  background: var(--soft-ambient-bg);
+  background-attachment: fixed;
   padding: var(--island-gap);
   gap: var(--island-gap);
 }
 
 :root[data-layout="islands"] .drive-sidebar {
-  background: var(--island-surface);
-  border: 1px solid var(--island-border);
+  background: var(--glass-l1-bg);
+  backdrop-filter: var(--glass-blur-l1);
+  -webkit-backdrop-filter: var(--glass-blur-l1);
+  border: 1px solid var(--glass-border);
   border-radius: var(--island-radius);
   box-shadow: var(--island-shadow);
   height: calc(100vh - var(--island-gap) * 2);
@@ -1567,8 +1573,10 @@
 }
 
 :root[data-layout="islands"] .drive-tree-pane {
-  background: var(--island-surface);
-  border: 1px solid var(--island-border);
+  background: var(--glass-l1-bg);
+  backdrop-filter: var(--glass-blur-l1);
+  -webkit-backdrop-filter: var(--glass-blur-l1);
+  border: 1px solid var(--glass-border);
   border-radius: var(--island-radius);
   box-shadow: var(--island-shadow);
   height: calc(100vh - var(--island-gap) * 2);
@@ -1596,8 +1604,10 @@
 }
 
 :root[data-layout="islands"] .drive-main {
-  background: var(--island-surface);
-  border: 1px solid var(--island-border);
+  background: var(--glass-l2-bg);
+  backdrop-filter: var(--glass-blur-l2);
+  -webkit-backdrop-filter: var(--glass-blur-l2);
+  border: 1px solid var(--glass-border);
   border-radius: var(--island-radius);
   box-shadow: var(--island-shadow);
   height: calc(100vh - var(--island-gap) * 2);
@@ -1606,11 +1616,15 @@
 }
 
 :root[data-layout="islands"] .drive-pagination {
-  background: var(--island-surface);
+  background: color-mix(in srgb, var(--glass-l1-bg) 88%, transparent);
+  backdrop-filter: var(--glass-blur-l1);
+  -webkit-backdrop-filter: var(--glass-blur-l1);
 }
 
 :root[data-layout="islands"] .drive-topbar {
-  background: var(--island-surface);
+  background: color-mix(in srgb, var(--glass-l1-bg) 88%, transparent);
+  backdrop-filter: var(--glass-blur-l1);
+  -webkit-backdrop-filter: var(--glass-blur-l1);
   border-bottom: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
 }
 
@@ -1622,10 +1636,22 @@
 }
 
 :root[data-layout="islands"] .drive-details {
-  background: var(--island-surface);
-  border: 1px solid var(--island-border);
+  background: var(--glass-l1-bg);
+  backdrop-filter: var(--glass-blur-l1);
+  -webkit-backdrop-filter: var(--glass-blur-l1);
+  border: 1px solid var(--glass-border);
   border-radius: var(--island-radius);
   box-shadow: var(--island-shadow);
+}
+
+/* 悬浮批量操作栏与上传面板升级为 L3 毛玻璃 */
+.upload-panel,
+.batch-bar {
+  background: var(--glass-l3-bg);
+  backdrop-filter: var(--glass-blur-l3);
+  -webkit-backdrop-filter: var(--glass-blur-l3);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: var(--soft-shadow-float);
 }
 
 @media (max-width: 1024px) {

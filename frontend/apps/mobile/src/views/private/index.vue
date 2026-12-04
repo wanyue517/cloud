@@ -46,9 +46,10 @@ import {
   type FileViewMode,
   type SortConfig,
 } from '@/lib/file-actions'
-import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
+import { getMobileThumbWidth, networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
 import { handleVaultLockedError } from '@/lib/private-vault'
 import { privateThumbCache, supportsFileThumbnail, thumbnailCacheKey } from '@/lib/thumb-cache'
+import { supportsNativeLivePhoto, uploadNativeMedia } from '@/native/live-photo'
 import { isVaultBiometricEnrolled, supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
 import {
   checkBiometricAvailability,
@@ -202,7 +203,15 @@ const creatingSpace = ref(false)
 const createFolderOpen = ref(false)
 const creatingFolder = ref(false)
 const uploadInputRef = ref<HTMLInputElement | null>(null)
+const uploadMenuOpen = ref(false)
+const liveUploading = ref(false)
+const uploadingHint = ref('')
 const previewNode = ref<DriveNode | null>(null)
+
+const privateUploadActions: MobileActionItem[] = [
+  { key: 'album', name: '从相册上传', subname: '支持实况照片（Live Photo）与原画视频' },
+  { key: 'file', name: '上传文件', subname: '选择本地任意文档或文件' },
+]
 
 let unsubUpload: (() => void) | null = null
 let unsubVault: (() => void) | undefined
@@ -366,7 +375,8 @@ function wipeAllPrivateMemory(pauseUploads = true) {
     const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
     for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
   }
-  createSpaceOpen.value = createFolderOpen.value = false
+  createSpaceOpen.value = createFolderOpen.value = uploadMenuOpen.value = false
+  uploadingHint.value = ''
   newSpaceName.value = ''
   unlocked.value = false
   checkingSession.value = false
@@ -636,6 +646,69 @@ async function createPrivateFolder(name: string) {
   }
 }
 
+function handleUploadTrigger() {
+  if (!activeSpace.value || !hasVaultToken()) return
+  if (supportsNativeLivePhoto()) {
+    uploadMenuOpen.value = true
+  } else {
+    uploadInputRef.value?.click()
+  }
+}
+
+function selectPrivateUploadAction(action: MobileActionItem) {
+  uploadMenuOpen.value = false
+  if (action.key === 'album') {
+    void triggerPrivateNativeMediaUpload()
+  } else if (action.key === 'file') {
+    uploadInputRef.value?.click()
+  }
+}
+
+async function triggerPrivateNativeMediaUpload() {
+  const space = activeSpace.value
+  const parentId = currentFolderId.value
+  if (!space || !hasVaultToken() || liveUploading.value) return
+  if (!networkStatus.online) {
+    showToast('当前无网络连接，请联网后上传')
+    return
+  }
+  liveUploading.value = true
+  try {
+    const result = await uploadNativeMedia(
+      space.id,
+      parentId,
+      (message) => { uploadingHint.value = message },
+      async (bytes) => {
+        if (!shouldConfirmUploadOnNetwork(networkPrefs, networkStatus)) return true
+        try {
+          await showConfirmDialog({
+            title: '移动网络上传提醒',
+            message: `当前为移动网络，仍要上传所选照片和视频（${formatBytes(bytes)}）吗？`,
+          })
+          return true
+        } catch {
+          return false
+        }
+      },
+    )
+    if (!vaultViewAlive || !hasVaultToken()) return
+    if (result.uploaded > 0 && activeSpace.value?.id === space.id && currentFolderId.value === parentId) {
+      await loadPrivateSpaceNodes(space, parentId)
+    }
+    if (!result.cancelled) {
+      showToast(`已上传 ${result.uploaded} 项${result.errors.length ? `，${result.errors.length} 项失败：${result.errors[0]}` : ''}`)
+    }
+  } catch (err) {
+    if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
+    if ((err as { code?: string })?.code !== 'CANCELLED') {
+      showToast(normalizeErrorMessage(err, '实况照片上传失败'))
+    }
+  } finally {
+    liveUploading.value = false
+    uploadingHint.value = ''
+  }
+}
+
 async function handlePrivateUpload(event: Event) {
   const input = event.target as HTMLInputElement
   const files = input.files ? Array.from(input.files) : []
@@ -844,11 +917,22 @@ function formatGridDate(iso?: string): string {
             type="button"
             class="tap-press m-icon-action m-icon-action-plain text-primary"
             aria-label="上传文件"
-            @click="uploadInputRef?.click()"
+            :disabled="liveUploading"
+            @click="handleUploadTrigger"
           >
-            <Upload :size="20" />
+            <Loader2 v-if="liveUploading" :size="18" class="animate-spin" />
+            <Upload v-else :size="20" />
           </button>
         </div>
+      </div>
+
+      <div
+        v-if="uploadingHint"
+        role="status"
+        class="flex items-center gap-2 border-b border-border bg-primary/5 px-3.5 py-2 text-xs text-primary"
+      >
+        <Loader2 :size="13" class="animate-spin shrink-0" />
+        <span class="truncate">{{ uploadingHint }}</span>
       </div>
 
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
@@ -1127,6 +1211,7 @@ function formatGridDate(iso?: string): string {
           </div>
         </form>
       </BottomSheet>
+      <ActionSheet v-model:open="uploadMenuOpen" title="上传到私密空间" :actions="privateUploadActions" @select="selectPrivateUploadAction" />
       <ActionSheet v-model:open="menuOpen" :title="operationNode?.name" :actions="actions" @select="selectPrivateAction" />
       <RenameDialogSheet v-model:open="renameOpen" mode="rename" :initial-name="operationNode?.name" :is-folder="operationNode?.nodeType === 'FOLDER'" :submitting="operationBusy" @submit="renamePrivate" />
       <FolderPickerSheet v-model:open="pickerOpen" :mode="transferMode" :source-space-id="operationNode?.spaceId || '0'" :source-parent-id="operationNode?.parentId || '0'" :exclude-node-ids="operationNode ? [operationNode.id] : []" :private-targets="targetSpaces" :submitting="operationBusy" @confirm="confirmPrivateTransfer" />

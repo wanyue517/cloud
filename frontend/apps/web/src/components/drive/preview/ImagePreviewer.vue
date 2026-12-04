@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="relative flex h-full min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/20">
+  <div class="relative flex h-full min-h-0 flex-1 items-center justify-center overflow-hidden bg-transparent">
     <p v-if="loading && !thumbUrl" role="status" class="text-sm text-muted-foreground">正在加载图片…</p>
     <p v-else-if="error && !thumbUrl" role="alert" class="text-sm text-destructive">{{ error }}</p>
 

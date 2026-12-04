@@ -87,8 +87,8 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 </script>
 
 <template>
-  <main class="flex min-h-screen items-center justify-center bg-background px-5 py-12 text-foreground">
-    <div class="w-full max-w-[400px]">
+  <main class="flex min-h-screen items-center justify-center px-5 py-12 text-foreground">
+    <div class="luminous-surface-l2 w-full max-w-[420px] rounded-2xl p-8">
       <header class="mb-8">
         <RouterLink to="/" class="mb-7 inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight">
           <span class="flex size-8 items-center justify-center rounded-lg overflow-hidden" :class="siteConfig.siteLogoUrl ? '' : 'bg-primary text-primary-foreground'">

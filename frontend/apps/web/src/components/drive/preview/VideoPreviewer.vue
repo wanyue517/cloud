@@ -661,7 +661,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="rootRef"
-    class="relative flex h-full min-h-0 flex-1 flex-col bg-black text-white select-none overflow-hidden"
+    class="relative flex h-full min-h-0 flex-1 flex-col bg-transparent text-white select-none overflow-hidden"
     @mousemove="revealControls"
     @mouseleave="scheduleHideControls"
   >

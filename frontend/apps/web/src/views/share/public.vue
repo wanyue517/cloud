@@ -215,8 +215,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col bg-[var(--app-canvas)] text-foreground">
-    <header class="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 sm:px-6">
+  <div class="flex min-h-screen flex-col text-foreground">
+    <header class="luminous-surface-l1 sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-6">
       <div class="flex min-w-0 items-center gap-2.5 font-semibold">
         <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-primary/10 text-primary">
           <img v-if="siteLogoUrl" :src="siteLogoUrl" :alt="siteName" class="size-full object-contain" />
@@ -439,7 +439,7 @@ onMounted(() => {
 
     <!-- 文件夹内文件预览弹窗 -->
     <Dialog :open="!!previewTarget" @update:open="v => { if (!v) previewTarget = null }">
-      <DialogContent class="!max-w-4xl">
+      <DialogContent class="luminous-preview-glass !max-w-4xl">
         <template v-if="previewTarget">
           <DialogHeader>
             <DialogTitle class="flex items-center gap-2 truncate">
