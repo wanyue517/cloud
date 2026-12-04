@@ -62,6 +62,7 @@ import {
   Link2,
   List,
   ListTree,
+  Loader2,
   LockKeyhole,
   LogOut,
   MoreHorizontal,
@@ -167,7 +168,10 @@ function handleResize() {
 
 const spaces = ref<Space[]>([]), nodes = ref<DriveNode[]>([]), ancestors = ref<DriveNode[]>([])
 const visibleSpaces = computed(() => spaces.value.filter(s => s.kind !== 'PRIVATE'))
-const selected = ref(new Set<string>()), page = ref(1), total = ref(0)
+const selected = ref(new Set<string>()), page = ref(1), total = ref(0), loadingMore = ref(false)
+const hasMoreNodes = computed(() => nodes.value.length < total.value)
+const loadMoreSentinel = ref<HTMLElement | null>(null)
+let loadMoreObserver: IntersectionObserver | null = null
 const sort = ref(localStorage.getItem('cloudlane.sort') || 'name')
 const query = ref('')
 const searchOpen = ref(false)
@@ -638,13 +642,13 @@ function onPrivateGuardUnlocked() {
 }
 async function refresh() {
   if (privateContentLocked.value || mode.value === 'settings' || mode.value === 'tasks' || mode.value === 'photos' || mode.value === 'shared' || mode.value === 'recent' || (mode.value !== 'favorites' && !spaceId.value)) return
-  const current = ++generation; loading.value = true; error.value = ''; selected.value = new Set()
+  const current = ++generation; page.value = 1; loading.value = true; loadingMore.value = false; error.value = ''; selected.value = new Set()
   try {
     const [result, path, statsResult] = await Promise.all([
       mode.value === 'favorites'
-        ? drive.allFavorites({ page: page.value, pageSize: 100, sort: sort.value, query: query.value })
+        ? drive.allFavorites({ page: 1, pageSize: 100, sort: sort.value, query: query.value })
         : drive.nodes(spaceId.value, {
-          parentId: parentId.value, page: page.value, pageSize: 100, sort: sort.value,
+          parentId: parentId.value, page: 1, pageSize: 100, sort: sort.value,
           query: query.value, hidden: false, trash: false,
           category: mode.value === 'files' && category.value ? category.value : undefined,
         }),
@@ -664,14 +668,55 @@ async function refresh() {
       return
     }
     fail(e)
-  } finally { if (current === generation) loading.value = false }
+  } finally {
+    if (current === generation) {
+      loading.value = false
+      if (hasMoreNodes.value && loadMoreSentinel.value && loadMoreObserver) {
+        await nextTick()
+        loadMoreObserver.unobserve(loadMoreSentinel.value)
+        loadMoreObserver.observe(loadMoreSentinel.value)
+      }
+    }
+  }
+}
+
+async function loadMoreNodes() {
+  if (loading.value || loadingMore.value || !hasMoreNodes.value) return
+  if (privateContentLocked.value || (mode.value !== 'files' && mode.value !== 'favorites') || (mode.value !== 'favorites' && !spaceId.value)) return
+  const current = generation
+  const nextPage = page.value + 1
+  loadingMore.value = true
+  try {
+    const result = mode.value === 'favorites'
+      ? await drive.allFavorites({ page: nextPage, pageSize: 100, sort: sort.value, query: query.value })
+      : await drive.nodes(spaceId.value, {
+          parentId: parentId.value, page: nextPage, pageSize: 100, sort: sort.value,
+          query: query.value, hidden: false, trash: false,
+          category: mode.value === 'files' && category.value ? category.value : undefined,
+        })
+    if (current !== generation) return
+    const existingIds = new Set(nodes.value.map(n => n.id))
+    const appended = result.items.filter(item => !existingIds.has(item.id))
+    nodes.value = [...nodes.value, ...appended]
+    total.value = result.total
+    page.value = nextPage
+  } catch (e) {
+    if (current !== generation) return
+    fail(e)
+  } finally {
+    if (current === generation) {
+      loadingMore.value = false
+      if (hasMoreNodes.value && loadMoreSentinel.value && loadMoreObserver) {
+        await nextTick()
+        loadMoreObserver.unobserve(loadMoreSentinel.value)
+        loadMoreObserver.observe(loadMoreSentinel.value)
+      }
+    }
+  }
 }
 
 function resetPageSilently() {
-  if (page.value !== 1) {
-    suppressPageWatch = true
-    page.value = 1
-  }
+  page.value = 1
 }
 function navigate(id: string, space = spaceId.value) {
   if (space) lastSpaceId.value = space
@@ -1191,16 +1236,28 @@ const topbarTitle = computed(() => {
   return ''
 })
 
-let suppressPageWatch = false
 watch(() => route.fullPath, () => {
   searchOpen.value = false
   if (route.params.spaceId) lastSpaceId.value = String(route.params.spaceId)
   resetPageSilently()
   if (mode.value !== 'settings') void refresh()
 })
-watch([sort, page], () => {
-  if (suppressPageWatch) { suppressPageWatch = false; return }
+watch(sort, () => {
+  resetPageSilently()
   if (mode.value !== 'settings') void refresh()
+})
+watch(loadMoreSentinel, (el, prev) => {
+  if (prev) loadMoreObserver?.unobserve(prev)
+  if (el && typeof IntersectionObserver !== 'undefined') {
+    if (!loadMoreObserver) {
+      loadMoreObserver = new IntersectionObserver(entries => {
+        if (entries.some(e => e.isIntersecting) && hasMoreNodes.value && !loading.value && !loadingMore.value) {
+          void loadMoreNodes()
+        }
+      }, { rootMargin: '320px 0px' })
+    }
+    loadMoreObserver.observe(el)
+  }
 })
 watch(query, () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { resetPageSilently(); if (mode.value !== 'settings') void refresh() }, 300) })
 watch(view, value => localStorage.setItem('cloudlane.view', value))
@@ -1225,7 +1282,7 @@ onMounted(async () => {
     else if (mode.value !== 'settings') await refresh()
   } catch (e) { fail(e) }
 })
-onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer); uploadQueue.abortAll(); stopResize?.(); document.removeEventListener('keydown', key); window.removeEventListener('resize', handleResize) })
+onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreObserver = null; clearTimeout(searchTimer); if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer); uploadQueue.abortAll(); stopResize?.(); document.removeEventListener('keydown', key); window.removeEventListener('resize', handleResize) })
 </script>
 
 <template>
@@ -1915,13 +1972,25 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
             </ContextMenuContent>
           </ContextMenu>
         </div>
+
+        <div
+          v-if="!loading && nodes.length > 0"
+          ref="loadMoreSentinel"
+          class="flex items-center justify-center gap-2 py-5 text-xs text-muted-foreground tabular-nums"
+        >
+          <template v-if="loadingMore">
+            <Loader2 :size="14" class="animate-spin" />
+            <span>正在加载更多…</span>
+          </template>
+          <template v-else-if="hasMoreNodes">
+            <Button variant="outline" size="sm" @click="loadMoreNodes">加载更多（已加载 {{ nodes.length }} / {{ total }} 项）</Button>
+          </template>
+          <span v-else-if="total > 100">已全部加载（共 {{ total }} 项）</span>
+        </div>
       </section>
 
       <footer v-if="mode === 'files' || mode === 'favorites'" class="drive-pagination">
-        <span class="mr-auto text-xs text-muted-foreground tabular-nums">共 {{ total }} 项</span>
-        <Button variant="outline" size="sm" :disabled="page <= 1" @click="page--">上一页</Button>
-        <span class="tabular-nums">第 {{ page }} / {{ Math.max(1, Math.ceil(total / 100)) }} 页</span>
-        <Button variant="outline" size="sm" :disabled="page * 100 >= total" @click="page++">下一页</Button>
+        <span class="mr-auto text-xs text-muted-foreground tabular-nums">已加载 {{ nodes.length }} / 共 {{ total }} 项</span>
       </footer>
     </main>
 

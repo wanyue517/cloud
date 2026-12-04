@@ -93,6 +93,7 @@ cloud:
     upload-temp: ${CLOUD_UPLOAD_TEMP:data/uploads}
     preview-root: ${CLOUD_PREVIEW_ROOT:data/previews}
     worker-tmp: ${CLOUD_WORKER_TMP:data/worker-tmp}
+    cache-max-bytes: ${CLOUD_STORAGE_CACHE_MAX_BYTES:536870912}
     s3-upload-timeout: ${CLOUD_S3_UPLOAD_TIMEOUT:PT30M}
   preview:
     progressive-enabled: ${CLOUD_PREVIEW_PROGRESSIVE_ENABLED:true}

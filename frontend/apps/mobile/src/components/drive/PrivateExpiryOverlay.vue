@@ -7,21 +7,11 @@ import { mobileDriveApi } from '@/api/drive'
 import IosButton from '@/components/ios/IosButton.vue'
 import { useOverlayLock } from '@/lib/overlay'
 import { loadSecurityLockPrefs, checkBiometricAvailability } from '@/native/biometric'
-import { supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
+import { isVaultBiometricEnrolled, supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ unlocked: []; leave: [] }>()
 const VAULT_UNLOCK_METHOD_KEY = 'cloudlane:vault-unlock-method'
-const IDLE_LOCK_OPTIONS = [
-  { value: 1, label: '1 分钟' },
-  { value: 3, label: '3 分钟' },
-  { value: 5, label: '5 分钟' },
-  { value: 10, label: '10 分钟' },
-  { value: 15, label: '15 分钟' },
-  { value: 30, label: '30 分钟' },
-  { value: 60, label: '1 小时' },
-  { value: 120, label: '2 小时' },
-] as const
 function loadPreferredMethod(): 'biometric' | 'password' {
   try {
     return localStorage.getItem(VAULT_UNLOCK_METHOD_KEY) === 'password' ? 'password' : 'biometric'
@@ -34,7 +24,6 @@ function savePreferredMethod(method: 'biometric' | 'password') {
   try { localStorage.setItem(VAULT_UNLOCK_METHOD_KEY, method) } catch { /* ignore */ }
 }
 const password = ref('')
-const minutes = ref(15)
 const busy = ref(false)
 const error = ref('')
 const panel = ref<HTMLElement>()
@@ -54,7 +43,13 @@ watch(() => props.open, async opened => {
   if (!opened) { release(); return }
   biometricAvailable.value = false
   if (supportsVaultBiometric() && loadSecurityLockPrefs().biometricVaultEnabled) {
-    void checkBiometricAvailability().then(info => { if (generation === current) biometricAvailable.value = info.available })
+    void checkBiometricAvailability().then(info => {
+      if (generation !== current || !props.open) return
+      biometricAvailable.value = info.available
+      if (info.available && isVaultBiometricEnrolled() && preferredMethod.value === 'biometric') {
+        void unlock(true)
+      }
+    })
   }
   app = document.getElementById('app')
   if (app) { previousInert = app.inert; app.inert = true }
@@ -67,9 +62,10 @@ async function unlock(biometric = false) {
   const current = generation
   busy.value = true; error.value = ''
   try {
-    const result = biometric ? await unlockVaultWithBiometric(minutes.value) : await unlockVaultWithPassword(password.value, minutes.value)
+    const idleMinutes = loadSecurityLockPrefs().vaultIdleMinutes
+    const result = biometric ? await unlockVaultWithBiometric(idleMinutes) : await unlockVaultWithPassword(password.value, idleMinutes)
     if (current !== generation || !props.open) { void mobileDriveApi.lockCurrentPrivateSession(result.privateToken).catch(() => {}); return }
-    savePreferredMethod(biometric ? 'biometric' : 'password')
+    savePreferredMethod(biometric || isVaultBiometricEnrolled() ? 'biometric' : 'password')
     setVaultToken(result.privateToken, { expiresAt: result.expiresAt, idleMinutes: result.idleMinutes })
     password.value = ''
     emit('unlocked')
@@ -96,11 +92,6 @@ function trap(event: KeyboardEvent) {
         </div>
         <label v-if="activeMethod === 'password'" class="grid gap-1.5 text-sm">登录密码
           <input v-model="password" type="password" autocomplete="current-password" class="h-11 rounded-xl border border-input bg-background px-3 text-base" :disabled="busy" />
-        </label>
-        <label class="grid gap-1.5 text-sm">空闲自动锁定
-          <select v-model.number="minutes" class="h-11 rounded-xl border border-input bg-background px-3 text-sm" :disabled="busy">
-            <option v-for="opt in IDLE_LOCK_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-          </select>
         </label>
         <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
         <IosButton v-if="activeMethod === 'biometric'" block type="primary" :loading="busy" @click="unlock(true)">使用面容 ID 解锁</IosButton>

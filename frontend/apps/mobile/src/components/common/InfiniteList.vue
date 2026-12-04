@@ -52,7 +52,7 @@ onMounted(() => {
       visible = entries.some((e) => e.isIntersecting)
       if (visible && armed) load()
     },
-    { rootMargin: '120px' },
+    { rootMargin: '280px' },
   )
   if (sentinel.value) observer.observe(sentinel.value)
   window.addEventListener('scroll', scroll, { passive: true, capture: true })

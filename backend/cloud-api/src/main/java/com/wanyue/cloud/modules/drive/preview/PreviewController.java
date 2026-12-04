@@ -289,7 +289,8 @@ public class PreviewController {
                 : new StorageRouterService.PlaybackPolicy("PROXY", "");
         String policy = playbackPolicy.mode();
         boolean directAllowed = "DIRECT".equals(policy) || "AUTO".equals(policy);
-        // 优先返回 R2 上的轻量 faststart 预览副本（零服务器带宽、1 秒秒开），除非用户显式选择「原画」
+        // 优先返回 R2/S3 上的轻量 faststart 预览副本（零服务器带宽、秒开），除非用户显式选择「原画」
+        // 远程对象存储（R2/OSS/COS/S3）始终直连源站，禁止前端超时后自动回退到应用服务器 PROXY 拖垮带宽。
         if (privateSessionId == null && video && !preferOriginal && !forceProxy && directAllowed
                 && ("ORIGINAL".equals(normalizedAsset) || "VIDEO_MP4".equals(normalizedAsset))) {
             var remotePreview = assetService.findReadyRemoteVideo(resolvedVersion);
@@ -297,7 +298,7 @@ public class PreviewController {
                 try {
                     var ref = remotePreview.get();
                     String url = storage.signedReadUrl(ref.profileId(), ref.storageKey(), (int) ttlSeconds, true, "video/mp4");
-                    return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, "AUTO".equals(policy), "VIDEO_MP4"));
+                    return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, false, "VIDEO_MP4"));
                 } catch (RuntimeException ignored) {
                     // Fall through to original stream
                 }
@@ -310,7 +311,7 @@ public class PreviewController {
                 String contentType = MediaStreamController.resolveMediaType(source.mimeType(), source.name()).toString();
                 String url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true, contentType);
                 if (url == null) url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true);
-                return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, "AUTO".equals(policy)));
+                return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, false));
             } catch (RuntimeException e) {
                 if (!"AUTO".equals(policy)) throw e;
             }

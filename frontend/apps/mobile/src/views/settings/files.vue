@@ -6,6 +6,7 @@ import IosStepper from '@/components/ios/IosStepper.vue'
 import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { accountApi, type SpaceSummary } from '@/api/account'
+import { loadSortConfig, saveFileViewMode, saveSortConfig, type FileViewMode, type SortField } from '@/lib/file-actions'
 import { MobileShell } from '@/components/common'
 
 const loading = ref(true)
@@ -58,9 +59,16 @@ async function savePreferences() {
     prefs.fileView = updated.fileView || prefs.fileView
     prefs.fileSort = updated.fileSort || prefs.fileSort
     prefs.defaultSpaceId = updated.defaultSpaceId || prefs.defaultSpaceId
+    const nextView: FileViewMode = prefs.fileView === 'grid' ? 'grid' : 'list'
+    const nextSort: SortField =
+      prefs.fileSort === 'name' || prefs.fileSort === 'size' || prefs.fileSort === 'updatedAt'
+        ? prefs.fileSort
+        : 'updatedAt'
+    saveFileViewMode(nextView)
+    saveSortConfig({ field: nextSort, order: loadSortConfig().order })
     try {
-      localStorage.setItem('cloudlane.view', prefs.fileView)
-      localStorage.setItem('cloudlane.sort', prefs.fileSort)
+      localStorage.setItem('cloudlane.view', nextView)
+      localStorage.setItem('cloudlane.sort', nextSort)
     } catch { /* ignore */ }
     toast.success('文件偏好已保存')
   } catch (err) {

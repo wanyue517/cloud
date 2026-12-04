@@ -48,7 +48,7 @@ class MediaPlaybackControllerTest {
         var result = controller().createStreamTicket(auth, 2, 3, null, "ORIGINAL", false).getData();
         assertEquals("DIRECT", result.mode());
         assertNull(result.ticket());
-        assertTrue(result.proxyFallbackAllowed());
+        assertFalse(result.proxyFallbackAllowed());
         assertEquals("https://storage.invalid/signed-video", result.streamUrl());
         when(probes.getOrRequest(source)).thenReturn(new PreviewModels.VideoProbe("", "", "", 0, 0, 0, 0, "UNKNOWN", "queued", "PENDING"));
         assertEquals("PENDING", controller().videoProbe(auth, 2, 3, null).getData().status());
@@ -104,7 +104,7 @@ class MediaPlaybackControllerTest {
         assertEquals("DIRECT", result.mode());
 
         assertNull(result.ticket());
-        assertTrue(result.proxyFallbackAllowed());
+        assertFalse(result.proxyFallbackAllowed());
         verify(storage).signedReadUrl(9, source.storageKey(), 1800, true);
     }
 

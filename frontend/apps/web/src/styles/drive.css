@@ -1302,7 +1302,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.preview-dialog img {
+.preview-dialog img:not(.video-poster-img) {
   max-height: calc(100% - 80px);
   object-fit: contain;
   padding: 20px;

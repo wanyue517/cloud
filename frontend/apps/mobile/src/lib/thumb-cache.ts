@@ -360,8 +360,10 @@ export function createThumbLruCache(
       inflight.clear()
       totalBytes = 0
       for (const listener of clearListeners) listener()
-      if (persistentStore) void persistentStore.clear()
-      void clearPersistentCache()
+      if (persistentStore) {
+        void persistentStore.clear()
+        void clearPersistentCache()
+      }
     },
     stats(): ThumbCacheStats {
       return { count: entries.size, bytes: totalBytes, maxEntries }
@@ -372,6 +374,9 @@ export function createThumbLruCache(
 // Keep enough compressed thumbnails for several album pages in memory, backed by a
 // bounded 64 MiB / 800-entry IndexedDB LRU cache on disk to avoid duplicate fetches.
 export const mobileThumbCache = createThumbLruCache(360, undefined, 24 * 1024 * 1024, defaultPersistentThumbStore)
+
+// 私密空间专用纯内存缩略图缓存（绝不写入 IndexedDB / Cache Storage，锁定或离开即清空）
+export const privateThumbCache = createThumbLruCache(160, undefined, 16 * 1024 * 1024, undefined)
 
 type ThumbIdentity = { spaceId: string; id: string; currentVersionId?: string | null; revision?: number }
 export function thumbnailIdentity(node: ThumbIdentity) {
@@ -385,9 +390,10 @@ export function thumbnailCacheKey(node: ThumbIdentity, width: number) {
 export function thumbnailCandidateKeys(node: ThumbIdentity, preferredWidth = 480) {
   return [...new Set([preferredWidth, 480, 240, 640].map(width => thumbnailCacheKey(node, width)))]
 }
-export function acquireCachedNodeThumbnail(node: ThumbIdentity, preferredWidth: number) {
+export function acquireCachedNodeThumbnail(node: ThumbIdentity, preferredWidth: number, ephemeral = false) {
+  const cache = ephemeral ? privateThumbCache : mobileThumbCache
   for (const key of thumbnailCandidateKeys(node, preferredWidth)) {
-    const lease = mobileThumbCache.acquire(key)
+    const lease = cache.acquire(key)
     if (lease) return lease
   }
   return null

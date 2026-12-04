@@ -10,7 +10,7 @@ import { onPrivateSessionChange, trackPrivateSpace } from '@repo/session/private
 import { downloadNode } from '@/lib/download-node'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import {
-  ChevronDown,
+  ArrowUpDown,
   ChevronRight,
   Eye,
   Fingerprint,
@@ -30,6 +30,7 @@ import {
   hasVaultToken,
   setVaultToken,
 } from '@repo/session/request'
+import { accountApi } from '@/api/account'
 import {
   mobileDriveApi,
   type DriveNode,
@@ -37,10 +38,20 @@ import {
   type PrivateNodeItem,
   type PrivateSpaceItem,
 } from '@/api/drive'
-import { handleVaultLockedError } from '@/lib/private-vault'
-import { supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
 import {
-   checkBiometricAvailability,
+  loadFileViewMode,
+  loadSortConfig,
+  saveFileViewMode,
+  saveSortConfig,
+  type FileViewMode,
+  type SortConfig,
+} from '@/lib/file-actions'
+import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
+import { handleVaultLockedError } from '@/lib/private-vault'
+import { privateThumbCache, supportsFileThumbnail, thumbnailCacheKey } from '@/lib/thumb-cache'
+import { isVaultBiometricEnrolled, supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
+import {
+  checkBiometricAvailability,
   loadSecurityLockPrefs,
   mobileCapabilities,
   onAppStateChange,
@@ -48,7 +59,7 @@ import {
 } from '@/native'
 import { fetchSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted, pauseUploadTask, uploadState } from '@/stores/uploads'
-import { ActionSheet, BottomSheet, EmptyState, MobileShell, type MobileActionItem } from '@/components/common'
+import { ActionSheet, BottomSheet, EmptyState, InfiniteList, MobileShell, type MobileActionItem } from '@/components/common'
 import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import VersionsSheet from '@/components/drive/VersionsSheet.vue'
@@ -56,6 +67,7 @@ import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
+import SortSheet from '@/components/drive/SortSheet.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type VaultTab = 'spaces' | 'hidden'
@@ -67,7 +79,6 @@ const unlocked = ref(false)
 const checkingSession = ref(hasVaultToken())
 const sessionError = ref('')
 const password = ref('')
-const idleMinutes = ref(15)
 const unlocking = ref(false)
 const unlockError = ref('')
 const biometricInfo = ref<BiometricAvailability>({
@@ -76,18 +87,9 @@ const biometricInfo = ref<BiometricAvailability>({
   label: '不支持',
 })
 const biometricVaultEnabled = ref(loadSecurityLockPrefs().biometricVaultEnabled)
+let autoBiometricTriggered = false
 
 const VAULT_UNLOCK_METHOD_KEY = 'cloudlane:vault-unlock-method'
-const IDLE_LOCK_OPTIONS = [
-  { value: 1, label: '1 分钟' },
-  { value: 3, label: '3 分钟' },
-  { value: 5, label: '5 分钟' },
-  { value: 10, label: '10 分钟' },
-  { value: 15, label: '15 分钟' },
-  { value: 30, label: '30 分钟' },
-  { value: 60, label: '1 小时' },
-  { value: 120, label: '2 小时' },
-] as const
 
 function loadPreferredUnlockMethod(): 'biometric' | 'password' {
   try {
@@ -98,7 +100,9 @@ function loadPreferredUnlockMethod(): 'biometric' | 'password' {
 }
 
 const preferredUnlockMethod = ref<'biometric' | 'password'>(loadPreferredUnlockMethod())
-const canUseBiometric = computed(() => biometricInfo.value.available && biometricVaultEnabled.value && supportsVaultBiometric())
+const canUseBiometric = computed(() =>
+  biometricInfo.value.available && biometricVaultEnabled.value && supportsVaultBiometric() && isVaultBiometricEnrolled(),
+)
 const activeUnlockMode = computed<'biometric' | 'password'>(() =>
   canUseBiometric.value && preferredUnlockMethod.value === 'biometric' ? 'biometric' : 'password',
 )
@@ -115,12 +119,13 @@ async function handleBiometricVaultCheck() {
   unlocking.value = true
   unlockError.value = ''
   try {
-    const res = await unlockVaultWithBiometric(idleMinutes.value)
+    const idleMinutes = loadSecurityLockPrefs().vaultIdleMinutes
+    const res = await unlockVaultWithBiometric(idleMinutes)
     if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
     switchUnlockMethod('biometric')
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     await loadOverview()
-  } catch (err) { if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '请先使用密码完成一次面容授权') }
+  } catch (err) { if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '请先使用密码完成一次验证') }
   finally { unlocking.value = false }
 }
 
@@ -129,13 +134,66 @@ const loadingOverview = ref(false)
 const privateSpaces = ref<PrivateSpaceItem[]>([])
 const hiddenItems = ref<PrivateNodeItem[]>([])
 
-// Active private space browsing
+// Active private space browsing (aligned with global file view & sort preferences)
 const activeSpace = ref<PrivateSpaceItem | null>(null)
 const currentFolderId = ref('0')
 const folderTrail = ref<{ id: string; name: string }[]>([])
 const spaceNodes = ref<DriveNode[]>([])
 const loadingNodes = ref(false)
-const privateViewMode = ref<'list' | 'grid'>('list')
+const loadingMoreNodes = ref(false)
+const loadMoreNodesError = ref(false)
+const privatePage = ref(1)
+const privateHasMore = ref(false)
+const PRIVATE_PAGE_SIZE = 60
+const privateViewMode = ref<FileViewMode>(loadFileViewMode())
+const privateSortConfig = ref<SortConfig>(loadSortConfig())
+const sortSheetOpen = ref(false)
+
+function togglePrivateViewMode() {
+  const next: FileViewMode = privateViewMode.value === 'list' ? 'grid' : 'list'
+  privateViewMode.value = next
+  saveFileViewMode(next)
+  void accountApi.updatePreferences({ fileView: next }).catch(() => undefined)
+}
+
+function onPrivateSortChange(next: SortConfig) {
+  privateSortConfig.value = next
+  saveSortConfig(next)
+  void accountApi.updatePreferences({ fileSort: next.field }).catch(() => undefined)
+  if (activeSpace.value) {
+    void loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value)
+  }
+}
+
+/** 仅在私密会话有效期间，以低并发预加载首屏媒体缩略图到纯内存缓存（绝不落盘，锁定即清空） */
+function preloadPrivateThumbnails(
+  items: Array<{ id: string; spaceId: string; name: string; nodeType: 'FILE' | 'FOLDER'; mimeType?: string; currentVersionId?: string | null; revision?: number }>,
+  seq: number,
+) {
+  if (!hasVaultToken() || !networkStatus.online) return
+  const targets = items.filter((n) => supportsFileThumbnail(n)).slice(0, 24)
+  if (targets.length === 0) return
+  const width = getMobileThumbWidth(networkPrefs, networkStatus)
+  let cursor = 0
+  const workers = Math.min(4, targets.length)
+  for (let i = 0; i < workers; i++) {
+    void (async () => {
+      while (cursor < targets.length) {
+        if (seq !== privateLoadSeq || !hasVaultToken() || !vaultViewAlive) return
+        const node = targets[cursor++]!
+        const key = thumbnailCacheKey(node, width)
+        if (privateThumbCache.get(key)) continue
+        try {
+          await privateThumbCache.getOrFetch(key, () =>
+            mobileDriveApi.thumbnail(node.spaceId, node.id, width, node.currentVersionId ?? undefined),
+          )
+        } catch {
+          // ignore individual thumbnail prefetch error
+        }
+      }
+    })()
+  }
+}
 
 // Create private space / folder / upload / preview
 const createSpaceOpen = ref(false)
@@ -303,6 +361,7 @@ const privateOnlySpaces = computed(() => privateSpaces.value.filter(s => s.priva
 function wipeAllPrivateMemory(pauseUploads = true) {
   privateLoadSeq++
   clearPress()
+  privateThumbCache.clear()
   if (pauseUploads) {
     const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
     for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
@@ -350,6 +409,7 @@ async function loadOverview() {
     hiddenItems.value = res.items
     unlocked.value = true
     expiryOpen.value = false
+    preloadPrivateThumbnails(res.items, seq)
   } catch (err) {
     if (seq !== privateLoadSeq || !vaultViewAlive) return
     if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
@@ -360,30 +420,50 @@ async function loadOverview() {
   }
 }
 
-async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0') {
-  const seq = ++privateLoadSeq
+async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0', append = false) {
+  const seq = append ? privateLoadSeq : ++privateLoadSeq
   if (!hasVaultToken()) return
   activeSpace.value = space
   currentFolderId.value = folderId
-  loadingNodes.value = true
+  const nextPage = append ? privatePage.value + 1 : 1
+  if (append) loadingMoreNodes.value = true
+  else loadingNodes.value = true
   try {
     const res = await mobileDriveApi.nodes(space.id, {
       parentId: folderId,
-      page: 1,
-      pageSize: 100,
+      page: nextPage,
+      pageSize: PRIVATE_PAGE_SIZE,
+      sort: privateSortConfig.value.field,
+      order: privateSortConfig.value.order,
       hidden: true,
     })
     if (seq !== privateLoadSeq || !hasVaultToken()) return
-    spaceNodes.value = res.items
+    privatePage.value = nextPage
+    spaceNodes.value = append ? [...spaceNodes.value, ...res.items] : res.items
+    privateHasMore.value = spaceNodes.value.length < res.total && res.items.length >= PRIVATE_PAGE_SIZE
+    preloadPrivateThumbnails(res.items, seq)
   } catch (err) {
     if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
+    if (append) loadMoreNodesError.value = true
     showToast(normalizeErrorMessage(err, '加载私密目录失败'))
   } finally {
     loadingNodes.value = false
+    loadingMoreNodes.value = false
   }
 }
 
+async function onLoadMorePrivateNodes() {
+  if (!activeSpace.value || !privateHasMore.value || loadingNodes.value) {
+    loadingMoreNodes.value = false
+    return
+  }
+  loadMoreNodesError.value = false
+  await loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value, true)
+}
+
 onMounted(() => {
+  privateViewMode.value = loadFileViewMode()
+  privateSortConfig.value = loadSortConfig()
   unsubVault = onPrivateSessionChange(event => {
     if (event.scope || !['lock','expired'].includes(event.reason)) return
     if (unlocked.value) expiryOpen.value = true
@@ -401,7 +481,23 @@ onMounted(() => {
   })
   if (mobileCapabilities.biometricLock) {
     void checkBiometricAvailability().then(info => {
+      if (!vaultViewAlive) return
       biometricInfo.value = info
+      biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
+      // 首次密码验证完成面容授权后，后续进入私密空间自动触发面容识别
+      if (
+        !autoBiometricTriggered &&
+        !unlocked.value &&
+        !hasVaultToken() &&
+        info.available &&
+        biometricVaultEnabled.value &&
+        supportsVaultBiometric() &&
+        isVaultBiometricEnrolled() &&
+        preferredUnlockMethod.value === 'biometric'
+      ) {
+        autoBiometricTriggered = true
+        void handleBiometricVaultCheck()
+      }
     })
   }
 })
@@ -426,9 +522,11 @@ async function handleUnlock() {
   unlocking.value = true
   unlockError.value = ''
   try {
-    const res = await unlockVaultWithPassword(password.value, idleMinutes.value)
+    const idleMinutes = loadSecurityLockPrefs().vaultIdleMinutes
+    const res = await unlockVaultWithPassword(password.value, idleMinutes)
     if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
-    switchUnlockMethod('password')
+    biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
+    switchUnlockMethod(isVaultBiometricEnrolled() ? 'biometric' : 'password')
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     password.value = ''
     await loadOverview()
@@ -646,23 +744,6 @@ function formatGridDate(iso?: string): string {
         </div>
         <p v-if="unlockError" class="text-xs text-destructive text-center">{{ unlockError }}</p>
 
-        <div class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-          <label for="vault-idle-lock-select" class="shrink-0">空闲自动锁定</label>
-          <div class="relative inline-flex items-center">
-            <select
-              id="vault-idle-lock-select"
-              v-model.number="idleMinutes"
-              class="appearance-none rounded-xl border border-border bg-background pl-3 pr-7 py-1.5 text-xs font-medium text-foreground focus:outline-none"
-              :disabled="unlocking"
-            >
-              <option v-for="opt in IDLE_LOCK_OPTIONS" :key="opt.value" :value="opt.value">
-                {{ opt.label }}
-              </option>
-            </select>
-            <ChevronDown :size="14" class="pointer-events-none absolute right-2 text-muted-foreground" />
-          </div>
-        </div>
-
         <div class="space-y-2.5 pt-0.5">
           <IosButton
             v-if="activeUnlockMode === 'biometric'"
@@ -737,8 +818,16 @@ function formatGridDate(iso?: string): string {
           <button
             type="button"
             class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+            aria-label="排序方式"
+            @click="sortSheetOpen = true"
+          >
+            <ArrowUpDown :size="18" />
+          </button>
+          <button
+            type="button"
+            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
             :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
-            @click="privateViewMode = privateViewMode === 'list' ? 'grid' : 'list'"
+            @click="togglePrivateViewMode"
           >
             <LayoutGrid v-if="privateViewMode === 'list'" :size="20" />
             <List v-else :size="20" />
@@ -767,7 +856,15 @@ function formatGridDate(iso?: string): string {
       <div class="flex-1 m-page pt-2" :class="spaceNodes.length > 0 ? 'pb-16' : 'pb-4'">
         <DirectoryLoading v-if="loadingNodes && spaceNodes.length === 0" />
         <EmptyState v-else-if="!loadingNodes && spaceNodes.length === 0 && currentFolderId === '0'" class="!py-6" title="当前私密目录为空" />
-        <Transition v-else name="m-fade" mode="out-in">
+        <InfiniteList
+          v-else
+          v-model:loading="loadingMoreNodes"
+          v-model:error="loadMoreNodesError"
+          :finished="!privateHasMore"
+          :finished-text="spaceNodes.length >= PRIVATE_PAGE_SIZE ? `已全部加载（共 ${spaceNodes.length} 项）` : ''"
+          @load="onLoadMorePrivateNodes"
+        >
+        <Transition name="m-fade" mode="out-in">
           <!-- 列表模式（与文件管理列表视图完全对齐） -->
           <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3" :class="{ 'm-dir-switching': loadingNodes }">
             <div class="ios-file-list m-record-group divide-y divide-border mt-1">
@@ -868,7 +965,14 @@ function formatGridDate(iso?: string): string {
             <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" class="!py-6" title="当前私密目录为空" />
           </div>
         </Transition>
+        </InfiniteList>
       </div>
+
+      <SortSheet
+        v-model:open="sortSheetOpen"
+        :model-value="privateSortConfig"
+        @update:model-value="onPrivateSortChange"
+      />
 
       <RenameDialogSheet
         v-model:open="createFolderOpen"

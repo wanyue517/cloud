@@ -173,6 +173,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         let startPosition = max(0.0, call.getDouble("startPosition") ?? 0.0)
         let requestedRate = call.getFloat("playbackRate") ?? 1.0
         let safeRate: Float = (requestedRate.isFinite && requestedRate > 0 && requestedRate <= 4.0) ? requestedRate : 1.0
+        let rawMime = call.getString("mimeType")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         DispatchQueue.main.async {
             guard self.videoCall == nil,
                   let controller = self.bridge?.viewController,
@@ -183,12 +184,19 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             self.videoCall = call
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
             try? AVAudioSession.sharedInstance().setActive(true)
-            let asset = AVURLAsset(url: url)
+            var assetOptions: [String: Any] = [:]
+            if !rawMime.isEmpty {
+                // R2/S3 对象路径无扩展名时，显式告知 AVFoundation 容器 MIME 类型（如 video/quicktime / video/mp4）
+                assetOptions["AVURLAssetOutOfBandMIMETypeKey"] = rawMime
+            }
+            let asset = AVURLAsset(url: url, options: assetOptions.isEmpty ? nil : assetOptions)
             let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 10
             let player = AVPlayer(playerItem: item)
             player.automaticallyWaitsToMinimizeStalling = true
             let playerVC = CloudlaneVideoPlayerController()
             playerVC.player = player
+            playerVC.requestedRate = safeRate
             playerVC.allowsPictureInPicturePlayback = true
             playerVC.modalPresentationStyle = .fullScreen
             playerVC.onFinish = { [weak self] result in
@@ -203,10 +211,10 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                 if startPosition > 0.5 {
                     let target = CMTime(seconds: startPosition, preferredTimescale: 600)
                     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                        player.playImmediately(atRate: safeRate)
+                        player.play()
                     }
                 } else {
-                    player.playImmediately(atRate: safeRate)
+                    player.play()
                 }
             }
         }
@@ -1034,6 +1042,7 @@ final class ManualUploadLease {
 
 private final class CloudlaneVideoPlayerController: AVPlayerViewController {
     var onFinish: (([String: Any]) -> Void)?
+    var requestedRate: Float = 1.0
     private var finished = false
     private var didReachEnd = false
     private var playbackErrorMessage: String?
@@ -1063,9 +1072,17 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
                 }
             }
             statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
-                if observed.status == .failed {
+                if observed.status == .readyToPlay {
                     DispatchQueue.main.async {
-                        self?.playbackErrorMessage = observed.error?.localizedDescription ?? "原生播放器无法解码该视频"
+                        guard let self = self, let player = self.player else { return }
+                        if self.requestedRate != 1.0 && player.timeControlStatus != .paused {
+                            player.rate = self.requestedRate
+                        }
+                    }
+                } else if observed.status == .failed {
+                    DispatchQueue.main.async {
+                        let logComment = observed.errorLog()?.events.last?.errorComment
+                        self?.playbackErrorMessage = observed.error?.localizedDescription ?? logComment ?? "原生播放器无法加载该视频"
                         if self?.presentingViewController != nil && self?.isBeingDismissed == false {
                             self?.dismiss(animated: true)
                         }

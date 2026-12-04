@@ -4,7 +4,7 @@ import { onMounted, reactive, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog } from '@/lib/feedback'
-import { ChevronRight, Eye, EyeOff, Fingerprint, KeyRound, Monitor, RefreshCw, Shield, Trash2 } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Clock, Eye, EyeOff, Fingerprint, KeyRound, Monitor, RefreshCw, Shield, Trash2 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
@@ -14,6 +14,7 @@ import {
   loadSecurityLockPrefs,
   mobileCapabilities,
   saveSecurityLockPrefs,
+  VAULT_IDLE_LOCK_OPTIONS,
   type BiometricAvailability,
 } from '@/native'
 import { supportsVaultBiometric, revokeVaultEnrollment } from '@/native/vault-biometric'
@@ -41,11 +42,21 @@ const lockPrefs = reactive(loadSecurityLockPrefs())
 
 function updateLockPref(key: 'biometricVaultEnabled' | 'appStartupLockEnabled' | 'backgroundBlurEnabled', val: boolean) {
   lockPrefs[key] = val
-  saveSecurityLockPrefs({ [key]: val })
   if (key === 'biometricVaultEnabled') {
-    if (val) toast.success('已开启，下一次密码解锁时授权面容凭证')
+    lockPrefs.biometricVaultOptOut = !val
+    saveSecurityLockPrefs({ biometricVaultEnabled: val, biometricVaultOptOut: !val })
+    if (val) toast.success('已开启，下一次密码解锁时自动授权面容凭证')
     else void revokeVaultEnrollment().then(() => toast.success('已关闭面容解锁')).catch(() => toast.error('撤销凭证未完全成功，请检查网络'))
-  } else toast.success('安全锁设置已保存')
+  } else {
+    saveSecurityLockPrefs({ [key]: val })
+    toast.success('安全锁设置已保存')
+  }
+}
+
+function updateVaultIdleMinutes(minutes: number) {
+  lockPrefs.vaultIdleMinutes = minutes
+  saveSecurityLockPrefs({ vaultIdleMinutes: minutes })
+  toast.success('私密空间空闲锁定时间已保存')
 }
 
 async function loadSessions() {
@@ -190,6 +201,33 @@ function clientBadge(clientType: string): string {
             size="20px"
             @update:model-value="v => updateLockPref('biometricVaultEnabled', Boolean(v))"
           />
+        </div>
+      </section>
+
+      <section class="m-panel space-y-3.5">
+        <div class="flex items-center gap-2">
+          <Clock :size="16" class="text-primary" />
+          <h2 class="text-sm font-semibold text-foreground">私密空间锁定策略</h2>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 py-1">
+          <div class="min-w-0">
+            <label for="settings-vault-idle-select" class="text-sm font-medium text-foreground">空闲自动锁定</label>
+            <p class="text-xs text-muted-foreground">进入私密空间后，无操作超过设定时长将自动锁定</p>
+          </div>
+          <div class="relative inline-flex items-center shrink-0">
+            <select
+              id="settings-vault-idle-select"
+              :value="lockPrefs.vaultIdleMinutes"
+              class="appearance-none rounded-xl border border-border bg-background pl-3 pr-7 py-1.5 text-xs font-medium text-foreground focus:outline-none"
+              @change="updateVaultIdleMinutes(Number(($event.target as HTMLSelectElement).value))"
+            >
+              <option v-for="opt in VAULT_IDLE_LOCK_OPTIONS" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+            <ChevronDown :size="14" class="pointer-events-none absolute right-2 text-muted-foreground" />
+          </div>
         </div>
       </section>
 

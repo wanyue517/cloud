@@ -9,7 +9,7 @@ import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
 import { groupTimelineByDate, type TimelineMediaItem } from '@/lib/timeline'
-import { DirectoryLoading, EmptyState, ErrorState, MobileShell } from '@/components/common'
+import { DirectoryLoading, EmptyState, ErrorState, InfiniteList, MobileShell } from '@/components/common'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
@@ -19,12 +19,14 @@ const route = useRoute()
 const savedFilter = pageScrollMemory.view('/photos')?.filter
 const filter = ref<FilterKind>(savedFilter === 'IMAGE' || savedFilter === 'VIDEO' ? savedFilter : 'ALL')
 let timelineSeq = 0
+let timelineFetchingMore = false
 const items = ref<TimelineMediaItem[]>([])
 const total = ref(0)
 const page = ref(1)
 const hasMore = ref(false)
 const loading = ref(true)
 const loadingMore = ref(false)
+const loadMoreError = ref(false)
 const errorText = ref('')
 
 // Preview & multi-select
@@ -64,7 +66,8 @@ function toDriveNode(item: TimelineMediaItem): DriveNode {
 }
 
 async function loadTimeline(reset = true, restoring = false) {
-  if (!reset && (!hasMore.value || loadingMore.value || loading.value)) return
+  if (!reset && (!hasMore.value || timelineFetchingMore || loading.value)) return
+  if (!reset) timelineFetchingMore = true
   const seq = ++timelineSeq
   const kind = filter.value
   const depth = restoring ? pageScrollMemory.depth('photos:' + kind) : reset && items.value.length ? Math.max(1, page.value) : 1
@@ -99,10 +102,26 @@ async function loadTimeline(reset = true, restoring = false) {
       page.value = 1
       hasMore.value = false
       errorText.value = normalizeErrorMessage(err, '加载云端相册失败')
-    } else showToast(normalizeErrorMessage(err, reset ? '刷新相册失败' : '加载更多照片失败'))
+    } else {
+      if (!reset) loadMoreError.value = true
+      showToast(normalizeErrorMessage(err, reset ? '刷新相册失败' : '加载更多照片失败'))
+    }
   } finally {
-    if (seq === timelineSeq) { loading.value = false; loadingMore.value = false }
+    if (seq === timelineSeq) {
+      loading.value = false
+      loadingMore.value = false
+      timelineFetchingMore = false
+    }
   }
+}
+
+async function onLoadMorePhotos() {
+  if (!hasMore.value || loading.value) {
+    loadingMore.value = false
+    return
+  }
+  loadMoreError.value = false
+  await loadTimeline(false)
 }
 
 function setFilter(next: FilterKind) {
@@ -263,7 +282,15 @@ onMounted(() => {
         description="上传的照片与视频会按拍摄时间自动归档在这里（私密空间与隐藏项不会出现）"
       />
 
-      <div v-else class="space-y-5">
+      <InfiniteList
+        v-else
+        v-model:loading="loadingMore"
+        v-model:error="loadMoreError"
+        :finished="!hasMore"
+        :finished-text="total > 60 ? `已全部加载（共 ${total} 项）` : ''"
+        @load="onLoadMorePhotos"
+      >
+      <div class="space-y-5">
         <section
           v-for="group in dateGroups"
           :id="`timeline-group-${group.date}`"
@@ -324,18 +351,8 @@ onMounted(() => {
             </button>
           </div>
         </section>
-
-        <div v-if="hasMore" class="pt-3 pb-2 text-center">
-          <button
-            type="button"
-            class="rounded-full border border-border bg-card px-5 py-2 text-xs font-medium text-foreground active:bg-accent"
-            :disabled="loadingMore"
-            @click="loadTimeline(false)"
-          >
-            {{ loadingMore ? '加载中…' : '加载更早的照片' }}
-          </button>
-        </div>
       </div>
+      </InfiniteList>
 
     </div>
 

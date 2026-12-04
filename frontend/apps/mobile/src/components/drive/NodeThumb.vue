@@ -31,7 +31,7 @@ import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
 import folderFilledIllustration from '@/assets/illustrations/folder-filled.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
-import { acquireCachedNodeThumbnail, mobileThumbCache, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
+import { acquireCachedNodeThumbnail, mobileThumbCache, privateThumbCache, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
 
 export interface ThumbNodeLike {
   id: string
@@ -78,8 +78,8 @@ function releaseDisplayed() {
   revokeEphemeralUrl()
 }
 function showCached() {
-  if (props.publicShare || props.ephemeral || !supportsFileThumbnail(props.node)) return false
-  const cached = acquireCachedNodeThumbnail(props.node, getMobileThumbWidth(networkPrefs, networkStatus))
+  if (props.publicShare || !supportsFileThumbnail(props.node)) return false
+  const cached = acquireCachedNodeThumbnail(props.node, getMobileThumbWidth(networkPrefs, networkStatus), props.ephemeral)
   if (!cached) return false
   releaseDisplayed()
   lease = cached
@@ -148,9 +148,9 @@ async function loadThumb() {
   if (!canThumb.value || !visible.value) return
   const sequence = ++loadSequence
   const width = getMobileThumbWidth(networkPrefs, networkStatus)
-  if (props.ephemeral || props.publicShare) {
+  if (props.publicShare) {
     try {
-      const blob = props.publicShare ? await props.loadPublicThumbnail?.(width) : await fetchThumbnail(width)
+      const blob = await props.loadPublicThumbnail?.(width)
       if (!disposed && sequence === loadSequence && blob && blob.size > 0) {
         revokeEphemeralUrl()
         ephemeralObjectUrl = URL.createObjectURL(blob)
@@ -165,9 +165,10 @@ async function loadThumb() {
   const node = { ...props.node }
   const requestedIdentity = identity.value
   const key = thumbnailCacheKey(node, width)
-  const url = await mobileThumbCache.getOrFetch(key, () => fetchThumbnail(width, node, requestedIdentity))
+  const cache = props.ephemeral ? privateThumbCache : mobileThumbCache
+  const url = await cache.getOrFetch(key, () => fetchThumbnail(width, node, requestedIdentity))
   if (disposed || sequence !== loadSequence || !url) return
-  const acquired = mobileThumbCache.acquire(key)
+  const acquired = cache.acquire(key)
   if (!acquired) return
   releaseDisplayed()
   lease = acquired
@@ -176,15 +177,17 @@ async function loadThumb() {
 
 // Restore cached bytes synchronously during setup, before the first DOM render.
 showCached()
-const unsubscribeClear = mobileThumbCache.onClear(() => {
-  if (props.ephemeral || props.publicShare) return
+const onCacheClear = () => {
   loadSequence++
   clearTimeout(thumbnailRetry)
   releaseDisplayed()
   thumbUrl.value = null
   imageReady.value = false
   fromCache.value = false
-})
+}
+const unsubscribeClear = props.publicShare
+  ? () => {}
+  : (props.ephemeral ? privateThumbCache : mobileThumbCache).onClear(onCacheClear)
 
 onMounted(() => {
   if (!canThumb.value) return

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { FolderOpen, Image as ImageIcon, Loader2, Play, RefreshCw, Sparkles } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { drive, type DriveNode, type TimelineMediaItem } from '@/api/drive'
@@ -223,6 +223,11 @@ const sentinelObserver = typeof IntersectionObserver !== 'undefined'
     }, { rootMargin: '400px 0px' })
   : null
 
+watch(sentinelRef, (el, prev) => {
+  if (prev) sentinelObserver?.unobserve(prev)
+  if (el) sentinelObserver?.observe(el)
+})
+
 async function loadTimeline(reset = true) {
   if (!reset && (!hasMore.value || loadingMore.value || loading.value)) return
   const seq = ++requestSeq
@@ -244,7 +249,8 @@ async function loadTimeline(reset = true) {
       items.value = res.items
       page.value = 1
     } else {
-      items.value = [...items.value, ...res.items]
+      const seen = new Set(items.value.map(i => `${i.spaceId}:${i.id}`))
+      items.value = [...items.value, ...res.items.filter(i => !seen.has(`${i.spaceId}:${i.id}`))]
       page.value = nextPage
     }
     total.value = res.total
@@ -256,6 +262,11 @@ async function loadTimeline(reset = true) {
     if (seq === requestSeq) {
       loading.value = false
       loadingMore.value = false
+      if (hasMore.value && sentinelRef.value && sentinelObserver) {
+        await nextTick()
+        sentinelObserver.unobserve(sentinelRef.value)
+        sentinelObserver.observe(sentinelRef.value)
+      }
     }
   }
 }
@@ -269,7 +280,6 @@ function setFilter(next: FilterKind) {
 
 onMounted(() => {
   void loadTimeline(true)
-  if (sentinelRef.value && sentinelObserver) sentinelObserver.observe(sentinelRef.value)
 })
 
 onBeforeUnmount(() => {

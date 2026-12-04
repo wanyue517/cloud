@@ -12,32 +12,52 @@ export interface BiometricAuthResult {
   message?: string
 }
 
+export const VAULT_IDLE_LOCK_OPTIONS = [
+  { value: 1, label: '1 分钟' },
+  { value: 3, label: '3 分钟' },
+  { value: 5, label: '5 分钟' },
+  { value: 10, label: '10 分钟' },
+  { value: 15, label: '15 分钟' },
+  { value: 30, label: '30 分钟' },
+  { value: 60, label: '1 小时' },
+  { value: 120, label: '2 小时' },
+] as const
+
 export interface SecurityLockPrefs {
   biometricVaultEnabled: boolean
+  biometricVaultOptOut: boolean
   appStartupLockEnabled: boolean
   backgroundBlurEnabled: boolean
+  vaultIdleMinutes: number
 }
 
 const SECURITY_LOCK_PREFS_KEY = 'cloudlane.mobile.securityLockPrefs'
 
 const DEFAULT_PREFS: SecurityLockPrefs = {
   biometricVaultEnabled: false,
+  biometricVaultOptOut: false,
   appStartupLockEnabled: false,
   backgroundBlurEnabled: true,
+  vaultIdleMinutes: 15,
 }
+
+const VALID_IDLE_MINUTES = new Set<number>(VAULT_IDLE_LOCK_OPTIONS.map((o) => o.value))
 
 export function loadSecurityLockPrefs(): SecurityLockPrefs {
   try {
     const raw = globalThis.localStorage?.getItem(SECURITY_LOCK_PREFS_KEY)
     if (!raw) return { ...DEFAULT_PREFS }
     const parsed = JSON.parse(raw) as Partial<SecurityLockPrefs>
+    const idle = Number(parsed.vaultIdleMinutes)
     return {
       biometricVaultEnabled: Boolean(parsed.biometricVaultEnabled),
+      biometricVaultOptOut: Boolean(parsed.biometricVaultOptOut),
       appStartupLockEnabled: Boolean(parsed.appStartupLockEnabled),
       backgroundBlurEnabled:
         typeof parsed.backgroundBlurEnabled === 'boolean'
           ? parsed.backgroundBlurEnabled
           : DEFAULT_PREFS.backgroundBlurEnabled,
+      vaultIdleMinutes: VALID_IDLE_MINUTES.has(idle) ? idle : DEFAULT_PREFS.vaultIdleMinutes,
     }
   } catch {
     return { ...DEFAULT_PREFS }
