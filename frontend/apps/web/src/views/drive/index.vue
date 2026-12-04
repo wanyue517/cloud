@@ -25,6 +25,7 @@ import folderFilledIllustration from '@/assets/illustrations/folder-filled.svg'
 import FolderTree from '@/components/drive/FolderTree.vue'
 import PreviewDialog from '@/components/drive/PreviewDialog.vue'
 import TaskCenterPanel from '@/components/drive/TaskCenterPanel.vue'
+import UploadConflictDialog, { type PcConflictDecision } from '@/components/drive/UploadConflictDialog.vue'
 import SharedCenterPanel from '@/components/drive/SharedCenterPanel.vue'
 import SpaceMembersDialog from '@/components/drive/SpaceMembersDialog.vue'
 import FolderShareDialog from '@/components/drive/FolderShareDialog.vue'
@@ -32,6 +33,7 @@ import ShareLinkDialog from '@/components/drive/ShareLinkDialog.vue'
 import BatchRenameDialog from '@/components/drive/BatchRenameDialog.vue'
 import GlobalSearchDialog from '@/components/drive/GlobalSearchDialog.vue'
 import RecentPanel from '@/components/drive/RecentPanel.vue'
+import PhotosTimelinePanel from '@/components/drive/PhotosTimelinePanel.vue'
 import MessagePopover from '@/components/drive/MessagePopover.vue'
 import UserCenterPanel, { type SettingsSection, type UserProfile } from '@/components/drive/UserCenterPanel.vue'
 import PrivateSpaceGuard from '@/components/drive/PrivateSpaceGuard.vue'
@@ -55,6 +57,7 @@ import {
   FolderUp,
   Grid2X2,
   History,
+  Images,
   Info,
   Link2,
   List,
@@ -112,11 +115,12 @@ const layout = reactive<LayoutPreferences>(loadLayoutPreferences())
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1440)
 const viewportTier = computed(() => resolveViewportTier(viewportWidth.value))
 const mobileNavOpen = ref(false), drawerTreeOpen = ref(false), resizingTree = ref(false)
-const mode = computed<'files' | 'favorites' | 'settings' | 'tasks' | 'shared' | 'recent'>(() => {
+const mode = computed<'files' | 'favorites' | 'settings' | 'tasks' | 'shared' | 'recent' | 'photos'>(() => {
   if (route.name === 'settings') return 'settings'
   if (route.name === 'tasks') return 'tasks'
   if (route.name === 'shared') return 'shared'
   if (route.name === 'recent') return 'recent'
+  if (route.name === 'photos') return 'photos'
   if (route.name === 'favorites') return 'favorites'
   return 'files'
 })
@@ -344,6 +348,13 @@ function openQuickAccessItem(item: QuickAccessItem) {
 
 function openShared() { closeDrawers(); router.push({ name: 'shared' }) }
 function openRecent() { closeDrawers(); router.push({ name: 'recent' }) }
+function openPhotos() { closeDrawers(); router.push({ name: 'photos' }) }
+const previewSiblings = ref<DriveNode[]>()
+function openPhotosPreview(node: DriveNode, siblings: DriveNode[]) {
+  previewVersion.value = undefined
+  previewSiblings.value = siblings
+  preview.value = node
+}
 function isSensitiveNode(node: DriveNode) { return node.hidden || spaces.value.some(s => s.id === node.spaceId && s.kind === 'PRIVATE') }
 async function markNodePrivate(node: DriveNode) {
   try {
@@ -391,6 +402,7 @@ const profile = ref<UserProfile>({ id: '', displayName: '', avatarUrl: null, adm
 const admin = computed(() => profile.value.admin)
 const uploading = computed(() => activeUploadCount.value > 0)
 const folderCache = new Map<string, string>()
+const manualConflictOverrides = new WeakMap<File, 'KEEP_BOTH' | 'REPLACE'>()
 const uploadQueue = createUploadQueue(
   async (item, onProgress, signal) => {
     let parent = item.parentId
@@ -415,7 +427,9 @@ const uploadQueue = createUploadQueue(
       parent = folderCache.get(nextKey)!
       pathKey = nextKey
     }
-    await uploadFile(item.spaceId, parent, item.file, onProgress, signal)
+    const conflictPolicy = manualConflictOverrides.get(item.file)
+    await uploadFile(item.spaceId, parent, item.file, onProgress, signal, conflictPolicy)
+    manualConflictOverrides.delete(item.file)
     scheduleUploadRefresh()
   },
   items => {
@@ -443,6 +457,42 @@ function scheduleUploadRefresh() {
 }
 function retryFailedUploads() {
   for (const task of uploadTasks.value.filter(task => task.status === 'error')) uploadQueue.resume(task.id)
+}
+function retryAllUploads() {
+  for (const task of uploadTasks.value.filter(task => task.status === 'paused' || task.status === 'error')) {
+    uploadQueue.resume(task.id)
+  }
+}
+function isConflictUploadTask(task: UploadQueueItem): boolean {
+  return task.status === 'error' && Boolean(task.message && task.message.includes('同名'))
+}
+const conflictUploadCount = computed(() => uploadTasks.value.filter(isConflictUploadTask).length)
+const floatingCompareOpen = ref(false)
+const floatingCompareTarget = ref<UploadQueueItem | null>(null)
+function openFloatingCompare(task: UploadQueueItem) {
+  floatingCompareTarget.value = task
+  floatingCompareOpen.value = true
+}
+function resolveUploadConflict(payload: { id: string; decision: PcConflictDecision; applyToAll: boolean }) {
+  const targets = payload.applyToAll
+    ? uploadTasks.value.filter(isConflictUploadTask)
+    : uploadTasks.value.filter(t => t.id === payload.id)
+  if (!targets.length) return
+  for (const target of targets) {
+    if (payload.decision === 'SKIP') {
+      manualConflictOverrides.delete(target.file)
+      uploadQueue.cancel(target.id)
+    } else {
+      manualConflictOverrides.set(target.file, payload.decision)
+      uploadQueue.resume(target.id)
+    }
+  }
+  const actionLabel = payload.decision === 'KEEP_BOTH'
+    ? '保留两者'
+    : payload.decision === 'REPLACE'
+      ? '覆盖云端'
+      : '跳过本次上传'
+  toast.info(`已对 ${targets.length} 个同名冲突项目执行「${actionLabel}」`)
 }
 let generation = 0, searchTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -587,7 +637,7 @@ function onPrivateGuardUnlocked() {
   if (mode.value !== 'settings') void refresh()
 }
 async function refresh() {
-  if (privateContentLocked.value || mode.value === 'settings' || mode.value === 'tasks' || (mode.value !== 'favorites' && !spaceId.value)) return
+  if (privateContentLocked.value || mode.value === 'settings' || mode.value === 'tasks' || mode.value === 'photos' || mode.value === 'shared' || mode.value === 'recent' || (mode.value !== 'favorites' && !spaceId.value)) return
   const current = ++generation; loading.value = true; error.value = ''; selected.value = new Set()
   try {
     const [result, path, statsResult] = await Promise.all([
@@ -770,9 +820,57 @@ const thumbLruOrder = new Set<string>()
 const thumbLoading = new Set<string>()
 const thumbAttempts = new Map<string, number>()
 const thumbWaiting = new Set<string>()
+const visibleThumbNodeIds = new Set<string>()
+const thumbElToNodeId = new WeakMap<Element, string>()
+const thumbNodeIdToEl = new Map<string, Element>()
 let thumbRetryTimer: number | undefined
+let thumbScheduleQueued = false
 let thumbnailsDisposed = false
 let thumbGeneration = 0
+
+function scheduleEnsureThumbnails() {
+  if (thumbScheduleQueued || thumbnailsDisposed) return
+  thumbScheduleQueued = true
+  queueMicrotask(() => {
+    thumbScheduleQueued = false
+    void ensureThumbnails()
+  })
+}
+
+const thumbObserver = typeof IntersectionObserver !== 'undefined'
+  ? new IntersectionObserver(entries => {
+      let newlyVisible = false
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const nodeId = thumbElToNodeId.get(entry.target)
+        if (!nodeId) continue
+        if (!visibleThumbNodeIds.has(nodeId)) {
+          visibleThumbNodeIds.add(nodeId)
+          newlyVisible = true
+        }
+        thumbObserver?.unobserve(entry.target)
+      }
+      if (newlyVisible) scheduleEnsureThumbnails()
+    }, { rootMargin: '240px 0px', threshold: 0.01 })
+  : null
+
+function registerThumbEl(el: unknown, node: DriveNode) {
+  if (!thumbObserver || !canShowThumb(node)) return
+  const prev = thumbNodeIdToEl.get(node.id)
+  if (el instanceof HTMLElement) {
+    if (prev === el) return
+    if (prev) thumbObserver.unobserve(prev)
+    thumbNodeIdToEl.set(node.id, el)
+    thumbElToNodeId.set(el, node.id)
+    if (!visibleThumbNodeIds.has(node.id)) {
+      thumbObserver.observe(el)
+    }
+  } else if (prev) {
+    thumbObserver.unobserve(prev)
+    thumbNodeIdToEl.delete(node.id)
+  }
+}
+
 function setThumbUrl(key: string, url: string) {
   if (thumbUrls[key]) {
     URL.revokeObjectURL(thumbUrls[key]!)
@@ -796,6 +894,9 @@ function clearThumbnailMemory() {
   thumbGeneration++; window.clearTimeout(thumbRetryTimer)
   for (const key of Object.keys(thumbUrls)) { URL.revokeObjectURL(thumbUrls[key]!); delete thumbUrls[key] }
   thumbLruOrder.clear(); thumbLoading.clear(); thumbAttempts.clear(); thumbWaiting.clear()
+  visibleThumbNodeIds.clear()
+  thumbObserver?.disconnect()
+  thumbNodeIdToEl.clear()
 }
 onBeforeUnmount(() => { thumbnailsDisposed = true; clearThumbnailMemory() })
 watch(spaceId, clearThumbnailMemory)
@@ -827,6 +928,7 @@ async function ensureThumbnails() {
   const revision = thumbGeneration
   const pending = nodes.value.filter(node => {
     if (!canShowThumb(node)) return false
+    if (thumbObserver && !visibleThumbNodeIds.has(node.id)) return false
     const key = `${node.id}:${node.currentVersionId || ''}`
     return !thumbUrls[key] && !thumbLoading.has(key) && (thumbAttempts.get(key) ?? 0) < 10
   })
@@ -867,7 +969,13 @@ async function ensureThumbnails() {
   }
 }
 
-watch([() => view.value, () => nodes.value], () => { void ensureThumbnails() })
+watch([() => view.value, () => nodes.value], () => {
+  const activeIds = new Set(nodes.value.map(n => n.id))
+  for (const id of visibleThumbNodeIds) {
+    if (!activeIds.has(id)) visibleThumbNodeIds.delete(id)
+  }
+  scheduleEnsureThumbnails()
+})
 async function move(source: string, target: string) {
   const node = nodes.value.find(n => n.id === source)
   if (!node) return
@@ -1078,6 +1186,7 @@ const topbarTitle = computed(() => {
   if (mode.value === 'tasks') return '传输与任务中心'
   if (mode.value === 'shared') return '共享中心'
   if (mode.value === 'recent') return '最近使用'
+  if (mode.value === 'photos') return '云端相册'
   if (mode.value === 'favorites') return '我的收藏'
   return ''
 })
@@ -1183,6 +1292,9 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
       </div>
 
       <div class="sidebar-caption"><span class="sidebar-caption-label">常用与协作</span></div>
+      <Button variant="ghost" class="nav-button" :class="{ active: mode === 'photos' }" title="云端相册" @click="openPhotos">
+        <Images :size="17" class="shrink-0" /> <span class="sidebar-item-label">云端相册</span>
+      </Button>
       <Button variant="ghost" class="nav-button" :class="{ active: mode === 'recent' }" title="最近使用" @click="openRecent">
         <Clock :size="17" class="shrink-0" /> <span class="sidebar-item-label">最近使用</span>
       </Button>
@@ -1410,7 +1522,9 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
           @resume="id => uploadQueue.resume(id)"
           @cancel="id => uploadQueue.cancel(id)"
           @pause-all="uploadQueue.abortAll()"
+          @retry-all="retryAllUploads"
           @clear-finished="uploadQueue.clearFinished()"
+          @resolve-conflict="resolveUploadConflict"
         />
       </section>
 
@@ -1427,6 +1541,14 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
         <RecentPanel
           @locate="item => openRecentItem(item, 'locate')"
           @preview="item => openRecentItem(item, 'preview')"
+        />
+      </section>
+
+      <!-- 云端相册 -->
+      <section v-else-if="mode === 'photos'" class="drive-content">
+        <PhotosTimelinePanel
+          @preview="openPhotosPreview"
+          @locate="(sid, pid) => navigate(pid, sid)"
         />
       </section>
 
@@ -1598,6 +1720,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
           <ContextMenu v-for="node in nodes" :key="node.id">
             <ContextMenuTrigger as-child>
               <div
+                :ref="el => registerThumbEl(el, node)"
                 class="file-item"
                  :class="{ 'folder-item': node.nodeType === 'FOLDER', selected: selected.has(node.id), 'is-dragging': draggingId === node.id, 'is-drop-target': dropTargetId === node.id && node.nodeType === 'FOLDER' }"
                 role="listitem"
@@ -1626,6 +1749,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
                         v-if="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
                         :src="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
                         :alt="node.name"
+                        decoding="async"
                         class="file-thumb-img"
                       />
                       <img v-else-if="node.nodeType === 'FOLDER'" :src="(node.hasContent ?? node.hasChildren) ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
@@ -1703,6 +1827,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
                         v-if="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
                         :src="thumbUrls[`${node.id}:${node.currentVersionId || ''}`]"
                         :alt="node.name"
+                        decoding="async"
                         class="file-thumb-img"
                       />
                       <img v-else-if="node.nodeType === 'FOLDER'" :src="(node.hasContent ?? node.hasChildren) ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
@@ -1872,6 +1997,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
         <div class="flex items-center justify-between gap-2">
           <span class="truncate text-sm">{{ task.name }}</span>
           <div class="flex items-center gap-1 shrink-0">
+            <Button v-if="isConflictUploadTask(task)" variant="outline" size="sm" @click="openFloatingCompare(task)">比对</Button>
             <Button v-if="task.status === 'uploading' || task.status === 'queued'" variant="ghost" size="sm" @click="uploadQueue.pause(task.id)">暂停</Button>
             <Button v-if="task.status === 'paused' || task.status === 'error'" variant="ghost" size="sm" @click="uploadQueue.resume(task.id)">{{ task.status === 'error' ? '重试' : '继续' }}</Button>
             <Button v-if="task.status !== 'completed' && task.status !== 'cancelled'" variant="ghost" size="sm" class="text-destructive" @click="uploadQueue.cancel(task.id)">取消</Button>
@@ -1890,6 +2016,13 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
       </div>
     </aside>
 
+    <UploadConflictDialog
+      v-model:open="floatingCompareOpen"
+      :task="floatingCompareTarget"
+      :total-conflicts="conflictUploadCount"
+      @decide="payload => { if (floatingCompareTarget) resolveUploadConflict({ id: floatingCompareTarget.id, ...payload }) }"
+    />
+
     <GlobalSearchDialog
       v-if="searchOpen"
       :spaces="visibleSpaces"
@@ -1900,7 +2033,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(searchTimer); if (uploadRefre
       @locate="locateSearchHit"
       @preview="previewSearchHit"
     />
-    <PreviewDialog v-if="preview" :node="preview" :version="previewVersion" :siblings="nodes" @select="next => { preview = next; previewVersion = undefined }" @close="preview = undefined" />
+    <PreviewDialog v-if="preview" :node="preview" :version="previewVersion" :siblings="previewSiblings ?? nodes" @select="next => { preview = next; previewVersion = undefined }" @close="preview = undefined; previewSiblings = undefined" />
 
     <Dialog :open="createSpaceOpen" @update:open="value => { if (!value && !createSpaceBusy) createSpaceOpen = false }">
       <DialogContent>

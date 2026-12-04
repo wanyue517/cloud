@@ -114,10 +114,50 @@ export const drive = {
       { progressType, positionValue },
       { silent: true },
     ),
+  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; page?: number; pageSize?: number } = {}) =>
+    request.get<TimelinePage>('/v1/media/timeline', params),
 }
 
-export async function uploadFile(spaceId: string, parentId: string, file: File, progress: (percent: number, message?: string) => void, signal?: AbortSignal): Promise<string> {
-  const key = `cloudlane.upload.${spaceId}.${parentId}.${file.name}.${file.size}.${file.lastModified}`
+export interface TimelineMediaItem {
+  id: string
+  spaceId: string
+  spaceName: string
+  parentId: string
+  name: string
+  size: number
+  mimeType: string
+  mediaType: 'IMAGE' | 'VIDEO'
+  takenAt: string
+  dateGroup: string
+  captureTimeSource?: string
+  captureLocalTime?: string | null
+  timezoneOffset?: number | null
+  uploadedAt?: string
+  width?: number | null
+  height?: number | null
+  durationSeconds?: number | null
+  currentVersionId?: string | null
+  revision: number
+  livePhoto?: boolean
+}
+
+export interface TimelinePage {
+  items: TimelineMediaItem[]
+  total: number
+  page: number
+  pageSize: number
+  hasMore: boolean
+}
+
+export async function uploadFile(
+  spaceId: string,
+  parentId: string,
+  file: File,
+  progress: (percent: number, message?: string) => void,
+  signal?: AbortSignal,
+  conflictPolicy?: 'KEEP_BOTH' | 'REPLACE',
+): Promise<string> {
+  const key = `cloudlane.upload.${spaceId}.${parentId}.${file.name}.${file.size}.${file.lastModified}${conflictPolicy ? `.${conflictPolicy}` : ''}`
   let upload: Upload | undefined
   try {
     const previous = localStorage.getItem(key)
@@ -130,7 +170,11 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
       }
     }
     if (!upload || upload.status === 'CANCELLED') {
-      upload = await request.post<Upload>('/v1/uploads', { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type }, { signal, privateSpaceId: spaceId })
+      upload = await request.post<Upload>(
+        '/v1/uploads',
+        { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type },
+        { signal, privateSpaceId: spaceId, params: conflictPolicy ? { backupConflict: conflictPolicy } : undefined },
+      )
       localStorage.setItem(key, upload.id)
     }
     let fileId = upload.fileId || ''
@@ -180,7 +224,7 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
       fileId = await waitForUploadCompletion({
         initial: upload,
         signal,
-        requestCompletion: () => request.post<Upload>(`/v1/uploads/${upload!.id}/finalize`, undefined, { signal, silent: true, privateSpaceId: spaceId }),
+        requestCompletion: () => request.post<Upload>(`/v1/uploads/${upload!.id}/finalize`, undefined, { signal, silent: true, privateSpaceId: spaceId, params: conflictPolicy ? { backupConflict: conflictPolicy } : undefined }),
         getSession: () => request.get<Upload>(`/v1/uploads/${upload!.id}`, undefined, { signal, silent: true, privateSpaceId: spaceId }),
       })
     }

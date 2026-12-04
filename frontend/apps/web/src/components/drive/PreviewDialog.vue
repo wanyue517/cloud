@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, X } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@repo/ui/dialog'
-import { type DriveNode, type Version } from '@/api/drive'
+import { drive, type DriveNode, type Version } from '@/api/drive'
 import { downloadNode } from '@/lib/download-node'
 import { previewKindLabel, resolvePreviewKind } from '@/lib/preview-registry'
+import { getOrFetchPreviewBlob } from '@/lib/thumb-cache'
 import { getPreviewComponent } from './preview/registry'
 
 const props = defineProps<{
@@ -106,12 +107,31 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+let preloadTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleAdjacentPreload() {
+  if (preloadTimer) clearTimeout(preloadTimer)
+  if (props.version || currentIndex.value < 0) return
+  preloadTimer = setTimeout(() => {
+    const candidates = [fileSiblings.value[currentIndex.value + 1], fileSiblings.value[currentIndex.value - 1]]
+    for (const sibling of candidates) {
+      if (!sibling || sibling.hidden || sibling.size > 16 * 1024 * 1024) continue
+      if (resolvePreviewKind(sibling.name, sibling.mimeType || '') !== 'image') continue
+      const ver = sibling.currentVersionId || ''
+      const cacheKey = `img:${sibling.id}:${ver}`
+      void getOrFetchPreviewBlob(cacheKey, () => drive.imagePreview(sibling, ver || undefined)).catch(() => {})
+    }
+  }, 250)
+}
+
+watch(() => [props.node.id, props.version?.id], scheduleAdjacentPreload, { immediate: true })
+
 onMounted(() => {
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('fullscreenchange', onFullscreenChange)
 })
 
 onBeforeUnmount(() => {
+  if (preloadTimer) clearTimeout(preloadTimer)
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
 })

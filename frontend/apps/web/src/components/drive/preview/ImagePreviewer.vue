@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Viewer from 'viewerjs'
 import 'viewerjs/dist/viewer.css'
-import { FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw, ZoomIn, ZoomOut, Maximize } from '@lucide/vue'
+import { FlipHorizontal2, FlipVertical2, Loader2, RotateCcw, RotateCw, ZoomIn, ZoomOut, Maximize } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { drive, type DriveNode, type Version } from '@/api/drive'
-import { getOrFetchPreviewBlob, matchPreviewBlob } from '@/lib/thumb-cache'
+import { getOrFetchPreviewBlob, getOrFetchThumbnail, matchPreviewBlob, matchThumbnailBlob } from '@/lib/thumb-cache'
 
 const props = defineProps<{
   node: DriveNode
@@ -21,7 +21,9 @@ defineEmits<{
 }>()
 
 const loading = ref(true)
+const upgrading = ref(false)
 const error = ref('')
+const thumbUrl = ref('')
 const objectUrl = ref('')
 const imgRef = ref<HTMLImageElement | null>(null)
 const zoomPercent = ref(100)
@@ -30,6 +32,8 @@ let scaleX = 1
 let scaleY = 1
 let loadSeq = 0
 
+const canBeLivePhoto = computed(() => /\.(heic|heif|jpe?g)$/i.test(props.node.name))
+
 function destroyViewer() {
   if (viewer) {
     viewer.destroy()
@@ -37,10 +41,14 @@ function destroyViewer() {
   }
 }
 
-function revokeUrl() {
+function revokeUrls() {
   if (objectUrl.value) {
     URL.revokeObjectURL(objectUrl.value)
     objectUrl.value = ''
+  }
+  if (thumbUrl.value) {
+    URL.revokeObjectURL(thumbUrl.value)
+    thumbUrl.value = ''
   }
 }
 
@@ -75,28 +83,69 @@ async function initViewer() {
 async function loadImage() {
   const seq = ++loadSeq
   error.value = ''
+  upgrading.value = false
   destroyViewer()
-  revokeUrl()
+  revokeUrls()
+  const versionId = props.version?.id || props.node.currentVersionId || ''
+  const cacheKey = `img:${props.node.id}:${versionId}`
+  const thumbKey = `${props.node.id}:${versionId}:320`
+  const sensitive = Boolean(props.node.hidden)
+
   try {
-    const cacheKey = `img:${props.node.id}:${props.version?.id || props.node.currentVersionId || ''}`
-    const cached = await matchPreviewBlob(cacheKey)
+    // 1. Check in-memory full-res cache first (instant when preloaded or revisiting)
+    const cachedFull = sensitive ? null : await matchPreviewBlob(cacheKey)
     if (seq !== loadSeq) return
-    let blob: Blob
-    if (cached) {
-      blob = cached
+    if (cachedFull) {
+      objectUrl.value = URL.createObjectURL(cachedFull)
+      loading.value = false
+      await initViewer()
+      return
+    }
+
+    // 2. Show already-cached thumbnail immediately if available (0ms), otherwise fetch thumbnail in parallel
+    const cachedThumb = sensitive ? null : matchThumbnailBlob(thumbKey)
+    if (cachedThumb && cachedThumb.size > 0) {
+      thumbUrl.value = URL.createObjectURL(cachedThumb)
+      loading.value = false
+      upgrading.value = true
     } else {
       loading.value = true
-      blob = await getOrFetchPreviewBlob(cacheKey, () => drive.imagePreview(props.node, props.version?.id ?? props.node.currentVersionId ?? undefined))
-      if (seq !== loadSeq) return
+      void (sensitive
+        ? drive.thumbnail(props.node, 320, versionId || undefined)
+        : getOrFetchThumbnail(thumbKey, () => drive.thumbnail(props.node, 320, versionId || undefined))
+      )
+        .then(blob => {
+          if (seq !== loadSeq || objectUrl.value || !blob || blob.size === 0) return
+          thumbUrl.value = URL.createObjectURL(blob)
+          loading.value = false
+          upgrading.value = true
+        })
+        .catch(() => {})
     }
+
+    // 3. Fetch full-res image and seamlessly upgrade
+    const fetchFull = () => drive.imagePreview(props.node, versionId || undefined)
+    const blob = sensitive ? await fetchFull() : await getOrFetchPreviewBlob(cacheKey, fetchFull)
+    if (seq !== loadSeq) return
     objectUrl.value = URL.createObjectURL(blob)
     loading.value = false
+    upgrading.value = false
     await initViewer()
+    if (thumbUrl.value) {
+      URL.revokeObjectURL(thumbUrl.value)
+      thumbUrl.value = ''
+    }
   } catch (e) {
     if (seq !== loadSeq) return
-    error.value = e instanceof Error ? e.message : '图片加载失败'
+    upgrading.value = false
+    if (!thumbUrl.value) {
+      error.value = e instanceof Error ? e.message : '图片加载失败'
+    }
   } finally {
-    if (seq === loadSeq) loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      upgrading.value = false
+    }
   }
 }
 
@@ -113,16 +162,34 @@ onMounted(() => { void loadImage() })
 onBeforeUnmount(() => {
   loadSeq++
   destroyViewer()
-  revokeUrl()
+  revokeUrls()
 })
 </script>
 
 <template>
   <div class="relative flex h-full min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/20">
-    <p v-if="loading" role="status" class="text-sm text-muted-foreground">正在加载图片…</p>
-    <p v-else-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
-    <img v-show="!loading && !error && objectUrl" ref="imgRef" :src="objectUrl" :alt="node.name" class="hidden" />
+    <p v-if="loading && !thumbUrl" role="status" class="text-sm text-muted-foreground">正在加载图片…</p>
+    <p v-else-if="error && !thumbUrl" role="alert" class="text-sm text-destructive">{{ error }}</p>
+
+    <!-- 缩略图瞬时占位层：高清原图就绪前立即可见，杜绝白屏等待 -->
+    <img
+      v-if="thumbUrl && !objectUrl"
+      :src="thumbUrl"
+      :alt="node.name"
+      decoding="async"
+      class="max-h-full max-w-full object-contain select-none transition-opacity duration-200"
+    />
+    <div
+      v-if="upgrading"
+      class="pointer-events-none absolute right-4 top-4 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/85 px-3 py-1 text-xs text-muted-foreground shadow-sm border border-border/60"
+    >
+      <Loader2 :size="13" class="animate-spin text-primary" />
+      <span>正在加载高清原图…</span>
+    </div>
+
+    <img v-show="!loading && !error && objectUrl" ref="imgRef" :src="objectUrl" :alt="node.name" decoding="async" class="hidden" />
     <LivePhotoOverlay
+      v-if="canBeLivePhoto"
       :identity="`${node.spaceId}:${node.id}:${version?.id ?? node.currentVersionId}`"
       :inspect="retry => drive.livePhoto(node, version?.id, retry)"
       :address="() => drive.livePhotoAddress(node, version?.id)"

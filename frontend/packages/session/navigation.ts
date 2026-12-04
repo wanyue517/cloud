@@ -1,5 +1,5 @@
 const ADMIN_ROUTE_PATTERN = /^\/admin(?:\/(?:users|messages|storage|tasks|logs|settings\/(?:site|auth|files)))?\/?$/
-const WEB_ROUTE_PATTERN = /^\/app(?:\/(?:spaces\/\d+(?:\/folders\/\d+)?|favorites|trash|tasks|shared|recent|settings(?:\/(?:profile|security|appearance|files))?))?\/?$/
+const WEB_ROUTE_PATTERN = /^\/app(?:\/(?:spaces\/\d+(?:\/folders\/\d+)?|favorites|trash|tasks|shared|recent|photos|settings(?:\/(?:profile|security|appearance|files))?))?\/?$/
 const MOBILE_ROUTE_PATTERN = /^\/m(?:\/(?:home|files(?:\/\d+(?:\/folders\/\d+)?)?|shared(?:\/received\/\d+)?|me|search|tasks|messages|private|trash|admin-overview|settings(?:\/(?:profile|security|appearance|files|network))?|s\/[A-Za-z0-9_-]+))?\/?$/
 
 // Keep this allowlist aligned with implemented routes, never accept origins or encoded paths.

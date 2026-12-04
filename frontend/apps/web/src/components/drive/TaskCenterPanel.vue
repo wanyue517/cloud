@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowUpDown, CheckCircle2, PauseCircle, RefreshCw, Trash2, UploadCloud, XCircle } from '@lucide/vue'
+import { ArrowUpDown, CheckCircle2, Columns2, PauseCircle, RefreshCw, RotateCcw, Trash2, UploadCloud, XCircle } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { Separator } from '@repo/ui/separator'
 import { statusLabel, type UploadQueueItem } from '@/lib/upload-queue'
 import { request } from '@/utils/request'
+import UploadConflictDialog, { type PcConflictDecision } from './UploadConflictDialog.vue'
 
 interface ServerUploadSession {
   id: string
@@ -30,7 +31,9 @@ const emit = defineEmits<{
   resume: [id: string]
   cancel: [id: string]
   'pause-all': []
+  'retry-all': []
   'clear-finished': []
+  'resolve-conflict': [payload: { id: string; decision: PcConflictDecision; applyToAll: boolean }]
 }>()
 
 type TaskTab = 'all' | 'active' | 'completed' | 'failed' | 'server'
@@ -44,6 +47,21 @@ const activeCount = computed(() => props.tasks.filter(t => t.status === 'uploadi
 const pausedCount = computed(() => props.tasks.filter(t => t.status === 'paused').length)
 const completedCount = computed(() => props.tasks.filter(t => t.status === 'completed').length)
 const errorCount = computed(() => props.tasks.filter(t => t.status === 'error' || t.status === 'cancelled').length)
+const retryableCount = computed(() => props.tasks.filter(t => t.status === 'paused' || t.status === 'error').length)
+function isConflictTask(task: UploadQueueItem): boolean {
+  return task.status === 'error' && Boolean(task.message && task.message.includes('同名'))
+}
+const conflictCount = computed(() => props.tasks.filter(isConflictTask).length)
+const compareOpen = ref(false)
+const compareTarget = ref<UploadQueueItem | null>(null)
+function openCompare(task: UploadQueueItem) {
+  compareTarget.value = task
+  compareOpen.value = true
+}
+function onCompareDecide(payload: { decision: PcConflictDecision; applyToAll: boolean }) {
+  if (!compareTarget.value) return
+  emit('resolve-conflict', { id: compareTarget.value.id, ...payload })
+}
 
 const filteredLocalTasks = computed(() => {
   switch (activeTab.value) {
@@ -56,6 +74,9 @@ const filteredLocalTasks = computed(() => {
 
 const serverStatusLabels: Record<string, string> = {
   UPLOADING: '断点续传中',
+  QUEUED: '等待合并',
+  PROCESSING: '合并校验中',
+  FAILED: '处理失败',
   COMPLETED: '已完成',
   CANCELLED: '已取消',
   EXPIRED: '已过期',
@@ -105,6 +126,9 @@ onMounted(() => { void loadServerSessions() })
       <div class="flex items-center gap-2">
         <Button v-if="uploading" variant="outline" size="sm" @click="emit('pause-all')">
           <PauseCircle :size="15" /> 全部暂停
+        </Button>
+        <Button v-if="retryableCount > 0" variant="outline" size="sm" @click="emit('retry-all')">
+          <RotateCcw :size="15" /> 一键全部重试
         </Button>
         <Button v-if="completedCount > 0" variant="outline" size="sm" @click="emit('clear-finished')">
           <Trash2 :size="15" /> 清理已完成
@@ -160,6 +184,9 @@ onMounted(() => { void loadServerSessions() })
               <span class="text-xs text-muted-foreground">{{ statusLabel(task.status, task.message) }} · {{ task.percent }}%</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
+              <Button v-if="isConflictTask(task)" variant="secondary" size="sm" @click="openCompare(task)">
+                <Columns2 :size="14" /> 比对
+              </Button>
               <Button v-if="task.status === 'uploading' || task.status === 'queued'" variant="outline" size="sm" @click="emit('pause', task.id)">暂停</Button>
               <Button v-if="task.status === 'paused' || task.status === 'error'" variant="outline" size="sm" @click="emit('resume', task.id)">{{ task.status === 'error' ? '重试' : '继续' }}</Button>
               <Button v-if="task.status !== 'completed' && task.status !== 'cancelled'" variant="outline" size="sm" class="text-destructive" @click="emit('cancel', task.id)">取消</Button>
@@ -216,5 +243,12 @@ onMounted(() => { void loadServerSessions() })
         </tbody>
       </table>
     </section>
+
+    <UploadConflictDialog
+      v-model:open="compareOpen"
+      :task="compareTarget"
+      :total-conflicts="conflictCount"
+      @decide="onCompareDecide"
+    />
   </div>
 </template>
