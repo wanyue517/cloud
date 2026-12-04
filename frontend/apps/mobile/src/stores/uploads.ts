@@ -6,7 +6,7 @@ import { getPrivateSpaceToken, isTrackedPrivateSpace } from '@repo/session/priva
 import { mobileDriveApi } from '@/api/drive'
 import type { BackupConflict } from '@/native/photo-backup'
 import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
-import { computeFileSha256, executeChunkedUpload } from '@/lib/upload-engine'
+import { executeChunkedUpload } from '@/lib/upload-engine'
 import { setActiveUploadCount } from '@/stores/mobile-ui'
 import { spacesState } from '@/stores/spaces'
 import { onAppStateChange } from '@/native/lifecycle'
@@ -19,6 +19,7 @@ import {
   listNativeManualUploads,
   pauseAllNativeManualUploads,
   pauseNativeManualUpload,
+  previewNativeManualUpload,
   resumeNativeManualUpload,
   retryAllNativeManualUploads,
   stageNativeManualUpload,
@@ -37,6 +38,7 @@ type CompleteListener = (event: UploadCompleteEvent) => void
 const completeListeners = new Set<CompleteListener>()
 const fileCompletion = new WeakMap<File, (file: File, skipped: boolean) => void>()
 const backupOptions = new WeakMap<File, { conflict: BackupConflict; scope: string }>()
+const manualConflictOverrides = new WeakMap<File, 'KEEP_BOTH' | 'REPLACE'>()
 
 let jsQueueItems: UploadQueueItem[] = []
 let nativeQueueItems: UploadQueueItem[] = []
@@ -125,13 +127,20 @@ const storage =
 const queue = createUploadQueue(
   async (item, onProgress, signal) => {
     const backup = backupOptions.get(item.file)
+    const manualConflict = manualConflictOverrides.get(item.file)
+    const effectiveConflict = backup?.conflict ?? manualConflict
     const fileId = await executeChunkedUpload(
       {
         getSession: (id, sig) => mobileDriveApi.getUploadSession(id, sig),
-        createSession: (payload, sig, requestId) => mobileDriveApi.createUploadSession(payload, sig, requestId, backup?.conflict),
+        createSession: (payload, sig, requestId) => {
+          // For manual conflict resolution (KEEP_BOTH / REPLACE), strip expectedSha256 so backend strictly
+          // renames or replaces by name without hash-skipping.
+          const finalPayload = manualConflict ? { ...payload, expectedSha256: undefined } : payload
+          return mobileDriveApi.createUploadSession(finalPayload, sig, requestId, effectiveConflict)
+        },
         uploadChunk: (id, idx, blob, name, onChunk, sig) =>
           mobileDriveApi.uploadChunk(id, idx, blob, name, onChunk, sig),
-        completeSession: (id, sig) => mobileDriveApi.completeUploadSession(id, sig, undefined, backup?.conflict),
+        completeSession: (id, sig) => mobileDriveApi.completeUploadSession(id, sig, undefined, effectiveConflict),
         uploadDirect: (session, file, progress, sig) => mobileDriveApi.uploadDirect(session, file, progress, sig),
         cancelSession: id => mobileDriveApi.cancelUploadSession(id),
         storage,
@@ -152,6 +161,7 @@ const queue = createUploadQueue(
       try { completed(item.file, !fileId) } catch { showToast('文件已上传，但备份记录保存失败') }
     }
     backupOptions.delete(item.file)
+    manualConflictOverrides.delete(item.file)
     if (!fileId && backup) return
     emitCompleted({ spaceId: item.spaceId, parentId: item.parentId, name: item.name })
   },
@@ -178,6 +188,14 @@ export const pausedOrFailedUploadItems = computed(() =>
   uploadState.items.filter(i => i.status === 'paused' || i.status === 'error'),
 )
 
+export function isUploadConflictTask(item: Pick<UploadQueueItem, 'status' | 'message'>): boolean {
+  return item.status === 'error' && Boolean(item.message && item.message.includes('同名'))
+}
+
+export const conflictUploadItems = computed(() =>
+  pausedOrFailedUploadItems.value.filter(isUploadConflictTask),
+)
+
 export const completedUploadItems = computed(() =>
   uploadState.items.filter(i => i.status === 'completed' || i.status === 'cancelled'),
 )
@@ -193,7 +211,6 @@ async function enqueueToNativePersistentQueue(spaceId: string, parentId: string,
   const privateToken = isPrivate ? getPrivateSpaceToken(spaceId) : undefined
   for (const { file, name } of entries) {
     try {
-      const sha256 = await computeFileSha256(file)
       const items = await stageNativeManualUpload({
         spaceId,
         parentId,
@@ -202,7 +219,6 @@ async function enqueueToNativePersistentQueue(spaceId: string, parentId: string,
         isPrivate,
         serverOrigin,
         privateToken,
-        sha256,
       })
       nativeQueueItems = items.map(toQueueItem)
       syncMergedItems()
@@ -324,6 +340,88 @@ export async function retryAllUploadTasks(): Promise<void> {
     showToast(`已重试 ${retriedCount} 项，${skippedLockedPrivate} 项私密任务需解锁后重试`)
   } else if (retriedCount > 0) {
     showToast(`已重新开始 ${retriedCount} 个上传任务`)
+  }
+}
+
+export type UploadConflictDecision = 'KEEP_BOTH' | 'REPLACE' | 'SKIP'
+
+export async function previewLocalUploadTask(item: UploadQueueItem): Promise<{ url: string; revoke: boolean }> {
+  if (isNativeTaskId(item.id)) {
+    const dataUrl = await previewNativeManualUpload(item.id)
+    return { url: dataUrl, revoke: false }
+  }
+  if (typeof URL !== 'undefined' && item.file instanceof Blob && item.file.size > 0) {
+    const mime = item.file.type || ''
+    if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(item.name)) {
+      return { url: URL.createObjectURL(item.file), revoke: true }
+    }
+  }
+  return { url: '', revoke: false }
+}
+
+export async function resolveUploadConflict(
+  id: string,
+  decision: UploadConflictDecision,
+  applyToAll: boolean,
+): Promise<void> {
+  const targets = applyToAll
+    ? [...conflictUploadItems.value]
+    : uploadState.items.filter(i => i.id === id)
+  if (targets.length === 0) return
+
+  if (decision === 'SKIP') {
+    for (const item of targets) cancelUploadTask(item.id)
+    showToast(targets.length > 1 ? `已跳过 ${targets.length} 个同名文件` : '已跳过该同名文件')
+    return
+  }
+
+  if (!networkStatus.online) {
+    showToast('当前处于离线状态，恢复网络后再试')
+    return
+  }
+
+  const vaultToken = getPrivateSpaceToken()
+  let skippedLocked = 0
+  let resumed = 0
+
+  if (applyToAll) {
+    const nativeTargets = targets.filter(t => isNativeTaskId(t.id))
+    if (nativeTargets.length > 0) {
+      skippedLocked += nativeTargets.filter(t => isPrivateSpaceId(t.spaceId) && !getPrivateSpaceToken(t.spaceId)).length
+      resumed += await retryAllNativeManualUploads(vaultToken, decision, true).catch(() => 0)
+    }
+    for (const item of targets.filter(t => !isNativeTaskId(t.id))) {
+      if (isPrivateSpaceId(item.spaceId) && !getPrivateSpaceToken(item.spaceId)) {
+        skippedLocked++
+        continue
+      }
+      manualConflictOverrides.set(item.file, decision)
+      queue.resume(item.id)
+      resumed++
+    }
+  } else {
+    const item = targets[0]!
+    if (isPrivateSpaceId(item.spaceId) && !getPrivateSpaceToken(item.spaceId)) {
+      showToast('私密空间已锁定，请先解锁后再处理')
+      return
+    }
+    if (isNativeTaskId(item.id)) {
+      await resumeNativeManualUpload(item.id, getPrivateSpaceToken(item.spaceId), decision).catch(() => {})
+      resumed = 1
+    } else {
+      manualConflictOverrides.set(item.file, decision)
+      queue.resume(item.id)
+      resumed = 1
+    }
+  }
+
+  const actionLabel = decision === 'KEEP_BOTH' ? '自动重命名上传' : '覆盖云端文件'
+  if (skippedLocked > 0 && resumed === 0) {
+    showToast('私密空间已锁定，请先解锁后再处理')
+  } else if (skippedLocked > 0) {
+    showToast(`已对 ${resumed} 项执行「${actionLabel}」，${skippedLocked} 项私密任务需解锁后处理`)
+  } else if (resumed > 0) {
+    showToast(resumed > 1 ? `已对 ${resumed} 项执行「${actionLabel}」` : `已开始${actionLabel}`)
   }
 }
 

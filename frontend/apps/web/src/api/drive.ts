@@ -116,21 +116,6 @@ export const drive = {
     ),
 }
 
-async function computeFileSha256(file: Blob, maxBytes = 8 * 1024 * 1024): Promise<string | undefined> {
-  if (file.size <= 0 || file.size > maxBytes) return undefined
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) return undefined
-  try {
-    const buf = await file.arrayBuffer()
-    const hash = await subtle.digest('SHA-256', buf)
-    return Array.from(new Uint8Array(hash))
-      .map(b => b.toString(16).padStart(2, '0'))
-      .join('')
-  } catch {
-    return undefined
-  }
-}
-
 export async function uploadFile(spaceId: string, parentId: string, file: File, progress: (percent: number, message?: string) => void, signal?: AbortSignal): Promise<string> {
   const key = `cloudlane.upload.${spaceId}.${parentId}.${file.name}.${file.size}.${file.lastModified}`
   let upload: Upload | undefined
@@ -145,12 +130,7 @@ export async function uploadFile(spaceId: string, parentId: string, file: File, 
       }
     }
     if (!upload || upload.status === 'CANCELLED') {
-      const expectedSha256 = await computeFileSha256(file)
-      upload = await request.post<Upload>(
-        '/v1/uploads',
-        { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type, ...(expectedSha256 ? { expectedSha256 } : {}) },
-        { signal, privateSpaceId: spaceId },
-      )
+      upload = await request.post<Upload>('/v1/uploads', { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type }, { signal, privateSpaceId: spaceId })
       localStorage.setItem(key, upload.id)
     }
     let fileId = upload.fileId || ''

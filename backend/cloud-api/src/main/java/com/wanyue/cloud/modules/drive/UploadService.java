@@ -103,12 +103,14 @@ public class UploadService {
                         + ") FOR UPDATE",
                 user).size();
         drive.resolveNodeAccess(user, input.spaceId(), input.parentId(), true, true);
-        // Normal uploads default to KEEP_BOTH: same filename+ext with identical SHA-256 skips,
-        // otherwise auto-renames (e.g. "name (1).ext") so users never lose data or hit 409 conflicts.
-        String effectiveConflict = backupConflict != null ? backupConflict : "KEEP_BOTH";
-        DriveService.BackupChoice choice = drive.backupChoice(
-                user, input.spaceId(), input.parentId(), input.name(), input.size(), input.expectedSha256(), effectiveConflict);
-        if (choice.skip() || choice.existingId() != null) {
+        // A confirmed duplicate or explicit skip does not consume a transfer slot.
+        DriveService.BackupChoice choice = backupConflict == null ? null :
+                drive.backupChoice(user, input.spaceId(), input.parentId(), input.name(), input.size(), input.expectedSha256(), backupConflict);
+        if (choice == null) {
+            // Normal uploads fail fast on duplicate name before transferring any chunks.
+            drive.assertNameAvailable(input.spaceId(), input.parentId(), input.name());
+        }
+        if (choice != null && (choice.skip() || choice.existingId() != null)) {
             long id = IdWorker.getId();
             int chunkSize = policy.uploadChunkSizeBytes();
             int count = (int) Math.max(1, (input.size() + chunkSize - 1) / chunkSize);
@@ -255,14 +257,13 @@ public class UploadService {
         String name = (String) s.get("name");
         long space = number(s, "space_id"), parent = number(s, "parent_id");
         String conflict = (String) s.get("backup_conflict");
-        String effectiveConflict = conflict != null ? conflict : "KEEP_BOTH";
-        DriveService.BackupChoice choice = drive.backupChoice(user, space, parent, name, prepared.blob().size(), prepared.blob().sha256(), effectiveConflict);
+        DriveService.BackupChoice choice = conflict == null ? null :
+                drive.backupChoice(user, space, parent, name, prepared.blob().size(), prepared.blob().sha256(), conflict);
         Long fileId;
-        boolean skipped = choice.skip();
-        if (skipped || choice.existingId() != null) {
+        boolean skipped = choice != null && choice.skip();
+        if (choice != null && (skipped || choice.existingId() != null)) {
             fileId = choice.existingId();
-            // A second client may have won while we uploaded, or large-file server SHA-256 matched an existing file.
-            // Discard only our newly staged object.
+            // A second client may have won while we uploaded. Discard only our newly staged object.
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override public void afterCommit() {
                     try { drive.discardPreparedUpload(prepared); }
@@ -270,8 +271,8 @@ public class UploadService {
                 }
             });
         } else {
-            Node node = drive.commitPreparedUpload(user, space, parent, choice.name(),
-                    (String) s.get("mime_type"), choice.replaceId(), choice.revision(), prepared);
+            Node node = drive.commitPreparedUpload(user, space, parent, choice == null ? name : choice.name(),
+                    (String) s.get("mime_type"), choice == null ? null : choice.replaceId(), choice == null ? null : choice.revision(), prepared);
             fileId = Long.parseLong(node.id());
         }
         db.update("UPDATE upload_session SET status='COMPLETED',file_id=?,backup_skipped=?,completion_private_token=NULL,expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR) WHERE id=?",
@@ -371,34 +372,16 @@ public class UploadService {
         int count = (int) number(s, "chunk_count");
         for (int i = 0; i < count; i++) if (!Files.isRegularFile(part(id, i))) throw BizException.conflict("仍有分片未上传");
         long lockedProfileId = s.get("storage_profile_id") == null ? 1L : number(s, "storage_profile_id");
-        long spaceId = number(s, "space_id"), parentId = number(s, "parent_id");
-        String fileName = (String) s.get("name");
-        DriveService.PreparedUpload prepared;
+        Node node;
         try (var combined = combinedStream(id, count)) {
-            prepared = drive.prepareUpload(combined, number(s, "size_bytes"), expectedSha256, lockedProfileId);
+            node = drive.upload(user, number(s, "space_id"), number(s, "parent_id"), (String) s.get("name"),
+                    (String) s.get("mime_type"), combined, number(s, "size_bytes"), null, null, expectedSha256, lockedProfileId);
         }
-        String conflict = (String) s.get("backup_conflict");
-        String effectiveConflict = conflict != null ? conflict : "KEEP_BOTH";
-        DriveService.BackupChoice choice = drive.backupChoice(user, spaceId, parentId, fileName, prepared.blob().size(), prepared.blob().sha256(), effectiveConflict);
-        String fileId;
-        if (choice.existingId() != null) {
-            fileId = String.valueOf(choice.existingId());
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() {
-                    try { drive.discardPreparedUpload(prepared); }
-                    catch (IOException | RuntimeException e) { org.slf4j.LoggerFactory.getLogger(UploadService.class).warn("Unused duplicate upload cleanup failed: {}", id, e); }
-                }
-            });
-        } else {
-            Node node = drive.commitPreparedUpload(user, spaceId, parentId, choice.name(),
-                    (String) s.get("mime_type"), choice.replaceId(), choice.revision(), prepared);
-            fileId = node.id();
-        }
-        db.update("UPDATE upload_session SET status='COMPLETED',file_id=? WHERE id=?", Long.parseLong(fileId), id);
+        db.update("UPDATE upload_session SET status='COMPLETED',file_id=? WHERE id=?", Long.parseLong(node.id()), id);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override public void afterCommit() { cleanup(id, count); }
         });
-        return fileId;
+        return node.id();
     }
 
     @Transactional

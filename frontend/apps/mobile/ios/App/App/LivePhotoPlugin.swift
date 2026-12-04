@@ -52,6 +52,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "manualUploadClearFinished", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualUploadClearAll", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualUploadLockPrivate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadPreview", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
@@ -414,6 +415,10 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     @objc func manualUploadLockPrivate(_ call: CAPPluginCall) {
         NativeManualUploadManager.shared.lockPrivate()
         call.resolve()
+    }
+
+    @objc func manualUploadPreview(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.preview(call)
     }
 
     private func backupAuthorized() -> Bool {
@@ -2392,6 +2397,7 @@ private struct ManualUploadRecord: Codable {
     var chunkCount: Int
     var nextChunkIndex: Int
     var sha256: String?
+    var conflictPolicy: String? // nil | "KEEP_BOTH" | "REPLACE"
     var attempts: Int
     var createdAt: Double
 
@@ -2423,6 +2429,10 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
     private var loaded = false
     private var pumping = false
     private var activeRecordId: String?
+    private var activeCompletedChunks: Set<Int> = []
+    private var activeInFlightChunks: Set<Int> = []
+    private var activeChunkProgress: [Int: Double] = [:]
+    private let maxConcurrentChunks = 3
     private var privateTokens: [String: String] = [:] // spaceId (or "*") -> transient in-memory token only
     private var bgSessionCompletion: (() -> Void)?
 
@@ -2581,7 +2591,8 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                     chunkSize: 0,
                     chunkCount: 0,
                     nextChunkIndex: 0,
-                    sha256: (sha256?.isEmpty == false) ? sha256 : nil,
+                    sha256: nil,
+                    conflictPolicy: nil,
                     attempts: 0,
                     createdAt: Date().timeIntervalSince1970
                 )
@@ -2709,12 +2720,19 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
     func resume(_ call: CAPPluginCall) {
         guard let id = call.getString("id") else { call.resolve(); return }
         let privateToken = call.getString("privateToken") ?? ""
+        let conflictPolicy = call.getString("conflictPolicy")
         workQueue.async {
             self.ensureLoadedLocked()
             if let idx = self.records.firstIndex(where: { $0.id == id }) {
                 if !privateToken.isEmpty {
                     self.privateTokens[self.records[idx].spaceId] = privateToken
                     self.privateTokens["*"] = privateToken
+                }
+                if let cp = conflictPolicy, !cp.isEmpty {
+                    if self.records[idx].conflictPolicy != cp {
+                        self.records[idx].conflictPolicy = cp
+                        self.records[idx].uploadSessionId = nil
+                    }
                 }
                 if self.records[idx].status == "paused" || self.records[idx].status == "error" {
                     self.records[idx].status = "queued"
@@ -2731,6 +2749,8 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
 
     func retryAll(_ call: CAPPluginCall) {
         let privateToken = call.getString("privateToken") ?? ""
+        let conflictPolicy = call.getString("conflictPolicy")
+        let onlyConflicts = call.getBool("onlyConflicts") ?? false
         workQueue.async {
             self.ensureLoadedLocked()
             if !privateToken.isEmpty {
@@ -2738,11 +2758,18 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             }
             var retried = 0
             for i in self.records.indices where self.records[i].status == "paused" || self.records[i].status == "error" {
+                if onlyConflicts && !self.records[i].error.contains("同名") {
+                    continue
+                }
                 if self.records[i].isPrivate && privateToken.isEmpty && self.privateTokens[self.records[i].spaceId] == nil {
                     continue
                 }
                 if !privateToken.isEmpty && self.records[i].isPrivate {
                     self.privateTokens[self.records[i].spaceId] = privateToken
+                }
+                if let cp = conflictPolicy, !cp.isEmpty, self.records[i].conflictPolicy != cp {
+                    self.records[i].conflictPolicy = cp
+                    self.records[i].uploadSessionId = nil
                 }
                 self.records[i].status = "queued"
                 self.records[i].error = ""
@@ -2753,6 +2780,43 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             self.emitUpdateLocked()
             if retried > 0 { self.pumpLocked() }
             call.resolve(["retried": retried])
+        }
+    }
+
+    func preview(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), !id.isEmpty else {
+            call.resolve(["dataUrl": ""]); return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let url = try? self.stagedFileURL(id: id), FileManager.default.fileExists(atPath: url.path) else {
+                call.resolve(["dataUrl": ""]); return
+            }
+            // Try image thumbnail via ImageIO (supports HEIC/JPG/PNG/WEBP with low memory)
+            if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 480,
+                    kCGImageSourceCreateThumbnailWithTransform: true
+                ]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                    let ui = UIImage(cgImage: cg)
+                    if let jpeg = ui.jpegData(compressionQuality: 0.78) {
+                        call.resolve(["dataUrl": "data:image/jpeg;base64," + jpeg.base64EncodedString()])
+                        return
+                    }
+                }
+            }
+            // Fallback: try video first-frame thumbnail
+            let asset = AVURLAsset(url: url)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 480, height: 480)
+            if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil),
+               let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.78) {
+                call.resolve(["dataUrl": "data:image/jpeg;base64," + jpeg.base64EncodedString()])
+                return
+            }
+            call.resolve(["dataUrl": ""])
         }
     }
 
@@ -2838,6 +2902,9 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         guard let idx = records.firstIndex(where: { $0.status == "queued" }) else { return }
         pumping = true
         activeRecordId = records[idx].id
+        activeCompletedChunks.removeAll()
+        activeInFlightChunks.removeAll()
+        activeChunkProgress.removeAll()
         records[idx].status = "uploading"
         records[idx].attempts += 1
         records[idx].error = ""
@@ -3022,43 +3089,81 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                     self.records[idx].chunkSize = chunkSize
                     self.records[idx].chunkCount = chunkCount
                     self.records[idx].uploadMode = uploadMode
+                    self.activeCompletedChunks = received
+                    self.activeInFlightChunks.removeAll()
+                    self.activeChunkProgress.removeAll()
                     self.records[idx].percent = min(99, Int(Double(received.count) / Double(chunkCount) * 95.0))
                     self.saveManifestLocked()
                     self.emitUpdateLocked()
                 }
             }
 
-            // Find next missing chunk index
-            if let nextIdx = (0..<chunkCount).first(where: { !received.contains($0) }) {
+            try await dispatchNextChunks(recordId: recordId)
+        } catch {
+            failRecord(recordId, message: error.localizedDescription)
+        }
+    }
+
+    private func dispatchNextChunks(recordId: String) async throws {
+        guard let (rec, pt) = getRecord(recordId), rec.status == "uploading",
+              let sid = rec.uploadSessionId, !sid.isEmpty,
+              let stagedURL = try? stagedFileURL(id: recordId) else { return }
+        let chunkCount = max(1, rec.chunkCount)
+        let chunkSize = rec.chunkSize > 0 ? rec.chunkSize : (5 * 1024 * 1024)
+        let uploadMode = rec.uploadMode ?? "PROXY"
+
+        let toSchedule: [Int] = workQueue.sync {
+            guard self.activeRecordId == recordId else { return [] }
+            var picked: [Int] = []
+            while self.activeInFlightChunks.count + picked.count < self.maxConcurrentChunks {
+                if let next = (0..<chunkCount).first(where: { !self.activeCompletedChunks.contains($0) && !self.activeInFlightChunks.contains($0) && !picked.contains($0) }) {
+                    picked.append(next)
+                } else {
+                    break
+                }
+            }
+            for c in picked { self.activeInFlightChunks.insert(c) }
+            return picked
+        }
+
+        if !toSchedule.isEmpty {
+            for idx in toSchedule {
                 try await scheduleBackgroundChunk(
                     recordId: recordId,
                     rec: rec,
                     stagedURL: stagedURL,
                     sessionId: sid,
                     uploadMode: uploadMode,
-                    chunkIndex: nextIdx,
+                    chunkIndex: idx,
                     chunkSize: chunkSize,
                     chunkCount: chunkCount,
                     privateToken: pt
                 )
-            } else {
-                try await finalizeAndPoll(recordId: recordId, origin: rec.serverOrigin, sessionId: sid, privateToken: pt, alreadyQueued: false)
             }
-        } catch {
-            failRecord(recordId, message: error.localizedDescription)
+            return
+        }
+
+        let allDone: Bool = workQueue.sync {
+            self.activeRecordId == recordId && self.activeInFlightChunks.isEmpty && self.activeCompletedChunks.count >= chunkCount
+        }
+        if allDone {
+            try await finalizeAndPoll(recordId: recordId, origin: rec.serverOrigin, sessionId: sid, privateToken: pt, alreadyQueued: false)
         }
     }
 
     private func createServerSession(rec: ManualUploadRecord, privateToken: String?) async throws -> [String: Any] {
-        var body: [String: Any] = [
+        let body: [String: Any] = [
             "spaceId": rec.spaceId,
             "parentId": rec.parentId,
             "name": rec.name,
             "size": rec.size,
             "mimeType": rec.mimeType
         ]
-        if let sha = rec.sha256, !sha.isEmpty { body["expectedSha256"] = sha }
-        return try await apiJSON(origin: rec.serverOrigin, method: "POST", path: "/v1/uploads", privateToken: privateToken, body: body)
+        var path = "/v1/uploads"
+        if let cp = rec.conflictPolicy, !cp.isEmpty {
+            path += "?backupConflict=\(cp)"
+        }
+        return try await apiJSON(origin: rec.serverOrigin, method: "POST", path: path, privateToken: privateToken, body: body)
     }
 
     private func scheduleBackgroundChunk(
@@ -3131,10 +3236,13 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 self.emitUpdateLocked()
             }
         }
+        let policy = getRecord(recordId)?.0.conflictPolicy
+        var finalizePath = "/v1/uploads/\(sessionId)/finalize"
+        if let cp = policy, !cp.isEmpty { finalizePath += "?backupConflict=\(cp)" }
         var state: [String: Any] = alreadyQueued
             ? try await apiJSON(origin: origin, method: "GET", path: "/v1/uploads/\(sessionId)", privateToken: privateToken)
-            : try await apiJSON(origin: origin, method: "POST", path: "/v1/uploads/\(sessionId)/finalize", privateToken: privateToken)
-        for _ in 0..<180 {
+            : try await apiJSON(origin: origin, method: "POST", path: finalizePath, privateToken: privateToken)
+        for attempt in 0..<180 {
             let st = (state["status"] as? String) ?? ""
             if st == "COMPLETED" || st == "SKIPPED" {
                 completeRecord(recordId)
@@ -3147,7 +3255,8 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             if st != "QUEUED" && st != "PROCESSING" {
                 throw NSError(domain: "ManualUpload", code: 409, userInfo: [NSLocalizedDescriptionKey: "上传会话已取消或过期"])
             }
-            try await Task.sleep(nanoseconds: 2_000_000_000)
+            let delayNs: UInt64 = attempt < 6 ? 500_000_000 : 1_500_000_000
+            try await Task.sleep(nanoseconds: delayNs)
             state = try await apiJSON(origin: origin, method: "GET", path: "/v1/uploads/\(sessionId)", privateToken: privateToken)
         }
         throw NSError(domain: "ManualUpload", code: 504, userInfo: [NSLocalizedDescriptionKey: "服务端合并超时，请重试"])
@@ -3206,8 +3315,11 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         workQueue.async {
             guard let idx = self.records.firstIndex(where: { $0.id == recordId }),
                   self.records[idx].status == "uploading" else { return }
+            self.activeChunkProgress[chunkIdx] = frac
             let totalChunks = max(1, self.records[idx].chunkCount)
-            let pct = min(98, Int(((Double(chunkIdx) + frac) / Double(totalChunks)) * 96.0))
+            let doneCount = Double(self.activeCompletedChunks.count)
+            let inFlightFrac = self.activeInFlightChunks.reduce(0.0) { $0 + (self.activeChunkProgress[$1] ?? 0.0) }
+            let pct = min(98, Int(((doneCount + inFlightFrac) / Double(totalChunks)) * 96.0))
             if pct > self.records[idx].percent {
                 self.records[idx].percent = pct
                 self.emitUpdateLocked()
@@ -3220,6 +3332,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         let parts = desc.split(separator: "|")
         guard parts.count >= 3 else { return }
         let recordId = String(parts[0])
+        let chunkIdx = Int(parts[1]) ?? 0
         let partName = String(parts[2])
         if let partURL = try? partFileURL(name: partName) {
             try? FileManager.default.removeItem(at: partURL)
@@ -3229,16 +3342,20 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             self.ensureLoadedLocked()
             guard let idx = self.records.firstIndex(where: { $0.id == recordId }) else { return }
             guard self.records[idx].status == "uploading" else { return }
+            let coldWake = self.activeRecordId != recordId
             if let err = error {
                 if (err as NSError).code == NSURLErrorCancelled { return }
+                self.cancelBackgroundTasksLocked(forRecordId: recordId)
                 self.failRecord(recordId, message: err.localizedDescription)
                 return
             }
             if code == 423 {
+                self.cancelBackgroundTasksLocked(forRecordId: recordId)
                 self.failRecord(recordId, message: "私密空间已锁定，请解锁后重试")
                 return
             }
             if code == 401 {
+                self.cancelBackgroundTasksLocked(forRecordId: recordId)
                 let origin = self.records[idx].serverOrigin
                 Task.detached(priority: .utility) {
                     if await self.refreshAccessToken(origin: origin) {
@@ -3250,14 +3367,35 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 return
             }
             guard (200..<300).contains(code) else {
+                self.cancelBackgroundTasksLocked(forRecordId: recordId)
                 self.failRecord(recordId, message: "分片上传失败（HTTP \(code)）")
                 return
             }
             // Pin activeRecordId & pumping across background cold-start wakes so manualUploadList() never double-schedules.
             self.pumping = true
             self.activeRecordId = recordId
-            Task.detached(priority: .utility) {
-                await self.startOrContinue(recordId: recordId)
+            if coldWake {
+                // Re-hydrate exact received list from server once after a process kill wake
+                Task.detached(priority: .utility) {
+                    await self.startOrContinue(recordId: recordId)
+                }
+            } else {
+                self.activeInFlightChunks.remove(chunkIdx)
+                self.activeChunkProgress.removeValue(forKey: chunkIdx)
+                self.activeCompletedChunks.insert(chunkIdx)
+                let totalChunks = max(1, self.records[idx].chunkCount)
+                let pct = min(98, Int((Double(self.activeCompletedChunks.count) / Double(totalChunks)) * 96.0))
+                if pct > self.records[idx].percent {
+                    self.records[idx].percent = pct
+                    self.emitUpdateLocked()
+                }
+                Task.detached(priority: .utility) {
+                    do {
+                        try await self.dispatchNextChunks(recordId: recordId)
+                    } catch {
+                        self.failRecord(recordId, message: error.localizedDescription)
+                    }
+                }
             }
         }
     }

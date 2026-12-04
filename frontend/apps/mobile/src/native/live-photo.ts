@@ -38,13 +38,14 @@ interface LivePhotoBridge {
   manualUploadStageCommit(options: { id: string; privateToken?: string }): Promise<{ items: NativeManualUploadItem[] }>
   manualUploadList(): Promise<{ items: NativeManualUploadItem[] }>
   manualUploadPause(options: { id: string }): Promise<void>
-  manualUploadResume(options: { id: string; privateToken?: string }): Promise<void>
-  manualUploadRetryAll(options: { privateToken?: string }): Promise<{ retried: number }>
+  manualUploadResume(options: { id: string; privateToken?: string; conflictPolicy?: string }): Promise<void>
+  manualUploadRetryAll(options: { privateToken?: string; conflictPolicy?: string; onlyConflicts?: boolean }): Promise<{ retried: number }>
   manualUploadPauseAll(): Promise<void>
   manualUploadCancel(options: { id: string }): Promise<void>
   manualUploadClearFinished(): Promise<void>
   manualUploadClearAll(): Promise<void>
   manualUploadLockPrivate(): Promise<void>
+  manualUploadPreview(options: { id: string }): Promise<{ dataUrl: string }>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
   backupSyncConfig(options: {
@@ -408,7 +409,7 @@ export async function stageNativeManualUpload(options: {
     isPrivate: options.isPrivate,
     sha256: options.sha256,
   })
-  const CHUNK_BYTES = 2 * 1024 * 1024
+  const CHUNK_BYTES = 4 * 1024 * 1024
   for (let offset = 0; offset < options.file.size; offset += CHUNK_BYTES) {
     const slice = options.file.slice(offset, Math.min(options.file.size, offset + CHUNK_BYTES))
     const buf = await slice.arrayBuffer()
@@ -431,14 +432,23 @@ export function pauseAllNativeManualUploads() {
   if (!supportsNativeLivePhoto()) return Promise.resolve()
   return bridge.manualUploadPauseAll()
 }
-export function resumeNativeManualUpload(id: string, privateToken?: string) {
+export function resumeNativeManualUpload(id: string, privateToken?: string, conflictPolicy?: 'KEEP_BOTH' | 'REPLACE') {
   if (!supportsNativeLivePhoto()) return Promise.resolve()
-  return bridge.manualUploadResume({ id, privateToken })
+  return bridge.manualUploadResume({ id, privateToken, conflictPolicy })
 }
-export async function retryAllNativeManualUploads(privateToken?: string): Promise<number> {
+export async function retryAllNativeManualUploads(privateToken?: string, conflictPolicy?: 'KEEP_BOTH' | 'REPLACE', onlyConflicts = false): Promise<number> {
   if (!supportsNativeLivePhoto()) return 0
-  const res = await bridge.manualUploadRetryAll({ privateToken })
+  const res = await bridge.manualUploadRetryAll({ privateToken, conflictPolicy, onlyConflicts })
   return res?.retried ?? 0
+}
+export async function previewNativeManualUpload(id: string): Promise<string> {
+  if (!supportsNativeLivePhoto()) return ''
+  try {
+    const res = await bridge.manualUploadPreview({ id })
+    return res?.dataUrl ?? ''
+  } catch {
+    return ''
+  }
 }
 export function cancelNativeManualUpload(id: string) {
   if (!supportsNativeLivePhoto()) return Promise.resolve()

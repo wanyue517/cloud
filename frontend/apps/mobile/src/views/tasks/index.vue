@@ -5,29 +5,46 @@ import { spacesState } from '@/stores/spaces'
 function safeTaskName(item: { spaceId: string; name: string }) { return isTrackedPrivateSpace(item.spaceId) || spacesState.all.some(s => s.id === item.spaceId && s.kind === 'PRIVATE') ? '私密上传任务' : item.name }
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { Pause, Play, RefreshCw, RotateCcw, Trash2, X } from '@lucide/vue'
+import { Columns2, Pause, Play, RefreshCw, RotateCcw, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatDateTime } from '@repo/drive-core/format'
-import { statusLabel } from '@repo/drive-core/upload-queue'
+import { statusLabel, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { mobileDriveApi, type UploadSession } from '@/api/drive'
 import {
   activeUploadItems,
   cancelUploadTask,
   clearFinishedUploadTasks,
   completedUploadItems,
+  conflictUploadItems,
+  isUploadConflictTask,
   pauseAllUploadTasks,
   pausedOrFailedUploadItems,
   pauseUploadTask,
+  resolveUploadConflict,
   resumeOfflinePausedTasks,
   resumeUploadTask,
   retryAllUploadTasks,
   uploadState,
+  type UploadConflictDecision,
 } from '@/stores/uploads'
 import { DirectoryLoading, EmptyState, ErrorState, MobileShell, PullRefresh } from '@/components/common'
+import UploadConflictCompareSheet from '@/components/drive/UploadConflictCompareSheet.vue'
 
 type TaskTab = 'active' | 'completed' | 'paused' | 'server'
 
 const activeTab = ref<TaskTab>('active')
+const compareSheetOpen = ref(false)
+const compareTarget = ref<UploadQueueItem | null>(null)
+
+function openCompare(item: UploadQueueItem) {
+  compareTarget.value = item
+  compareSheetOpen.value = true
+}
+
+function handleConflictDecision(payload: { decision: UploadConflictDecision; applyToAll: boolean }) {
+  if (!compareTarget.value) return
+  void resolveUploadConflict(compareTarget.value.id, payload.decision, payload.applyToAll)
+}
 const serverSessions = ref<UploadSession[]>([])
 const serverLoading = ref(false)
 const serverRefreshing = ref(false)
@@ -285,6 +302,16 @@ const sessionLabels: Record<string, string> = {
               </div>
               <div class="m-record-actions">
                 <button
+                  v-if="isUploadConflictTask(item)"
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary active:bg-primary/20"
+                  aria-label="比对同名文件"
+                  @click="openCompare(item)"
+                >
+                  <Columns2 :size="14" />
+                  <span>比对</span>
+                </button>
+                <button
                   type="button"
                   class="m-icon-action text-primary active:bg-primary/10"
                   :aria-label="item.status === 'error' ? '重试' : '继续'"
@@ -363,5 +390,12 @@ const sessionLabels: Record<string, string> = {
         </div>
       </PullRefresh>
     </div>
+
+    <UploadConflictCompareSheet
+      v-model:show="compareSheetOpen"
+      :task="compareTarget"
+      :total-conflicts="conflictUploadItems.length"
+      @decide="handleConflictDecision"
+    />
   </MobileShell>
 </template>

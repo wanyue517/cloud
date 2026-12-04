@@ -378,6 +378,10 @@ public class DriveService {
         throw BizException.conflict("备份目录同名文件过多");
     }
 
+    public void assertNameAvailable(long space, long parent, String name) {
+        unique(space, parent, name, 0);
+    }
+
     private void unique(long space,long parent,String name,long except) {
         if(db.queryForObject("SELECT COUNT(*) FROM file_node WHERE space_id=? AND parent_id=? AND name=? AND deleted_at IS NULL AND id<>?",Long.class,space,parent,name,except)>0)
             throw BizException.conflict("此目录已有同名文件或文件夹");
