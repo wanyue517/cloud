@@ -354,15 +354,15 @@ public class DriveService {
             if (rows.isEmpty()) return new BackupChoice(candidate, null, null, null, false);
             var row = rows.get(0);
             long node = ((Number) row.get("id")).longValue();
-            boolean independent = "FILE".equals(row.get("node_type")) && !DirectUploadService.enabled(row.get("hidden"))
-                    && row.get("live_photo_owner_id") == null && !isProtectedMedia(space, node)
+            boolean isFile = "FILE".equals(row.get("node_type")) && row.get("live_photo_owner_id") == null;
+            boolean independent = isFile && !DirectUploadService.enabled(row.get("hidden"))
+                    && !isProtectedMedia(space, node)
                     && db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=?", row.get("current_version_id")).isEmpty();
-            if (independent) {
+            if (isFile && !"LIVE".equals(conflict) && sha256 != null && row.get("sha256") != null
+                    && row.get("size_bytes") instanceof Number n && n.longValue() == size
+                    && sha256.equalsIgnoreCase(row.get("sha256").toString())) {
                 resolveNodeAccess(user, space, node, true, false);
-                if (!"LIVE".equals(conflict) && sha256 != null && row.get("sha256") != null
-                        && row.get("size_bytes") instanceof Number n && n.longValue() == size
-                        && sha256.equalsIgnoreCase(row.get("sha256").toString()))
-                    return new BackupChoice(candidate, node, null, null, false);
+                return new BackupChoice(candidate, node, null, null, false);
             }
             if (i == 0 && "SKIP".equals(conflict)) return new BackupChoice(candidate, null, null, null, true);
             if (i == 0 && "REPLACE".equals(conflict) && independent)

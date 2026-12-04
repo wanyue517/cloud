@@ -398,14 +398,19 @@ const uploadQueue = createUploadQueue(
     for (const seg of item.name.split('/').slice(0, -1)) {
       const nextKey = `${pathKey}/${seg}`
       if (!folderCache.has(nextKey)) {
-        try {
-          folderCache.set(nextKey, (await drive.folder(item.spaceId, parent, seg)).id)
-        } catch (e) {
-          const existing = await drive.nodes(item.spaceId, { parentId: parent, folders: true, pageSize: 200 })
-          const folder = existing.items.find(n => n.name === seg)
-          if (!folder) throw e
-          folderCache.set(nextKey, folder.id)
+        let createdId: string | undefined
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const candidate = attempt === 0 ? seg : `${seg} (${attempt})`
+          try {
+            createdId = (await drive.folder(item.spaceId, parent, candidate)).id
+            break
+          } catch (e) {
+            if (e instanceof RequestError && e.httpStatus === 409) continue
+            throw e
+          }
         }
+        if (!createdId) throw new Error(`文件夹「${seg}」同名数量过多，无法自动重命名`)
+        folderCache.set(nextKey, createdId)
       }
       parent = folderCache.get(nextKey)!
       pathKey = nextKey
@@ -417,6 +422,7 @@ const uploadQueue = createUploadQueue(
     uploadTasks.value = items
     if (!items.length || items.every(item => item.status === 'completed' || item.status === 'cancelled')) {
       uploadPanelVisible.value = false
+      folderCache.clear()
       flushUploadRefresh()
     }
   },
