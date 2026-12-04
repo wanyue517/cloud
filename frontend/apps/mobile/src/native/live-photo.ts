@@ -43,6 +43,7 @@ interface LivePhotoBridge {
   manualUploadPauseAll(): Promise<void>
   manualUploadCancel(options: { id: string }): Promise<void>
   manualUploadClearFinished(): Promise<void>
+  manualUploadClearAll(): Promise<void>
   manualUploadLockPrivate(): Promise<void>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
@@ -446,6 +447,10 @@ export function cancelNativeManualUpload(id: string) {
 export function clearFinishedNativeManualUploads() {
   if (!supportsNativeLivePhoto()) return Promise.resolve()
   return bridge.manualUploadClearFinished()
+}
+export function clearAllNativeManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadClearAll()
 }
 export function lockNativePrivateManualUploads() {
   if (!supportsNativeLivePhoto()) return Promise.resolve()

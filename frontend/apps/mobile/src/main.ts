@@ -31,10 +31,12 @@ import { clearPageScroll } from '@/lib/page-scroll'
 import { clearUserProfile } from '@/stores/user'
 import { clearAccountSettings, prepareMobileAccount } from '@/stores/account-settings'
 import { clearVaultEnrollment, invalidateVaultAttempt } from '@/native/vault-biometric'
+import { clearAllNativeManualUploads } from '@/native/live-photo'
 window.addEventListener('cloudlane-native-background', invalidateVaultAttempt)
 
 window.addEventListener('cloudlane-session-reset', () => {
   void clearVaultEnrollment().catch(() => {})
+  void clearAllNativeManualUploads().catch(() => {})
   clearPageScroll(); clearUserProfile(); clearAccountSettings()
   mobileThumbCache.clear(); clearImagePreviewCaches(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
 })

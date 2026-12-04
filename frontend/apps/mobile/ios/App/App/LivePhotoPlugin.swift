@@ -50,6 +50,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "manualUploadPauseAll", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualUploadCancel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualUploadClearFinished", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "manualUploadClearAll", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualUploadLockPrivate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyProtection", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "privacyReady", returnType: CAPPluginReturnPromise),
@@ -403,6 +404,11 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
 
     @objc func manualUploadClearFinished(_ call: CAPPluginCall) {
         NativeManualUploadManager.shared.clearFinished(call)
+    }
+
+    @objc func manualUploadClearAll(_ call: CAPPluginCall) {
+        NativeManualUploadManager.shared.clearAll()
+        call.resolve()
     }
 
     @objc func manualUploadLockPrivate(_ call: CAPPluginCall) {
@@ -2544,7 +2550,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         }
         let parentId = call.getString("parentId") ?? "0"
         let mimeType = call.getString("mimeType") ?? "application/octet-stream"
-        let size = Int64(call.getInt("size") ?? 0)
+        let size = Int64(call.getDouble("size") ?? 0)
         let isPrivate = call.getBool("isPrivate") ?? false
         let sha256 = call.getString("sha256")
         let cleanOrigin = serverOrigin.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
@@ -2777,6 +2783,22 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    func clearAll() {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            self.privateTokens.removeAll()
+            for rec in self.records {
+                self.cancelBackgroundTasksLocked(forRecordId: rec.id)
+                self.cleanupRecordFiles(id: rec.id)
+            }
+            self.records.removeAll()
+            self.activeRecordId = nil
+            self.pumping = false
+            self.saveManifestLocked()
+            self.emitUpdateLocked()
+        }
+    }
+
     func lockPrivate() {
         workQueue.async {
             self.ensureLoadedLocked()
@@ -2853,6 +2875,8 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             UserDefaults.standard.set(newRefresh, forKey: "CapacitorStorage.cloudlane.refreshToken")
         }
         UserDefaults.standard.set(nowMs, forKey: "CapacitorStorage.cloudlane.tokenUpdatedAt")
+        // Signal JS warm-resume drainCompleted() to pull rotated tokens into in-memory TokenStorage.
+        UserDefaults.standard.set(true, forKey: "cloudlane.native.backup.tokenRefreshed")
         return true
     }
 
@@ -2962,13 +2986,14 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 session = try await createServerSession(rec: rec, privateToken: pt)
             }
             let status = (session["status"] as? String) ?? "UPLOADING"
-            if status == "COMPLETED" {
+            if status == "COMPLETED" || status == "SKIPPED" {
                 completeRecord(recordId)
                 return
             }
             if status == "CANCELLED" || status == "EXPIRED" {
                 session = try await createServerSession(rec: rec, privateToken: pt)
-                if ((session["status"] as? String) ?? "") == "COMPLETED" {
+                let createdStatus = (session["status"] as? String) ?? ""
+                if createdStatus == "COMPLETED" || createdStatus == "SKIPPED" {
                     completeRecord(recordId)
                     return
                 }
@@ -2977,7 +3002,19 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             let chunkSize = (session["chunkSize"] as? Int) ?? (5 * 1024 * 1024)
             let chunkCount = max(1, (session["chunkCount"] as? Int) ?? 1)
             let uploadMode = (session["uploadMode"] as? String) ?? "PROXY"
-            let received = Set((session["received"] as? [Int]) ?? [])
+
+            if status == "QUEUED" || status == "PROCESSING" {
+                try await finalizeAndPoll(recordId: recordId, origin: rec.serverOrigin, sessionId: sid, privateToken: pt, alreadyQueued: true)
+                return
+            }
+
+            // For S3 DIRECT mode, GET /v1/uploads/{id} does not query S3 ListParts;
+            // POST /v1/uploads/{id}/direct initializes multipart and returns the authoritative `received` part list.
+            var received = Set((session["received"] as? [Int]) ?? [])
+            if uploadMode == "DIRECT" {
+                let directInfo = try await apiJSON(origin: rec.serverOrigin, method: "POST", path: "/v1/uploads/\(sid)/direct", privateToken: pt)
+                received = Set((directInfo["received"] as? [Int]) ?? [])
+            }
 
             workQueue.sync {
                 if let idx = self.records.firstIndex(where: { $0.id == recordId }) {
@@ -2989,11 +3026,6 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                     self.saveManifestLocked()
                     self.emitUpdateLocked()
                 }
-            }
-
-            if status == "QUEUED" || status == "PROCESSING" {
-                try await finalizeAndPoll(recordId: recordId, origin: rec.serverOrigin, sessionId: sid, privateToken: pt, alreadyQueued: true)
-                return
             }
 
             // Find next missing chunk index
@@ -3048,9 +3080,9 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
 
         var req: URLRequest
         if uploadMode == "DIRECT" {
-            _ = try await apiJSON(origin: rec.serverOrigin, method: "POST", path: "/v1/uploads/\(sessionId)/direct", privateToken: privateToken)
             let presigned = try await apiJSON(origin: rec.serverOrigin, method: "GET", path: "/v1/uploads/\(sessionId)/direct/parts/\(chunkIndex)", privateToken: privateToken)
-            guard let rawUrl = presigned["url"] as? String, let targetURL = URL(string: rawUrl) else {
+            guard let rawUrl = (presigned["uploadUrl"] as? String) ?? (presigned["url"] as? String),
+                  let targetURL = URL(string: rawUrl) else {
                 throw NSError(domain: "ManualUpload", code: 500, userInfo: [NSLocalizedDescriptionKey: "获取直传分片地址失败"])
             }
             try writeFileSlice(from: stagedURL, start: start, end: end, to: partURL)
@@ -3104,7 +3136,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             : try await apiJSON(origin: origin, method: "POST", path: "/v1/uploads/\(sessionId)/finalize", privateToken: privateToken)
         for _ in 0..<180 {
             let st = (state["status"] as? String) ?? ""
-            if st == "COMPLETED" {
+            if st == "COMPLETED" || st == "SKIPPED" {
                 completeRecord(recordId)
                 return
             }
@@ -3221,6 +3253,9 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 self.failRecord(recordId, message: "分片上传失败（HTTP \(code)）")
                 return
             }
+            // Pin activeRecordId & pumping across background cold-start wakes so manualUploadList() never double-schedules.
+            self.pumping = true
+            self.activeRecordId = recordId
             Task.detached(priority: .utility) {
                 await self.startOrContinue(recordId: recordId)
             }
