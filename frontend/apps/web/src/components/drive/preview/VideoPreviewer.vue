@@ -504,7 +504,7 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
   activeStreamMode = ticket.mode
   activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
   const resolvedAsset = ticket.assetType ?? assetType
-  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 8_000 : 20_000
+  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 15_000 : 25_000
   const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
   if (seq !== runSeq) return 'failed'
   if ((outcome === 'failed' || outcome === 'decode-error') && ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy) {

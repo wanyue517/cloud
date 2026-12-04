@@ -1,10 +1,12 @@
 import { drive, type DriveNode } from '@/api/drive'
 import { resolvePreviewKind } from '@repo/drive-core/preview-registry'
+import { toast } from '@repo/ui/toast'
 import { saveBlob } from '@/utils/request'
 
 export async function downloadNode(node: DriveNode, versionId?: string): Promise<void> {
   const version = versionId ?? node.currentVersionId ?? undefined
   const stem = node.name.replace(/\.[^.]+$/, '')
+  toast.info(`正在下载「${node.name}」…`)
   if (resolvePreviewKind(node.name, node.mimeType) === 'image') {
     let state = await drive.livePhoto(node, version)
     if (state.livePhoto) {

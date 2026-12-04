@@ -531,7 +531,7 @@ async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: 
   activeStreamMode = ticket.mode
   activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
   const resolvedAsset = ticket.assetType ?? assetType
-  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 8_000 : 20_000
+  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 15_000 : 25_000
   const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
   if (seq !== runSeq) return 'failed'
   if ((outcome === 'failed' || outcome === 'decode-error') && ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy) {
@@ -1149,6 +1149,17 @@ onBeforeUnmount(() => {
       >
         <p class="text-sm font-medium text-white/90">暂时无法播放</p>
         <p v-if="playbackError" class="text-xs text-white/80">{{ playbackError }}</p>
+        <IosButton
+          v-if="nativePlayerAvailable"
+          block
+          size="small"
+          round
+          type="primary"
+          :loading="launchingNative"
+          @click="launchNativePlayback()"
+        >
+          使用原生播放器播放
+        </IosButton>
         <IosButton
           block
           size="small"
