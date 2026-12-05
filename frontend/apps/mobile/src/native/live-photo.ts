@@ -99,6 +99,8 @@ interface LivePhotoBridge {
   exportPickedAsset(options: { assetId: string }): Promise<MediaSelection>
   save(options: { sessionId: string; photoName: string; videoName: string }): Promise<void>
   cleanup(options: { sessionId: string }): Promise<void>
+  tempCacheStats(): Promise<{ bytes: number; count: number }>
+  clearTempCaches(): Promise<void>
   addListener?(
     eventName: 'pickMediaProgress',
     listenerFunc: (event: { current: number; total: number }) => void,
@@ -320,6 +322,24 @@ export async function exportNativePickedAsset(assetId: string): Promise<MediaSel
 
 export async function cleanupNativeSession(sessionId: string): Promise<void> {
   await bridge.cleanup({ sessionId }).catch(() => {})
+}
+
+export async function readNativeTempCacheStats(): Promise<{ bytes: number; count: number }> {
+  if (!supportsNativeLivePhoto()) return { bytes: 0, count: 0 }
+  try {
+    const res = await bridge.tempCacheStats()
+    return {
+      bytes: Math.max(0, Number(res?.bytes) || 0),
+      count: Math.max(0, Number(res?.count) || 0),
+    }
+  } catch {
+    return { bytes: 0, count: 0 }
+  }
+}
+
+export async function clearNativeTempCaches(): Promise<void> {
+  if (!supportsNativeLivePhoto()) return
+  await bridge.clearTempCaches().catch(() => {})
 }
 
 export async function cleanupPartialLiveNodes(spaceId: string, partial: LivePhotoPartialState): Promise<void> {

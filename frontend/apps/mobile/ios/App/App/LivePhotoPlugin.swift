@@ -23,6 +23,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "exportPickedAsset", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "tempCacheStats", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearTempCaches", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
@@ -1071,6 +1073,75 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             PHLivePhoto.request(withResourceFileURLs: [photo, video], placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { livePhoto, info in
                 if (info[PHLivePhotoInfoIsDegradedKey] as? Bool) == true { return }
                 continuation.resume(returning: livePhoto != nil && info[PHLivePhotoInfoErrorKey] == nil)
+            }
+        }
+    }
+
+    public override func load() {
+        super.load()
+        // Automatically sweep orphaned temp directories left from prior crashes or forced kills.
+        DispatchQueue.global(qos: .utility).async {
+            Self.clearCacheSubdir("cloudlane-live")
+            Self.clearCacheSubdir("cloudlane-export")
+            NativeManualUploadManager.shared.cleanupOrphanFiles()
+        }
+    }
+
+    private static func dirStats(_ dir: URL) -> (bytes: Int64, count: Int) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path),
+              let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) else {
+            return (0, 0)
+        }
+        var totalBytes: Int64 = 0
+        var totalCount = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { continue }
+            totalBytes += Int64(values.fileSize ?? 0)
+            totalCount += 1
+        }
+        return (totalBytes, totalCount)
+    }
+
+    private static func clearCacheSubdir(_ name: String) {
+        guard let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else { return }
+        let dir = cache.appendingPathComponent(name, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: dir.path) else { return }
+        if let children = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for child in children {
+                try? FileManager.default.removeItem(at: child)
+            }
+        }
+    }
+
+    @objc func tempCacheStats(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            var bytes: Int64 = 0
+            var count = 0
+            if let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+                for name in ["cloudlane-live", "cloudlane-export"] {
+                    let s = Self.dirStats(cache.appendingPathComponent(name, isDirectory: true))
+                    bytes += s.bytes
+                    count += s.count
+                }
+            }
+            let orphan = NativeManualUploadManager.shared.orphanFilesStats()
+            bytes += orphan.bytes
+            count += orphan.count
+            DispatchQueue.main.async {
+                call.resolve(["bytes": bytes, "count": count])
+            }
+        }
+    }
+
+    @objc func clearTempCaches(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            Self.clearCacheSubdir("cloudlane-live")
+            Self.clearCacheSubdir("cloudlane-export")
+            NativeManualUploadManager.shared.cleanupOrphanFiles()
+            DispatchQueue.main.async {
+                call.resolve()
             }
         }
     }
@@ -2766,9 +2837,65 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
             records = []
             return
         }
-        // Drop incomplete staging entries left from a crash mid-copy
+        // Drop incomplete staging entries left from a crash mid-copy and remove orphan disk files
         records = decoded.filter { $0.status != "staging" }
         saveManifestLocked()
+        cleanupOrphanFilesLocked()
+    }
+
+    func orphanFilesStats() -> (bytes: Int64, count: Int) {
+        workQueue.sync {
+            ensureLoadedLocked()
+            return orphanFilesStatsLocked()
+        }
+    }
+
+    func cleanupOrphanFiles() {
+        workQueue.async {
+            self.ensureLoadedLocked()
+            self.cleanupOrphanFilesLocked()
+        }
+    }
+
+    private func isActiveManualUploadFile(_ filename: String, activeIds: Set<String>) -> Bool {
+        if filename == "queue.json" { return true }
+        for id in activeIds {
+            if filename == "\(id).bin" || (filename.hasPrefix("\(id)-") && filename.hasSuffix(".tmp")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func orphanFilesStatsLocked() -> (bytes: Int64, count: Int) {
+        guard let dir = try? baseDir(),
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else {
+            return (0, 0)
+        }
+        let activeIds = Set(records.filter { $0.status == "queued" || $0.status == "uploading" || $0.status == "paused" || $0.status == "error" || $0.status == "staging" }.map { $0.id })
+        var bytes: Int64 = 0
+        var count = 0
+        for file in files {
+            if isActiveManualUploadFile(file.lastPathComponent, activeIds: activeIds) { continue }
+            if let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true {
+                bytes += Int64(values.fileSize ?? 0)
+                count += 1
+            }
+        }
+        return (bytes, count)
+    }
+
+    private func cleanupOrphanFilesLocked() {
+        guard let dir = try? baseDir(),
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return
+        }
+        let activeIds = Set(records.filter { $0.status == "queued" || $0.status == "uploading" || $0.status == "paused" || $0.status == "error" || $0.status == "staging" }.map { $0.id })
+        for file in files {
+            if !isActiveManualUploadFile(file.lastPathComponent, activeIds: activeIds) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     private func saveManifestLocked() {

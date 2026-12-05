@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ChevronDown, Film, HardDrive, Image as ImageIcon, Layers, Trash2 } from '@lucide/vue'
+import { ChevronDown, Film, FolderClock, HardDrive, Image as ImageIcon, Layers, Trash2 } from '@lucide/vue'
 import { formatBytes } from '@repo/drive-core/format'
 import { MobileShell } from '@/components/common'
 import IosButton from '@/components/ios/IosButton.vue'
@@ -13,10 +13,23 @@ import {
   type MediaCacheStats,
 } from '@/lib/media-cache'
 import { mobileThumbCache } from '@/lib/thumb-cache'
+import { clearNativeTempCaches, readNativeTempCacheStats, supportsNativeLivePhoto } from '@/native/live-photo'
+import { activeUploadItems } from '@/stores/uploads'
+
+async function safeClearNativeTemp(): Promise<boolean> {
+  // In-flight uploads still read their exported temp files; never delete them mid-transfer.
+  if (activeUploadItems.value.length > 0) return false
+  await clearNativeTempCaches()
+  return true
+}
+
+type CacheRowKey = MediaCacheCategory | 'temp'
 
 const loading = ref(true)
 const clearing = ref(false)
-const clearingCategory = ref<MediaCacheCategory | ''>('')
+const clearingCategory = ref<CacheRowKey | ''>('')
+const tempStats = ref({ bytes: 0, count: 0 })
+const hasNativeTempCache = supportsNativeLivePhoto()
 const stats = ref<MediaCacheStats>({
   thumbBytes: 0,
   thumbCount: 0,
@@ -35,17 +48,24 @@ let unsubChange: (() => void) | undefined
 
 async function refreshStats() {
   try {
-    const next = await mobileMediaCache.getStats()
+    const [next, nativeTemp] = await Promise.all([
+      mobileMediaCache.getStats(),
+      readNativeTempCacheStats(),
+    ])
     stats.value = next
+    tempStats.value = nativeTemp
     selectedLimitMb.value = next.limitMb
   } finally {
     loading.value = false
   }
 }
 
+const combinedTotalBytes = computed(() => stats.value.totalBytes + tempStats.value.bytes)
+const combinedTotalCount = computed(() => stats.value.totalCount + tempStats.value.count)
+
 const usagePercent = computed(() => {
   if (stats.value.limitBytes <= 0) return 0
-  return Math.min(100, Math.round((stats.value.totalBytes / stats.value.limitBytes) * 100))
+  return Math.min(100, Math.round((combinedTotalBytes.value / stats.value.limitBytes) * 100))
 })
 
 const thumbPercent = computed(() =>
@@ -56,6 +76,9 @@ const imagePercent = computed(() =>
 )
 const livePercent = computed(() =>
   stats.value.limitBytes > 0 ? Math.min(100, (stats.value.liveBytes / stats.value.limitBytes) * 100) : 0,
+)
+const tempPercent = computed(() =>
+  stats.value.limitBytes > 0 ? Math.min(100, (tempStats.value.bytes / stats.value.limitBytes) * 100) : 0,
 )
 
 function formatLimitLabel(mb: number) {
@@ -69,15 +92,22 @@ async function onLimitChange(nextMb: number) {
   showToast(`缓存上限已设为 ${formatLimitLabel(nextMb)}`)
 }
 
-async function clearSingleCategory(category: MediaCacheCategory, label: string) {
+async function clearSingleCategory(category: CacheRowKey, label: string) {
   if (clearing.value || clearingCategory.value) return
   clearingCategory.value = category
   try {
-    await mobileMediaCache.clearCategory(category)
-    if (category === 'thumb') mobileThumbCache.clear()
-    if (category === 'image') {
-      imagePreviewCache.clear()
-      originalImageCache.clear()
+    if (category === 'temp') {
+      if (!(await safeClearNativeTemp())) {
+        showToast('有任务正在上传，请完成或暂停后再清理临时缓存')
+        return
+      }
+    } else {
+      await mobileMediaCache.clearCategory(category)
+      if (category === 'thumb') mobileThumbCache.clear()
+      if (category === 'image') {
+        imagePreviewCache.clear()
+        originalImageCache.clear()
+      }
     }
     await refreshStats()
     showToast(`已清理${label}`)
@@ -87,11 +117,11 @@ async function clearSingleCategory(category: MediaCacheCategory, label: string) 
 }
 
 async function handleClearAll() {
-  if (clearing.value || stats.value.totalBytes === 0) return
+  if (clearing.value || combinedTotalBytes.value === 0) return
   try {
     await showConfirmDialog({
       title: '清理全部本地缓存',
-      message: `将清理 ${formatBytes(stats.value.totalBytes)} 的缩略图、图片与实况视频缓存（不影响云端文件）。`,
+      message: `将清理 ${formatBytes(combinedTotalBytes.value)} 的本地缓存与临时文件（不影响云端文件）。`,
       confirmButtonText: '立即清理',
       confirmButtonColor: 'var(--destructive)',
     })
@@ -100,12 +130,12 @@ async function handleClearAll() {
   }
   clearing.value = true
   try {
-    await mobileMediaCache.clearAll()
+    const [, tempCleared] = await Promise.all([mobileMediaCache.clearAll(), safeClearNativeTemp()])
     mobileThumbCache.clear()
     imagePreviewCache.clear()
     originalImageCache.clear()
     await refreshStats()
-    showToast('本地缓存已全部清理')
+    showToast(tempCleared || !hasNativeTempCache ? '本地缓存已全部清理' : '已清理媒体缓存，上传进行中的临时文件已保留')
   } finally {
     clearing.value = false
   }
@@ -113,7 +143,7 @@ async function handleClearAll() {
 
 const categoryRows = computed(() => [
   {
-    key: 'thumb' as const,
+    key: 'thumb' as CacheRowKey,
     label: '缩略图缓存',
     desc: '文件列表与云端相册缩略图',
     bytes: stats.value.thumbBytes,
@@ -123,7 +153,7 @@ const categoryRows = computed(() => [
     icon: Layers,
   },
   {
-    key: 'image' as const,
+    key: 'image' as CacheRowKey,
     label: '图片缓存',
     desc: '已浏览过的高清预览图与原图',
     bytes: stats.value.imageBytes,
@@ -133,7 +163,7 @@ const categoryRows = computed(() => [
     icon: ImageIcon,
   },
   {
-    key: 'live' as const,
+    key: 'live' as CacheRowKey,
     label: '实况视频缓存',
     desc: '已加载的实况照片动态视频',
     bytes: stats.value.liveBytes,
@@ -142,6 +172,20 @@ const categoryRows = computed(() => [
     iconClass: 'text-violet-500 bg-violet-500/12',
     icon: Film,
   },
+  ...(hasNativeTempCache
+    ? [
+        {
+          key: 'temp' as CacheRowKey,
+          label: '临时缓存',
+          desc: '相册导入、文件下载等临时文件',
+          bytes: tempStats.value.bytes,
+          count: tempStats.value.count,
+          colorClass: 'bg-amber-500',
+          iconClass: 'text-amber-500 bg-amber-500/12',
+          icon: FolderClock,
+        },
+      ]
+    : []),
 ])
 
 onMounted(() => {
@@ -170,7 +214,7 @@ onBeforeUnmount(() => {
             <div>
               <p class="text-xs text-muted-foreground">本地媒体缓存占用</p>
               <p class="text-xl font-bold tracking-tight text-foreground tabular-nums">
-                {{ loading ? '计算中…' : formatBytes(stats.totalBytes) }}
+                {{ loading ? '计算中…' : formatBytes(combinedTotalBytes) }}
               </p>
             </div>
           </div>
@@ -197,14 +241,20 @@ onBeforeUnmount(() => {
               class="h-full bg-violet-500 transition-[width] duration-300"
               :style="{ width: `${livePercent}%` }"
             />
+            <div
+              v-if="tempPercent > 0"
+              class="h-full bg-amber-500 transition-[width] duration-300"
+              :style="{ width: `${tempPercent}%` }"
+            />
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-3">
               <span class="inline-flex items-center gap-1"><i class="h-2 w-2 rounded-full bg-sky-500" />缩略图</span>
               <span class="inline-flex items-center gap-1"><i class="h-2 w-2 rounded-full bg-emerald-500" />图片</span>
               <span class="inline-flex items-center gap-1"><i class="h-2 w-2 rounded-full bg-violet-500" />实况</span>
+              <span v-if="hasNativeTempCache" class="inline-flex items-center gap-1"><i class="h-2 w-2 rounded-full bg-amber-500" />临时缓存</span>
             </div>
-            <span class="tabular-nums">已用 {{ usagePercent }}% · 共 {{ stats.totalCount }} 项</span>
+            <span class="tabular-nums">已用 {{ usagePercent }}% · 共 {{ combinedTotalCount }} 项</span>
           </div>
         </div>
 
@@ -214,12 +264,12 @@ onBeforeUnmount(() => {
           type="danger"
           plain
           :loading="clearing"
-          :disabled="stats.totalBytes === 0"
+          :disabled="combinedTotalBytes === 0"
           @click="handleClearAll"
         >
           <span class="inline-flex items-center gap-1.5">
             <Trash2 :size="15" />
-            <span>{{ stats.totalBytes > 0 ? `一键清理全部缓存 (${formatBytes(stats.totalBytes)})` : '暂无可清理缓存' }}</span>
+            <span>{{ combinedTotalBytes > 0 ? `一键清理全部缓存 (${formatBytes(combinedTotalBytes)})` : '暂无可清理缓存' }}</span>
           </span>
         </IosButton>
       </section>

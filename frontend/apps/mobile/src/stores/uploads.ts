@@ -451,6 +451,15 @@ function isAbortLikeError(err: unknown): boolean {
   return e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED'
 }
 
+function releaseAssetExportedTemp(task: AlbumTaskRecord) {
+  // PHAsset-backed tasks can re-export on demand via assetId; never keep 20-60MB temp files on disk when paused/failed.
+  if (task.entry.kind === 'asset' && task.exported) {
+    const sessionId = task.exported.sessionId
+    task.exported = null
+    void cleanupNativeSession(sessionId)
+  }
+}
+
 function pauseAlbumTaskInternal(task: AlbumTaskRecord, reason: string) {
   if (task.status !== 'uploading' && task.status !== 'queued') return
   task.status = 'paused'
@@ -459,6 +468,7 @@ function pauseAlbumTaskInternal(task: AlbumTaskRecord, reason: string) {
     task.controller.abort()
     task.controller = null
   }
+  releaseAssetExportedTemp(task)
 }
 
 function isCloudPhotoThrottleError(err: unknown): boolean {
@@ -543,6 +553,7 @@ async function pumpAlbumQueue() {
         emitCompleted({ spaceId: next.spaceId, parentId: next.parentId, name: next.name })
       } catch (err) {
         next.controller = null
+        releaseAssetExportedTemp(next)
         const statusNow = next.status as UploadQueueItem['status']
         if (statusNow === 'paused' || statusNow === 'cancelled') {
           syncMergedItems()
