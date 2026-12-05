@@ -14,6 +14,7 @@ export type DriveNode = Omit<Required<ApiSchemas['DriveModels_Node']>, 'nodeType
   nodeType: 'FILE' | 'FOLDER'
   currentVersionId: ResourceId | null
   hasContent?: boolean
+  livePhoto?: boolean
 }
 export type NodePage = Omit<Required<ApiSchemas['DriveModels_Page']>, 'items'> & { items: DriveNode[] }
 export type FileVersion = Required<ApiSchemas['DriveModels_Version']>

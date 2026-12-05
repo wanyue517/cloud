@@ -23,11 +23,16 @@ public final class DriveModels {
     }
     public record Node(String id, String spaceId, String parentId, String name, String nodeType,
                        String currentVersionId, long revision, long size, String mimeType,
-                       boolean hidden, String updatedAt, boolean hasChildren, boolean hasContent) {
+                       boolean hidden, String updatedAt, boolean hasChildren, boolean hasContent, boolean livePhoto) {
+        public Node(String id, String spaceId, String parentId, String name, String nodeType,
+                    String currentVersionId, long revision, long size, String mimeType,
+                    boolean hidden, String updatedAt, boolean hasChildren, boolean hasContent) {
+            this(id, spaceId, parentId, name, nodeType, currentVersionId, revision, size, mimeType, hidden, updatedAt, hasChildren, hasContent, false);
+        }
         public Node(String id, String spaceId, String parentId, String name, String nodeType,
                     String currentVersionId, long revision, long size, String mimeType,
                     boolean hidden, String updatedAt, boolean hasChildren) {
-            this(id, spaceId, parentId, name, nodeType, currentVersionId, revision, size, mimeType, hidden, updatedAt, hasChildren, hasChildren);
+            this(id, spaceId, parentId, name, nodeType, currentVersionId, revision, size, mimeType, hidden, updatedAt, hasChildren, hasChildren, false);
         }
     }
     public record NodeInput(@NotBlank @Size(max=255) String name, @PositiveOrZero long parentId) {}
