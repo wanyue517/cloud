@@ -20,6 +20,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "pick", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pickMedia", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportPickedAsset", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise),
@@ -645,7 +646,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             }
             self.pickerCall = call
             self.mixedSelection = mixed
-            var configuration = PHPickerConfiguration()
+            var configuration = PHPickerConfiguration(photoLibrary: .shared())
             configuration.filter = mixed ? .any(of: [.images, .videos]) : .livePhotos
             configuration.selectionLimit = mixed ? 0 : 1
             configuration.preferredAssetRepresentationMode = .current
@@ -661,20 +662,73 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         guard let result = results.first else { pickerCall = nil; call.reject("已取消选择", "CANCELLED"); return }
         if mixedSelection {
             let total = results.count
-            DispatchQueue.main.async {
-                self.notifyListeners("pickMediaProgress", data: ["current": 1, "total": total])
-            }
             Task {
-                var items = [[String: Any]]()
+                var resolved = Array<[String: Any]?>(repeating: nil, count: total)
                 var errors = [String]()
-                for (idx, item) in results.enumerated() {
-                    let current = idx + 1
-                    DispatchQueue.main.async {
-                        self.notifyListeners("pickMediaProgress", data: ["current": current, "total": total])
+                var fallbackIndices = [Int]()
+
+                // 1. Fast path: resolve PHAsset metadata with zero disk I/O (avoids PHPicker XPC timeout for 60+ items).
+                let assetIds = results.compactMap { $0.assetIdentifier }
+                var assetMap = [String: PHAsset]()
+                if !assetIds.isEmpty {
+                    let fetched = PHAsset.fetchAssets(withLocalIdentifiers: assetIds, options: nil)
+                    fetched.enumerateObjects { asset, _, _ in
+                        assetMap[asset.localIdentifier] = asset
                     }
-                    do { items.append(try await self.exportPickedItem(item)) }
-                    catch { errors.append(error.localizedDescription) }
                 }
+
+                for (idx, item) in results.enumerated() {
+                    if let id = item.assetIdentifier, let asset = assetMap[id],
+                       let ref = self.describePickedAsset(asset, assetId: id) {
+                        resolved[idx] = ref
+                    } else {
+                        fallbackIndices.append(idx)
+                    }
+                }
+
+                // 2. Fallback path (unauthorized or Limited Photos misses): export via NSItemProvider with 3-way concurrency.
+                if !fallbackIndices.isEmpty {
+                    let fallbackTotal = fallbackIndices.count
+                    DispatchQueue.main.async {
+                        self.notifyListeners("pickMediaProgress", data: ["current": 1, "total": fallbackTotal])
+                    }
+                    let maxConcurrent = 3
+                    var completed = 0
+                    var cursor = 0
+                    await withTaskGroup(of: (Int, Result<[String: Any], Error>).self) { group in
+                        while cursor < min(maxConcurrent, fallbackIndices.count) {
+                            let idx = fallbackIndices[cursor]
+                            cursor += 1
+                            let item = results[idx]
+                            group.addTask {
+                                do { return (idx, .success(try await self.exportPickedItemWithRetry(item))) }
+                                catch { return (idx, .failure(error)) }
+                            }
+                        }
+                        for await (idx, outcome) in group {
+                            completed += 1
+                            let current = min(completed + 1, fallbackTotal)
+                            DispatchQueue.main.async {
+                                self.notifyListeners("pickMediaProgress", data: ["current": current, "total": fallbackTotal])
+                            }
+                            switch outcome {
+                            case .success(let payload): resolved[idx] = payload
+                            case .failure(let error): errors.append(error.localizedDescription)
+                            }
+                            if cursor < fallbackIndices.count {
+                                let nextIdx = fallbackIndices[cursor]
+                                cursor += 1
+                                let nextItem = results[nextIdx]
+                                group.addTask {
+                                    do { return (nextIdx, .success(try await self.exportPickedItemWithRetry(nextItem))) }
+                                    catch { return (nextIdx, .failure(error)) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let items = resolved.compactMap { $0 }
                 DispatchQueue.main.async {
                     self.pickerCall = nil
                     call.resolve(["items": items, "errors": errors])
@@ -733,6 +787,132 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                 if let error = error { continuation.resume(throwing: error) }
                 else { continuation.resume() }
             }
+        }
+    }
+
+    private func pickPrimaryResources(for asset: PHAsset) -> (isLive: Bool, primary: PHAssetResource, pairedVideo: PHAssetResource?)? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        if asset.mediaSubtypes.contains(.photoLive) {
+            // Strictly prefer edited (.fullSize*) resources over raw originals.
+            let photo = resources.first(where: { $0.type == .fullSizePhoto })
+                ?? resources.first(where: { $0.type == .photo })
+            let video = resources.first(where: { $0.type == .fullSizePairedVideo })
+                ?? resources.first(where: { $0.type == .pairedVideo })
+            if let photo = photo, let video = video {
+                return (true, photo, video)
+            }
+        }
+        if asset.mediaType == .video {
+            if let video = resources.first(where: { $0.type == .fullSizeVideo })
+                ?? resources.first(where: { $0.type == .video }) {
+                return (false, video, nil)
+            }
+        }
+        if let photo = resources.first(where: { $0.type == .fullSizePhoto })
+            ?? resources.first(where: { $0.type == .photo })
+            ?? resources.first {
+            return (false, photo, nil)
+        }
+        return nil
+    }
+
+    private func resourceFileSize(_ resource: PHAssetResource) -> Int64 {
+        if let value = resource.value(forKey: "fileSize") as? NSNumber {
+            return max(0, value.int64Value)
+        }
+        return 0
+    }
+
+    private func describePickedAsset(_ asset: PHAsset, assetId: String) -> [String: Any]? {
+        guard let picked = pickPrimaryResources(for: asset) else { return nil }
+        let type = UTType(picked.primary.uniformTypeIdentifier)
+        let ext = type?.preferredFilenameExtension ?? (asset.mediaType == .video ? "mov" : "heic")
+        let fallbackName = "Media-\(assetId.prefix(8)).\(ext)"
+        let rawName = picked.primary.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = rawName.isEmpty ? fallbackName : rawName
+        let mime = type?.preferredMIMEType ?? (asset.mediaType == .video ? "video/quicktime" : "image/heic")
+        var size = resourceFileSize(picked.primary)
+        if let paired = picked.pairedVideo {
+            size += resourceFileSize(paired)
+        }
+        return [
+            "kind": "asset",
+            "assetId": assetId,
+            "mediaKind": picked.isLive ? "live" : "file",
+            "name": name,
+            "mimeType": mime,
+            "size": size
+        ]
+    }
+
+    @objc func exportPickedAsset(_ call: CAPPluginCall) {
+        guard let assetId = call.getString("assetId"), !assetId.isEmpty else {
+            call.reject("缺少相册资源标识"); return
+        }
+        Task {
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil)
+            guard let asset = fetched.firstObject, let picked = self.pickPrimaryResources(for: asset) else {
+                DispatchQueue.main.async { call.reject("相册中已找不到该照片或视频，可能已被删除") }
+                return
+            }
+            let session = UUID().uuidString
+            do {
+                let directory = try Self.directory(session, create: true)
+                do {
+                    if picked.isLive, let pairedVideo = picked.pairedVideo {
+                        let type = UTType(picked.primary.uniformTypeIdentifier)
+                        let photoExt = type?.preferredFilenameExtension ?? "heic"
+                        let photoURL = directory.appendingPathComponent("photo.\(photoExt)")
+                        let videoURL = directory.appendingPathComponent("paired.mov")
+                        let posterURL = directory.appendingPathComponent("poster.jpg")
+                        try await self.export(picked.primary, to: photoURL)
+                        try await self.export(pairedVideo, to: videoURL)
+                        _ = try Self.checkedFile(directory, photoURL.lastPathComponent)
+                        _ = try Self.checkedFile(directory, videoURL.lastPathComponent)
+                        try LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
+                        let rawName = picked.primary.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let payload: [String: Any] = [
+                            "kind": "live",
+                            "sessionId": session,
+                            "name": rawName,
+                            "photo": self.resource(photoURL, type?.preferredMIMEType ?? "image/heic"),
+                            "video": self.resource(videoURL, "video/quicktime"),
+                            "poster": self.resource(posterURL, "image/jpeg")
+                        ]
+                        DispatchQueue.main.async { call.resolve(payload) }
+                    } else {
+                        let type = UTType(picked.primary.uniformTypeIdentifier)
+                        let ext = type?.preferredFilenameExtension ?? (asset.mediaType == .video ? "mov" : "bin")
+                        let url = directory.appendingPathComponent("media.\(ext)")
+                        try await self.export(picked.primary, to: url)
+                        _ = try Self.checkedFile(directory, url.lastPathComponent)
+                        var file = self.resource(url, type?.preferredMIMEType ?? "application/octet-stream")
+                        let rawName = picked.primary.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !rawName.isEmpty {
+                            let nsName = rawName as NSString
+                            file["name"] = nsName.deletingPathExtension + "." + ext
+                        } else {
+                            file["name"] = "Media-\(session.prefix(8)).\(ext)"
+                        }
+                        let payload: [String: Any] = ["kind": "file", "sessionId": session, "file": file]
+                        DispatchQueue.main.async { call.resolve(payload) }
+                    }
+                } catch {
+                    try? FileManager.default.removeItem(at: directory)
+                    throw error
+                }
+            } catch {
+                DispatchQueue.main.async { call.reject(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func exportPickedItemWithRetry(_ result: PHPickerResult) async throws -> [String: Any] {
+        do {
+            return try await exportPickedItem(result)
+        } catch {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            return try await exportPickedItem(result)
         }
     }
 

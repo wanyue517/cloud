@@ -722,7 +722,7 @@ onMounted(() => {
   }
   unsubUpload = onUploadCompleted(evt => {
     if (unlocked.value && activeSpace.value?.id === evt.spaceId && currentFolderId.value === evt.parentId) {
-      void loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value)
+      void loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value, false, true)
     }
   })
   if (mobileCapabilities.biometricLock) {

@@ -1,5 +1,6 @@
 import { computed, reactive } from 'vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
+import { isLockedError, normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createUploadQueue, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { getPrivateSpaceToken, isTrackedPrivateSpace, onPrivateSessionChange } from '@repo/session/private-session'
@@ -14,18 +15,26 @@ import { getServerOrigin } from '@/native/server-config'
 import {
   beginNativeUploadLease,
   cancelNativeManualUpload,
+  cleanupNativeSession,
+  cleanupPartialLiveNodes,
   clearFinishedNativeManualUploads,
   endNativeUploadLease,
+  exportNativePickedAsset,
   listNativeManualUploads,
   lockNativePrivateManualUploads,
   pauseAllNativeManualUploads,
   pauseNativeManualUpload,
+  pickNativeMediaItems,
   previewNativeManualUpload,
   resumeNativeManualUpload,
   retryAllNativeManualUploads,
   stageNativeManualUpload,
   supportsNativeLivePhoto,
+  uploadNativeMediaItem,
+  type LivePhotoPartialState,
+  type MediaSelection,
   type NativeManualUploadItem,
+  type PickedMediaEntry,
 } from '@/native/live-photo'
 
 export interface UploadCompleteEvent {
@@ -41,17 +50,43 @@ const fileCompletion = new WeakMap<File, (file: File, skipped: boolean) => void>
 const backupOptions = new WeakMap<File, { conflict: BackupConflict; scope: string }>()
 const manualConflictOverrides = new WeakMap<File, 'KEEP_BOTH' | 'REPLACE'>()
 
+interface AlbumTaskRecord {
+  id: string
+  spaceId: string
+  parentId: string
+  name: string
+  mimeType: string
+  size: number
+  isLive: boolean
+  entry: PickedMediaEntry
+  exported: MediaSelection | null
+  partialLive: LivePhotoPartialState
+  status: UploadQueueItem['status']
+  percent: number
+  message: string
+  attempts: number
+  controller: AbortController | null
+}
+
 let jsQueueItems: UploadQueueItem[] = []
 let nativeQueueItems: UploadQueueItem[] = []
+const albumTasks: AlbumTaskRecord[] = []
+let albumPumping = false
 
 export const uploadState = reactive<{
   items: UploadQueueItem[]
   offlinePausedIds: string[]
   backgroundPausedIds: string[]
+  albumBannerMessage: string
+  albumBannerSpaceId: string
+  albumBannerParentId: string
 }>({
   items: [],
   offlinePausedIds: [],
   backgroundPausedIds: [],
+  albumBannerMessage: '',
+  albumBannerSpaceId: '',
+  albumBannerParentId: '',
 })
 
 let nativeUploadLeaseHeld = false
@@ -92,13 +127,58 @@ function emitCompleted(event: UploadCompleteEvent) {
   }
 }
 
+function toAlbumQueueItem(task: AlbumTaskRecord): UploadQueueItem {
+  const placeholder = (typeof File !== 'undefined'
+    ? new File([], task.name, { type: task.mimeType || 'application/octet-stream' })
+    : ({ name: task.name, size: task.size, type: task.mimeType } as unknown as File))
+  if (typeof File !== 'undefined') {
+    try { Object.defineProperty(placeholder, 'size', { value: task.size }) } catch { /* ignore */ }
+  }
+  return {
+    id: task.id,
+    file: placeholder,
+    name: task.name,
+    spaceId: task.spaceId,
+    parentId: task.parentId,
+    status: task.status,
+    percent: task.percent,
+    message: task.message,
+    attempts: task.attempts,
+  }
+}
+
+function updateAlbumBanner() {
+  const active = albumTasks.filter(t => t.status === 'uploading' || t.status === 'queued')
+  if (active.length === 0) {
+    uploadState.albumBannerMessage = ''
+    uploadState.albumBannerSpaceId = ''
+    uploadState.albumBannerParentId = ''
+    return
+  }
+  const current = albumTasks.find(t => t.status === 'uploading') ?? active[0]!
+  const batchTasks = albumTasks.filter(
+    t => t.spaceId === current.spaceId && t.parentId === current.parentId && t.status !== 'cancelled',
+  )
+  const doneCount = batchTasks.filter(t => t.status === 'completed').length
+  const totalCount = Math.max(batchTasks.length, doneCount + active.length)
+  const idx = Math.min(totalCount, doneCount + 1)
+  const tag = current.isLive ? '实况' : '相册'
+  uploadState.albumBannerSpaceId = current.spaceId
+  uploadState.albumBannerParentId = current.parentId
+  uploadState.albumBannerMessage = `${tag}上传 ${idx}/${totalCount} · ${current.message || '准备中…'}`
+}
+
 function syncMergedItems() {
-  const merged = [...nativeQueueItems, ...jsQueueItems]
+  const albumItems = albumTasks.map(toAlbumQueueItem)
+  const merged = [...albumItems, ...nativeQueueItems, ...jsQueueItems]
   uploadState.items = merged
   const active = merged.filter(i => i.status === 'uploading' || i.status === 'queued').length
   setActiveUploadCount(active)
-  const activeJs = jsQueueItems.filter(i => i.status === 'uploading' || i.status === 'queued').length
-  syncNativeUploadLease(activeJs)
+  const activeJsAndAlbum =
+    jsQueueItems.filter(i => i.status === 'uploading' || i.status === 'queued').length +
+    albumTasks.filter(i => i.status === 'uploading' || i.status === 'queued').length
+  syncNativeUploadLease(activeJsAndAlbum)
+  updateAlbumBanner()
 }
 
 function syncNativeUploadLease(activeCount: number) {
@@ -281,7 +361,230 @@ function isNativeTaskId(id: string): boolean {
   return id.startsWith('native-')
 }
 
+function isAlbumTaskId(id: string): boolean {
+  return id.startsWith('album-')
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; code?: string }
+  return e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED'
+}
+
+function pauseAlbumTaskInternal(task: AlbumTaskRecord, reason: string) {
+  if (task.status !== 'uploading' && task.status !== 'queued') return
+  task.status = 'paused'
+  task.message = reason
+  if (task.controller) {
+    task.controller.abort()
+    task.controller = null
+  }
+}
+
+async function pumpAlbumQueue() {
+  if (albumPumping) return
+  albumPumping = true
+  try {
+    while (true) {
+      const next = albumTasks.find(t => t.status === 'queued')
+      if (!next) break
+      if (!networkStatus.online) {
+        const queued = albumTasks.filter(t => t.status === 'queued')
+        for (const t of queued) {
+          pauseAlbumTaskInternal(t, '网络已断开，恢复后可继续')
+          if (!uploadState.offlinePausedIds.includes(t.id)) uploadState.offlinePausedIds.push(t.id)
+        }
+        syncMergedItems()
+        break
+      }
+      if (isPrivateSpaceId(next.spaceId) && !getPrivateSpaceToken(next.spaceId)) {
+        pauseAlbumTaskInternal(next, '私密空间已锁定，解锁后可继续')
+        syncMergedItems()
+        continue
+      }
+
+      next.status = 'uploading'
+      next.attempts += 1
+      next.controller = new AbortController()
+      const signal = next.controller.signal
+      next.percent = Math.max(next.percent, 2)
+      next.message = next.entry.kind === 'asset'
+        ? '正在准备原件（如在 iCloud 将自动下载）…'
+        : '准备上传…'
+      syncMergedItems()
+
+      try {
+        let exported = next.exported
+        if (!exported) {
+          if (next.entry.kind === 'asset') {
+            exported = await exportNativePickedAsset(next.entry.assetId)
+            if (signal.aborted) {
+              await cleanupNativeSession(exported.sessionId)
+              continue
+            }
+            next.exported = exported
+            if (exported.kind === 'live') next.isLive = true
+          } else {
+            exported = next.entry
+            next.exported = exported
+          }
+        }
+
+        await uploadNativeMediaItem(
+          exported,
+          next.spaceId,
+          next.parentId,
+          (percent, stage) => {
+            if (next.status !== 'uploading') return
+            next.percent = percent
+            next.message = stage
+            syncMergedItems()
+          },
+          signal,
+          next.partialLive,
+        )
+
+        next.status = 'completed'
+        next.percent = 100
+        next.message = next.isLive ? '实况照片上传完成' : '上传完成'
+        next.controller = null
+        if (next.exported) {
+          await cleanupNativeSession(next.exported.sessionId)
+          next.exported = null
+        }
+        syncMergedItems()
+        emitCompleted({ spaceId: next.spaceId, parentId: next.parentId, name: next.name })
+      } catch (err) {
+        next.controller = null
+        const statusNow = next.status as UploadQueueItem['status']
+        if (statusNow === 'paused' || statusNow === 'cancelled') {
+          syncMergedItems()
+          continue
+        }
+        if (isLockedError(err) && isPrivateSpaceId(next.spaceId)) {
+          for (const t of albumTasks) {
+            if ((t.status === 'uploading' || t.status === 'queued') && isPrivateSpaceId(t.spaceId)) {
+              pauseAlbumTaskInternal(t, '私密空间已锁定，解锁后可继续')
+            }
+          }
+          syncMergedItems()
+          continue
+        }
+        if (!networkStatus.online || appInBackground || isAbortLikeError(err)) {
+          const reason = !networkStatus.online
+            ? '网络中断，恢复后可继续'
+            : '应用切入后台，回到前台自动继续'
+          next.status = 'paused'
+          next.message = reason
+          const targetBucket = !networkStatus.online
+            ? uploadState.offlinePausedIds
+            : uploadState.backgroundPausedIds
+          if (!targetBucket.includes(next.id)) targetBucket.push(next.id)
+          for (const t of albumTasks) {
+            if (t.status === 'queued') {
+              pauseAlbumTaskInternal(t, reason)
+              if (!targetBucket.includes(t.id)) targetBucket.push(t.id)
+            }
+          }
+          syncMergedItems()
+          break
+        }
+        next.status = 'error'
+        next.message = normalizeErrorMessage(err, '上传失败')
+        syncMergedItems()
+      }
+    }
+  } finally {
+    albumPumping = false
+    syncMergedItems()
+  }
+}
+
+export async function enqueueNativeAlbumUpload(
+  spaceId: string,
+  parentId: string,
+  onPreparingHint?: (message: string) => void,
+): Promise<{ enqueued: number; errors: string[]; cancelled: boolean }> {
+  if (!supportsNativeLivePhoto()) throw new Error('当前设备不支持原生相册选择')
+  if (!networkStatus.online) {
+    showToast('当前无网络连接，请联网后上传')
+    return { enqueued: 0, errors: [], cancelled: true }
+  }
+  const picked = await pickNativeMediaItems((current, total) => {
+    onPreparingHint?.(`正在准备相册原件 ${current}/${total}…`)
+  })
+  onPreparingHint?.('')
+  if (picked.items.length === 0) {
+    return { enqueued: 0, errors: picked.errors, cancelled: picked.errors.length === 0 }
+  }
+
+  if (shouldConfirmUploadOnNetwork(networkPrefs, networkStatus)) {
+    try {
+      await showConfirmDialog({
+        title: '移动网络上传提醒',
+        message: `当前为移动网络，仍要上传 ${picked.items.length} 项照片和视频（约 ${formatBytes(picked.totalBytes)}）吗？`,
+        confirmButtonText: '继续上传',
+        cancelButtonText: '取消',
+      })
+    } catch {
+      await Promise.all(
+        picked.items
+          .filter((item): item is MediaSelection => item.kind !== 'asset')
+          .map(item => cleanupNativeSession(item.sessionId)),
+      )
+      return { enqueued: 0, errors: picked.errors, cancelled: true }
+    }
+  }
+
+  const now = Date.now()
+  for (const [idx, entry] of picked.items.entries()) {
+    const id = `album-${now}-${idx}-${Math.random().toString(36).slice(2, 7)}`
+    const isLive = entry.kind === 'asset' ? entry.mediaKind === 'live' : entry.kind === 'live'
+    const name =
+      entry.kind === 'asset'
+        ? entry.name
+        : entry.kind === 'live'
+          ? entry.name || `实况照片-${idx + 1}.heic`
+          : entry.file.name
+    const mimeType =
+      entry.kind === 'asset'
+        ? entry.mimeType
+        : entry.kind === 'live'
+          ? entry.photo.mimeType
+          : entry.file.mimeType
+    const size = entry.kind === 'asset' ? entry.size : 0
+    albumTasks.push({
+      id,
+      spaceId,
+      parentId,
+      name,
+      mimeType,
+      size,
+      isLive,
+      entry,
+      exported: entry.kind === 'asset' ? null : entry,
+      partialLive: {},
+      status: 'queued',
+      percent: 0,
+      message: isLive ? '实况照片 · 等待上传' : '等待上传',
+      attempts: 0,
+      controller: null,
+    })
+  }
+  syncMergedItems()
+  void pumpAlbumQueue()
+  return { enqueued: picked.items.length, errors: picked.errors, cancelled: false }
+}
+
 export function pauseUploadTask(id: string) {
+  if (isAlbumTaskId(id)) {
+    const task = albumTasks.find(t => t.id === id)
+    if (task) {
+      pauseAlbumTaskInternal(task, '已暂停')
+      syncMergedItems()
+    }
+    return
+  }
   if (isNativeTaskId(id)) {
     void pauseNativeManualUpload(id).catch(() => {})
     return
@@ -292,6 +595,19 @@ export function pauseUploadTask(id: string) {
 export function resumeUploadTask(id: string) {
   uploadState.offlinePausedIds = uploadState.offlinePausedIds.filter(i => i !== id)
   uploadState.backgroundPausedIds = uploadState.backgroundPausedIds.filter(i => i !== id)
+  if (isAlbumTaskId(id)) {
+    const task = albumTasks.find(t => t.id === id)
+    if (!task) return
+    if (isPrivateSpaceId(task.spaceId) && !getPrivateSpaceToken(task.spaceId)) {
+      showToast('私密空间已锁定，请先解锁后再重试')
+      return
+    }
+    task.status = 'queued'
+    task.message = task.isLive ? '实况照片 · 等待重试' : '等待重试'
+    syncMergedItems()
+    void pumpAlbumQueue()
+    return
+  }
   if (isNativeTaskId(id)) {
     const target = nativeQueueItems.find(i => i.id === id)
     const token = target && isPrivateSpaceId(target.spaceId) ? getPrivateSpaceToken(target.spaceId) : undefined
@@ -331,8 +647,21 @@ export async function retryAllUploadTasks(): Promise<void> {
     }
     uploadState.offlinePausedIds = uploadState.offlinePausedIds.filter(i => i !== item.id)
     uploadState.backgroundPausedIds = uploadState.backgroundPausedIds.filter(i => i !== item.id)
+    if (isAlbumTaskId(item.id)) {
+      const task = albumTasks.find(t => t.id === item.id)
+      if (task) {
+        task.status = 'queued'
+        task.message = task.isLive ? '实况照片 · 等待重试' : '等待重试'
+        retriedCount++
+      }
+      continue
+    }
     queue.resume(item.id)
     retriedCount++
+  }
+  if (albumTasks.some(t => t.status === 'queued')) {
+    syncMergedItems()
+    void pumpAlbumQueue()
   }
 
   if (skippedLockedPrivate > 0 && retriedCount === 0) {
@@ -429,6 +758,26 @@ export async function resolveUploadConflict(
 export function cancelUploadTask(id: string) {
   uploadState.offlinePausedIds = uploadState.offlinePausedIds.filter(i => i !== id)
   uploadState.backgroundPausedIds = uploadState.backgroundPausedIds.filter(i => i !== id)
+  if (isAlbumTaskId(id)) {
+    const task = albumTasks.find(t => t.id === id)
+    if (task) {
+      task.status = 'cancelled'
+      task.message = '已取消'
+      if (task.controller) {
+        task.controller.abort()
+        task.controller = null
+      }
+      if (task.exported) {
+        void cleanupNativeSession(task.exported.sessionId)
+        task.exported = null
+      }
+      if (task.isLive && (task.partialLive.nodeId || task.partialLive.videoId || task.partialLive.posterId)) {
+        void cleanupPartialLiveNodes(task.spaceId, task.partialLive)
+      }
+      syncMergedItems()
+    }
+    return
+  }
   if (isNativeTaskId(id)) {
     void cancelNativeManualUpload(id).catch(() => {})
     return
@@ -440,6 +789,10 @@ export function pauseAllUploadTasks() {
   if (supportsNativeLivePhoto()) {
     void pauseAllNativeManualUploads().catch(() => {})
   }
+  for (const task of albumTasks) {
+    pauseAlbumTaskInternal(task, '已暂停')
+  }
+  syncMergedItems()
   queue.abortAll()
 }
 
@@ -455,6 +808,13 @@ export function clearFinishedUploadTasks() {
   if (supportsNativeLivePhoto()) {
     void clearFinishedNativeManualUploads().catch(() => {})
   }
+  for (let i = albumTasks.length - 1; i >= 0; i--) {
+    const st = albumTasks[i]!.status
+    if (st === 'completed' || st === 'cancelled') {
+      albumTasks.splice(i, 1)
+    }
+  }
+  syncMergedItems()
   queue.clearFinished()
 }
 
@@ -491,53 +851,80 @@ export function initUploadNetworkBridge() {
         }
       }
     }
+    let albumChanged = false
+    for (const task of albumTasks) {
+      if ((task.status === 'uploading' || task.status === 'queued') && isPrivateSpaceId(task.spaceId)) {
+        if (!event.scope || event.scope === task.spaceId) {
+          pauseAlbumTaskInternal(task, '私密空间已锁定，解锁后可继续')
+          albumChanged = true
+        }
+      }
+    }
+    if (albumChanged) syncMergedItems()
   })
 
   window.addEventListener('offline', () => {
-    const running = jsQueueItems
+    const runningJs = jsQueueItems
       .filter(i => i.status === 'uploading' || i.status === 'queued')
       .map(i => i.id)
-    if (running.length > 0) {
-      uploadState.offlinePausedIds = Array.from(new Set([...uploadState.offlinePausedIds, ...running]))
-      queue.abortAll()
+    const runningAlbum = albumTasks
+      .filter(i => i.status === 'uploading' || i.status === 'queued')
+    if (runningJs.length > 0 || runningAlbum.length > 0) {
+      uploadState.offlinePausedIds = Array.from(
+        new Set([...uploadState.offlinePausedIds, ...runningJs, ...runningAlbum.map(t => t.id)]),
+      )
+      if (runningJs.length > 0) queue.abortAll()
+      for (const task of runningAlbum) pauseAlbumTaskInternal(task, '网络已断开，恢复后可继续')
+      if (runningAlbum.length > 0) syncMergedItems()
       showToast('网络已断开，上传任务已自动暂停')
     }
   })
 
   window.addEventListener('online', () => {
     if (uploadState.offlinePausedIds.length > 0) {
-      showToast('网络已恢复，可点击底部胶囊一键续传')
+      showToast('网络已恢复，可点击顶部横幅查看并续传')
     }
   })
 
   // iOS background task lease expired while JS upload queue was still running:
-  // cleanly pause active JS tasks (preserving uploaded chunks) and auto-resume on foreground return.
+  // cleanly pause active JS/album tasks (preserving uploaded chunks) and auto-resume on foreground return.
   window.addEventListener('cloudlane-upload-bg-expired', () => {
     nativeUploadLeaseHeld = false
-    const running = jsQueueItems
+    const runningJs = jsQueueItems
       .filter(i => i.status === 'uploading' || i.status === 'queued')
       .map(i => i.id)
-    if (running.length > 0) {
-      uploadState.backgroundPausedIds = Array.from(new Set([...uploadState.backgroundPausedIds, ...running]))
-      for (const id of running) queue.pause(id)
+    const runningAlbum = albumTasks
+      .filter(i => i.status === 'uploading' || i.status === 'queued')
+    if (runningJs.length > 0 || runningAlbum.length > 0) {
+      uploadState.backgroundPausedIds = Array.from(
+        new Set([...uploadState.backgroundPausedIds, ...runningJs, ...runningAlbum.map(t => t.id)]),
+      )
+      for (const id of runningJs) queue.pause(id)
+      for (const task of runningAlbum) pauseAlbumTaskInternal(task, '应用切入后台，回到前台自动继续')
+      if (runningAlbum.length > 0) syncMergedItems()
     }
   })
 
   onAppStateChange(active => {
     appInBackground = !active
     if (!active) {
-      const runningCount = jsQueueItems.filter(i => i.status === 'uploading' || i.status === 'queued').length
+      const runningCount =
+        jsQueueItems.filter(i => i.status === 'uploading' || i.status === 'queued').length +
+        albumTasks.filter(i => i.status === 'uploading' || i.status === 'queued').length
       if (runningCount > 0) syncNativeUploadLease(runningCount)
       return
     }
     if (supportsNativeLivePhoto()) {
       void hydrateNativeManualUploads()
     }
-    // Returning to foreground: auto-resume any JS uploads paused or interrupted by background suspension.
+    // Returning to foreground: auto-resume any JS/album uploads paused or interrupted by background suspension.
     if (uploadState.backgroundPausedIds.length > 0 && networkStatus.online) {
       const ids = [...uploadState.backgroundPausedIds]
       uploadState.backgroundPausedIds = []
-      for (const id of ids) queue.resume(id)
+      for (const id of ids) {
+        if (isAlbumTaskId(id)) resumeUploadTask(id)
+        else queue.resume(id)
+      }
     }
   })
 }

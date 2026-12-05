@@ -1,17 +1,16 @@
-import { ref } from 'vue'
-import { formatBytes } from '@repo/drive-core/format'
+import { computed, ref } from 'vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
-import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
-import { supportsNativeLivePhoto, uploadNativeMedia } from '@/native/live-photo'
+import { showToast } from '@/lib/feedback'
+import { enqueueNativeAlbumUpload, uploadState } from '@/stores/uploads'
+import { supportsNativeLivePhoto } from '@/native/live-photo'
 
 export interface NativeMediaUploadOptions {
   spaceId: string
   parentId: string
-  /** Optional guard checked before starting and before refreshing (e.g. vault token alive). */
+  /** Optional guard checked before starting (e.g. vault token alive). */
   isActive?: () => boolean
-  /** Called throttled (~800ms) after each uploaded item and once on final completion. */
-  onRefresh: () => void | Promise<void>
+  /** Optional refresh callback (also automatically triggered per item via onUploadCompleted). */
+  onRefresh?: () => void | Promise<void>
   /** Optional error interceptor (e.g. 423 vault lock). Return true if handled. */
   onError?: (err: unknown) => boolean
 }
@@ -19,90 +18,52 @@ export interface NativeMediaUploadOptions {
 /**
  * Shared native photo/Live Photo/video upload composable used by both
  * normal Files (`files/index.vue`) and Private Space (`private/index.vue`).
+ * Delegates all picked items directly into `uploadState` so every item is tracked
+ * in 「传输任务」, supports pause/resume/retry, survives network drops & backgrounding,
+ * and cleans up partial Live Photo tracks on cancel.
  */
 export function useNativeMediaUpload() {
-  const liveUploading = ref(false)
-  const uploadingHint = ref('')
+  const picking = ref(false)
+  const localHint = ref('')
+
+  const uploadingHint = computed({
+    get: () => localHint.value || uploadState.albumBannerMessage,
+    set: (val: string) => {
+      localHint.value = val
+    },
+  })
+
+  const liveUploading = computed(() => picking.value || Boolean(uploadState.albumBannerMessage))
 
   async function runNativeMediaUpload(options: NativeMediaUploadOptions): Promise<void> {
     if (!supportsNativeLivePhoto()) return
-    if (liveUploading.value) return
+    if (picking.value) return
     if (options.isActive && !options.isActive()) return
-    if (!networkStatus.online) {
-      showToast('当前无网络连接，请联网后上传')
-      return
-    }
 
-    liveUploading.value = true
-    let lastRefreshAt = 0
-    let pendingTimer: ReturnType<typeof setTimeout> | null = null
-
-    const clearPending = () => {
-      if (pendingTimer) {
-        clearTimeout(pendingTimer)
-        pendingTimer = null
-      }
-    }
-
-    const scheduleRefresh = () => {
-      const trigger = () => {
-        pendingTimer = null
-        lastRefreshAt = Date.now()
-        if (!options.isActive || options.isActive()) {
-          void options.onRefresh()
-        }
-      }
-      const elapsed = Date.now() - lastRefreshAt
-      if (elapsed >= 800) {
-        clearPending()
-        trigger()
-      } else if (!pendingTimer) {
-        pendingTimer = setTimeout(trigger, 800 - elapsed)
-      }
-    }
-
+    picking.value = true
     try {
-      const result = await uploadNativeMedia(
+      const result = await enqueueNativeAlbumUpload(
         options.spaceId,
         options.parentId,
         (message) => {
-          uploadingHint.value = message
-        },
-        async (bytes) => {
-          if (!shouldConfirmUploadOnNetwork(networkPrefs, networkStatus)) return true
-          try {
-            await showConfirmDialog({
-              title: '移动网络上传提醒',
-              message: `当前为移动网络，仍要上传所选照片和视频（${formatBytes(bytes)}）吗？`,
-            })
-            return true
-          } catch {
-            return false
-          }
-        },
-        () => {
-          scheduleRefresh()
+          localHint.value = message
         },
       )
-      clearPending()
-      if (options.isActive && !options.isActive()) return
-      if (result.uploaded > 0) {
-        await options.onRefresh()
-      }
-      if (!result.cancelled) {
+      if (!result.cancelled && result.enqueued > 0) {
         showToast(
-          `已上传 ${result.uploaded} 项${result.errors.length ? `，${result.errors.length} 项失败：${result.errors[0]}` : ''}`,
+          `已加入传输任务（${result.enqueued} 项）${result.errors.length ? `，${result.errors.length} 项读取失败` : ''}`,
         )
+      } else if (result.errors.length > 0) {
+        showToast(`相册读取失败：${result.errors[0]}`)
       }
     } catch (err) {
       if (options.onError?.(err)) return
       if ((err as { code?: string })?.code !== 'CANCELLED') {
-        showToast(normalizeErrorMessage(err, '实况照片上传失败'))
+        showToast(normalizeErrorMessage(err, '相册选择失败'))
       }
     } finally {
-      clearPending()
-      liveUploading.value = false
-      uploadingHint.value = ''
+      picking.value = false
+      localHint.value = ''
     }
   }
 
