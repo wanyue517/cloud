@@ -147,26 +147,36 @@ onBeforeUnmount(() => {
       ]"
       :show-close-button="false"
     >
-      <div ref="shellRef" class="flex h-full min-h-0 flex-1 flex-col bg-transparent">
+      <div ref="shellRef" class="relative flex h-full min-h-0 flex-1 flex-col bg-transparent">
         <DialogDescription class="sr-only">文件只读预览外框，支持全屏、切换相邻文件与下载原文件。</DialogDescription>
         <header
-          class="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2 backdrop-blur-xl"
-          :class="kind === 'video' ? 'border-b border-white/10 bg-black/25 text-white' : 'border-b border-border/60 bg-white/35 dark:bg-slate-900/35'"
+          class="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5 transition-opacity"
+          :class="[
+            kind === 'video' || kind === 'image'
+              ? 'pointer-events-none absolute inset-x-0 top-0 z-20'
+              : 'bg-transparent',
+            kind === 'video'
+              ? 'bg-gradient-to-b from-black/45 via-black/15 to-transparent text-white'
+              : '',
+          ]"
         >
-          <div class="flex min-w-0 flex-1 items-center gap-2.5">
-            <DialogTitle class="truncate text-sm font-semibold">
+          <div class="pointer-events-auto flex min-w-0 flex-1 items-center gap-2.5">
+            <DialogTitle class="truncate text-sm font-semibold" :class="kind === 'video' ? 'drop-shadow-xs' : ''">
               {{ node.name }}<small v-if="version" class="ml-1.5 font-normal opacity-75">· 版本 {{ version.number }}</small>
             </DialogTitle>
             <span
               class="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline"
-              :class="kind === 'video' ? 'bg-white/12 text-white/80' : 'bg-foreground/6 text-muted-foreground'"
+              :class="kind === 'video' ? 'bg-white/14 text-white/85 backdrop-blur-sm' : 'bg-foreground/6 text-muted-foreground'"
             >
               {{ previewKindLabel(kind) }}
             </span>
-            <span class="hidden shrink-0 text-xs md:inline" :class="kind === 'video' ? 'text-white/65' : 'text-muted-foreground'">{{ formatSize(size) }}</span>
+            <span class="hidden shrink-0 text-xs md:inline" :class="kind === 'video' ? 'text-white/75 drop-shadow-xs' : 'text-muted-foreground'">{{ formatSize(size) }}</span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1" :class="kind === 'video' ? '[&_button]:text-white/85 [&_button:hover]:bg-white/15 [&_button:hover]:text-white' : ''">
+          <div
+            class="pointer-events-auto flex shrink-0 items-center gap-1"
+            :class="kind === 'video' ? '[&_button]:text-white/90 [&_button:hover]:bg-white/15 [&_button:hover]:text-white' : ''"
+          >
             <template v-if="canPrev || canNext">
               <Button variant="ghost" size="icon-sm" :disabled="!canPrev" title="上一个文件 (←)" aria-label="上一个文件" @click="goPrev">
                 <ChevronLeft :size="16" />

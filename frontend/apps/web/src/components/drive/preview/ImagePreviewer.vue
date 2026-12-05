@@ -181,7 +181,7 @@ onBeforeUnmount(() => {
     />
     <div
       v-if="upgrading"
-      class="pointer-events-none absolute right-4 top-4 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/85 px-3 py-1 text-xs text-muted-foreground shadow-sm border border-border/60"
+      class="pointer-events-none absolute right-4 top-14 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/85 px-3 py-1 text-xs text-muted-foreground shadow-sm border border-border/60"
     >
       <Loader2 :size="13" class="animate-spin text-primary" />
       <span>正在加载高清原图…</span>
