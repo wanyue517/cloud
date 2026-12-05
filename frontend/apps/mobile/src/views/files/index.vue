@@ -62,6 +62,7 @@ import { canEditSpace, resolveActiveSpace } from '@/lib/spaces'
 import { setTabBarHidden, showUndoToast } from '@/stores/mobile-ui'
 import { fetchSpaces, spacesState, visibleSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted } from '@/stores/uploads'
+import { filesDirCache } from '@/lib/dir-cache'
 import { supportsNativeLivePhoto, uploadNativeMedia } from '@/native/live-photo'
 import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
 import {
@@ -424,6 +425,21 @@ async function loadDirectory(reset = true) {
   }
 
   const key = directoryKey.value
+  const cachedSnapshot = reset && !refreshing.value && !showHidden.value && loadedDirectoryKey !== key
+    ? filesDirCache.get(key)
+    : undefined
+  if (cachedSnapshot) {
+    nodes.value = cachedSnapshot.items
+    total.value = cachedSnapshot.total
+    finished.value = cachedSnapshot.finished
+    stats.value = cachedSnapshot.stats
+    ancestors.value = cachedSnapshot.ancestors
+    page.value = cachedSnapshot.pagesLoaded + 1
+    loadedDirectoryKey = key
+    initialLoading.value = false
+    switchingDirectory.value = false
+    void scrollBreadcrumbsToEnd()
+  }
   const silent = reset && loadedDirectoryKey === key
   const pagesToRefresh = silent ? Math.max(1, page.value - 1) : !showHidden.value ? pageScrollMemory.depth('files:' + key) : 1
   if (reset) {
@@ -509,7 +525,17 @@ async function loadDirectory(reset = true) {
     total.value = pageRes.total
     finished.value = nodes.value.length >= pageRes.total || pageRes.items.length < PAGE_SIZE * (reset ? pagesToRefresh : 1)
     page.value = reset ? pagesToRefresh + 1 : page.value + 1
-    if (!showHidden.value) pageScrollMemory.saveDepth('files:' + key, page.value - 1)
+    if (!showHidden.value) {
+      pageScrollMemory.saveDepth('files:' + key, page.value - 1)
+      filesDirCache.set(key, {
+        items: nodes.value,
+        total: total.value,
+        finished: finished.value,
+        stats: stats.value,
+        ancestors: ancestors.value,
+        pagesLoaded: Math.max(1, page.value - 1),
+      })
+    }
   } catch (err) {
     if (signal.aborted || seq !== directorySeq || isAbortError(err)) return
     if (isLockedError(err)) {
@@ -881,6 +907,24 @@ async function triggerNativeMediaUpload() {
   if (!space || liveUploading.value) return
   if (!networkStatus.online) { showToast('当前无网络连接，请联网后上传'); return }
   liveUploading.value = true
+  let lastLiveRefreshAt = 0
+  let pendingLiveRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleLiveRefresh = () => {
+    const trigger = () => {
+      pendingLiveRefreshTimer = null
+      lastLiveRefreshAt = Date.now()
+      if (currentSpace.value?.id === space.id && routeFolderId.value === parentId) {
+        void loadDirectory(true)
+      }
+    }
+    const elapsed = Date.now() - lastLiveRefreshAt
+    if (elapsed >= 800) {
+      if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
+      trigger()
+    } else if (!pendingLiveRefreshTimer) {
+      pendingLiveRefreshTimer = setTimeout(trigger, 800 - elapsed)
+    }
+  }
   try {
     const result = await uploadNativeMedia(space.id, parentId, message => { uploadingHint.value = message }, async bytes => {
       if (!shouldConfirmUploadOnNetwork(networkPrefs, networkStatus)) return true
@@ -888,14 +932,21 @@ async function triggerNativeMediaUpload() {
         await showConfirmDialog({ title: '移动网络上传提醒', message: `当前为移动网络，仍要上传所选照片和视频（${formatBytes(bytes)}）吗？` })
         return true
       } catch { return false }
+    }, () => {
+      scheduleLiveRefresh()
     })
-    if (result.uploaded > 0) {
+    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
+    if (result.uploaded > 0 && currentSpace.value?.id === space.id && routeFolderId.value === parentId) {
       await loadDirectory(true)
     }
     if (!result.cancelled) showToast(`已上传 ${result.uploaded} 项${result.errors.length ? `，${result.errors.length} 项失败：${result.errors[0]}` : ''}`)
   } catch (error) {
     if ((error as { code?: string }).code !== 'CANCELLED') showToast(normalizeErrorMessage(error, '实况照片上传失败'))
-  } finally { liveUploading.value = false; uploadingHint.value = '' }
+  } finally {
+    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
+    liveUploading.value = false
+    uploadingHint.value = ''
+  }
 }
 
 let mediaPickWaitTimer: ReturnType<typeof setTimeout> | null = null
@@ -1459,6 +1510,7 @@ async function confirmTrashNode(node: DriveNode) {
         </button>
       </div>
     </header>
+    <div v-if="switchingDirectory" class="m-dir-progress shrink-0" aria-hidden="true" />
 
     <!-- 上传进度轻提示条 -->
     <Transition name="m-slide-down">

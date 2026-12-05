@@ -647,7 +647,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             self.mixedSelection = mixed
             var configuration = PHPickerConfiguration()
             configuration.filter = mixed ? .any(of: [.images, .videos]) : .livePhotos
-            configuration.selectionLimit = mixed ? 20 : 1
+            configuration.selectionLimit = mixed ? 0 : 1
             configuration.preferredAssetRepresentationMode = .current
             let picker = PHPickerViewController(configuration: configuration)
             picker.delegate = self
@@ -663,7 +663,9 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             Task {
                 var items = [[String: Any]]()
                 var errors = [String]()
-                for item in results {
+                let total = results.count
+                for (idx, item) in results.enumerated() {
+                    self.notifyListeners("pickMediaProgress", data: ["current": idx + 1, "total": total])
                     do { items.append(try await self.exportPickedItem(item)) }
                     catch { errors.append(error.localizedDescription) }
                 }

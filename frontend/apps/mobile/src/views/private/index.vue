@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
 import IosButton from '@/components/ios/IosButton.vue'
@@ -44,6 +44,7 @@ import {
   type PrivateSpaceItem,
 } from '@/api/drive'
 import {
+  formatSortLabel,
   loadFileViewMode,
   loadSortConfig,
   saveFileViewMode,
@@ -51,6 +52,8 @@ import {
   type FileViewMode,
   type SortConfig,
 } from '@/lib/file-actions'
+import { privateDirCache } from '@/lib/dir-cache'
+import { smoothScrollTo } from '@/lib/motion'
 import { getMobileThumbWidth, networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
 import { handleVaultLockedError } from '@/lib/private-vault'
 import { privateThumbCache, supportsFileThumbnail, thumbnailCacheKey } from '@/lib/thumb-cache'
@@ -146,6 +149,7 @@ const currentFolderId = ref('0')
 const folderTrail = ref<{ id: string; name: string }[]>([])
 const spaceNodes = ref<DriveNode[]>([])
 const loadingNodes = ref(false)
+const switchingPrivateDir = ref(false)
 const loadingMoreNodes = ref(false)
 const loadMoreNodesError = ref(false)
 const privatePage = ref(1)
@@ -154,6 +158,25 @@ const PRIVATE_PAGE_SIZE = 60
 const privateViewMode = ref<FileViewMode>(loadFileViewMode())
 const privateSortConfig = ref<SortConfig>(loadSortConfig())
 const sortSheetOpen = ref(false)
+const privateBreadcrumbRef = ref<HTMLElement | null>(null)
+let privateDirAbort: AbortController | null = null
+
+function privateDirCacheKey(spaceId: string, folderId: string) {
+  return `${spaceId}:${folderId}:${privateSortConfig.value.field}:${privateSortConfig.value.order}`
+}
+
+async function scrollPrivateBreadcrumbsToEnd() {
+  await nextTick()
+  if (privateBreadcrumbRef.value) {
+    smoothScrollTo(privateBreadcrumbRef.value, privateBreadcrumbRef.value.scrollTop, privateBreadcrumbRef.value.scrollWidth)
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; code?: string }
+  return e.name === 'CanceledError' || e.name === 'AbortError' || e.code === 'ERR_CANCELED'
+}
 
 function togglePrivateViewMode() {
   const next: FileViewMode = privateViewMode.value === 'list' ? 'grid' : 'list'
@@ -523,8 +546,12 @@ const privateOnlySpaces = computed(() => privateSpaces.value.filter(s => s.priva
 
 function wipeAllPrivateMemory(pauseUploads = true) {
   privateLoadSeq++
+  privateDirAbort?.abort()
+  privateDirAbort = null
+  switchingPrivateDir.value = false
   clearPress()
   privateThumbCache.clear()
+  privateDirCache.clear()
   if (pauseUploads) {
     const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
     for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
@@ -586,14 +613,38 @@ async function loadOverview() {
   }
 }
 
-async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0', append = false) {
+async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0', append = false, silent = false) {
   const seq = append ? privateLoadSeq : ++privateLoadSeq
   if (!hasVaultToken()) return
   activeSpace.value = space
   currentFolderId.value = folderId
+  const cacheKey = privateDirCacheKey(space.id, folderId)
+  let signal: AbortSignal | undefined
+  if (!append) {
+    privateDirAbort?.abort()
+    privateDirAbort = new AbortController()
+    signal = privateDirAbort.signal
+    const cached = !silent ? privateDirCache.get(cacheKey) : undefined
+    if (cached) {
+      spaceNodes.value = cached.items
+      privateHasMore.value = cached.hasMore
+      privatePage.value = cached.page
+      loadingNodes.value = false
+      switchingPrivateDir.value = false
+      void scrollPrivateBreadcrumbsToEnd()
+    } else if (!silent) {
+      if (spaceNodes.value.length > 0) {
+        switchingPrivateDir.value = true
+        loadingNodes.value = false
+      } else {
+        loadingNodes.value = true
+      }
+    }
+  } else {
+    signal = privateDirAbort?.signal
+    loadingMoreNodes.value = true
+  }
   const nextPage = append ? privatePage.value + 1 : 1
-  if (append) loadingMoreNodes.value = true
-  else loadingNodes.value = true
   try {
     const res = await mobileDriveApi.nodes(space.id, {
       parentId: folderId,
@@ -602,19 +653,29 @@ async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0', ap
       sort: privateSortConfig.value.field,
       order: privateSortConfig.value.order,
       hidden: true,
-    })
-    if (seq !== privateLoadSeq || !hasVaultToken()) return
+    }, signal)
+    if (signal?.aborted || seq !== privateLoadSeq || !hasVaultToken()) return
     privatePage.value = nextPage
     spaceNodes.value = append ? [...spaceNodes.value, ...res.items] : res.items
     privateHasMore.value = spaceNodes.value.length < res.total && res.items.length >= PRIVATE_PAGE_SIZE
+    privateDirCache.set(cacheKey, {
+      items: spaceNodes.value,
+      hasMore: privateHasMore.value,
+      page: privatePage.value,
+    })
+    if (!append) void scrollPrivateBreadcrumbsToEnd()
     preloadPrivateThumbnails(res.items, seq)
   } catch (err) {
+    if (signal?.aborted || seq !== privateLoadSeq || isAbortError(err)) return
     if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
     if (append) loadMoreNodesError.value = true
-    showToast(normalizeErrorMessage(err, '加载私密目录失败'))
+    if (!silent) showToast(normalizeErrorMessage(err, '加载私密目录失败'))
   } finally {
-    loadingNodes.value = false
-    loadingMoreNodes.value = false
+    if (!signal?.aborted && seq === privateLoadSeq) {
+      loadingNodes.value = false
+      switchingPrivateDir.value = false
+      loadingMoreNodes.value = false
+    }
   }
 }
 
@@ -833,6 +894,24 @@ async function triggerPrivateNativeMediaUpload() {
     return
   }
   liveUploading.value = true
+  let lastLiveRefreshAt = 0
+  let pendingLiveRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleLiveRefresh = () => {
+    const trigger = () => {
+      pendingLiveRefreshTimer = null
+      lastLiveRefreshAt = Date.now()
+      if (vaultViewAlive && hasVaultToken() && activeSpace.value?.id === space.id && currentFolderId.value === parentId) {
+        void loadPrivateSpaceNodes(space, parentId, false, true)
+      }
+    }
+    const elapsed = Date.now() - lastLiveRefreshAt
+    if (elapsed >= 800) {
+      if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
+      trigger()
+    } else if (!pendingLiveRefreshTimer) {
+      pendingLiveRefreshTimer = setTimeout(trigger, 800 - elapsed)
+    }
+  }
   try {
     const result = await uploadNativeMedia(
       space.id,
@@ -850,10 +929,14 @@ async function triggerPrivateNativeMediaUpload() {
           return false
         }
       },
+      () => {
+        scheduleLiveRefresh()
+      },
     )
+    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
     if (!vaultViewAlive || !hasVaultToken()) return
     if (result.uploaded > 0 && activeSpace.value?.id === space.id && currentFolderId.value === parentId) {
-      await loadPrivateSpaceNodes(space, parentId)
+      await loadPrivateSpaceNodes(space, parentId, false, true)
     }
     if (!result.cancelled) {
       showToast(`已上传 ${result.uploaded} 项${result.errors.length ? `，${result.errors.length} 项失败：${result.errors[0]}` : ''}`)
@@ -864,6 +947,7 @@ async function triggerPrivateNativeMediaUpload() {
       showToast(normalizeErrorMessage(err, '实况照片上传失败'))
     }
   } finally {
+    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
     liveUploading.value = false
     uploadingHint.value = ''
   }
@@ -1040,15 +1124,20 @@ function formatGridDate(iso?: string): string {
         </button>
       </div>
 
-      <div v-else class="border-b border-border bg-card/80 px-3.5 py-2 flex items-center justify-between gap-2">
-        <div class="flex items-center gap-1 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground no-scrollbar min-w-0">
-          <button type="button" class="text-primary font-medium shrink-0" @click="exitSpaceBrowser">
+      <div v-else class="border-b border-border bg-card/80">
+        <!-- 第 1 行：独立紧凑面包屑路径条（整行横向滚动，避免被按钮挤压） -->
+        <nav
+          ref="privateBreadcrumbRef"
+          aria-label="私密目录路径"
+          class="flex h-[34px] items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
+        >
+          <button type="button" class="text-primary font-medium shrink-0 rounded-md px-1 py-0.5 active:bg-accent" @click="exitSpaceBrowser">
             全部私密空间
           </button>
           <ChevronRight :size="12" class="shrink-0 opacity-60" />
           <button
             type="button"
-            class="shrink-0"
+            class="shrink-0 rounded-md px-1 py-0.5 active:bg-accent"
             :class="folderTrail.length === 0 ? 'font-semibold text-foreground' : ''"
             @click="jumpTrail(-1)"
           >
@@ -1058,62 +1147,69 @@ function formatGridDate(iso?: string): string {
             <ChevronRight :size="12" class="shrink-0 opacity-60" />
             <button
               type="button"
-              class="shrink-0 max-w-[110px] truncate"
+              class="shrink-0 max-w-[140px] truncate rounded-md px-1 py-0.5 active:bg-accent"
               :class="idx === folderTrail.length - 1 ? 'font-semibold text-foreground' : ''"
               @click="jumpTrail(idx)"
             >
               {{ crumb.name }}
             </button>
           </template>
-        </div>
+        </nav>
 
-        <div class="m-record-actions">
-          <button
-            v-if="spaceNodes.length > 0"
-            type="button"
-            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
-            aria-label="多选"
-            @click="enterSelectMode()"
-          >
-            <ListChecks :size="19" />
-          </button>
+        <!-- 第 2 行：紧凑操作工具栏（与文件管理交互对齐） -->
+        <div class="flex h-[38px] items-center justify-between gap-2 px-3.5 pb-1">
           <button
             type="button"
-            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+            class="file-filter-button relative inline-flex items-center gap-1.5 rounded-xl px-2 py-1 text-[13px] text-muted-foreground active:bg-accent"
             aria-label="排序方式"
             @click="sortSheetOpen = true"
           >
-            <ArrowUpDown :size="18" />
+            <ArrowUpDown :size="15" />
+            <span>{{ formatSortLabel(privateSortConfig) }}</span>
           </button>
-          <button
-            type="button"
-            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
-            :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
-            @click="togglePrivateViewMode"
-          >
-            <LayoutGrid v-if="privateViewMode === 'list'" :size="20" />
-            <List v-else :size="20" />
-          </button>
-          <button
-            type="button"
-            class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
-            aria-label="新建文件夹"
-            @click="createFolderOpen = true"
-          >
-            <FolderPlus :size="20" />
-          </button>
-          <button
-            type="button"
-            class="tap-press m-icon-action m-icon-action-plain text-primary"
-            aria-label="上传文件"
-            :disabled="liveUploading"
-            @click="handleUploadTrigger"
-          >
-            <Loader2 v-if="liveUploading" :size="18" class="animate-spin" />
-            <Upload v-else :size="20" />
-          </button>
+
+          <div class="m-record-actions -mr-2">
+            <button
+              v-if="spaceNodes.length > 0"
+              type="button"
+              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+              aria-label="多选"
+              @click="enterSelectMode()"
+            >
+              <ListChecks :size="19" />
+            </button>
+            <button
+              type="button"
+              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+              :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
+              @click="togglePrivateViewMode"
+            >
+              <LayoutGrid v-if="privateViewMode === 'list'" :size="20" />
+              <List v-else :size="20" />
+            </button>
+            <button
+              type="button"
+              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+              aria-label="新建文件夹"
+              @click="createFolderOpen = true"
+            >
+              <FolderPlus :size="20" />
+            </button>
+            <button
+              type="button"
+              class="tap-press m-icon-action m-icon-action-plain text-primary"
+              aria-label="上传文件"
+              :disabled="liveUploading"
+              @click="handleUploadTrigger"
+            >
+              <Loader2 v-if="liveUploading" :size="18" class="animate-spin" />
+              <Upload v-else :size="20" />
+            </button>
+          </div>
         </div>
       </div>
+
+      <div v-if="switchingPrivateDir" class="m-dir-progress shrink-0" aria-hidden="true" />
 
       <div
         v-if="uploadingHint"
@@ -1139,7 +1235,7 @@ function formatGridDate(iso?: string): string {
         >
         <Transition name="m-fade" mode="out-in">
           <!-- 列表模式（与文件管理列表视图完全对齐） -->
-          <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3" :class="{ 'm-dir-switching': loadingNodes }">
+          <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3" :class="{ 'm-dir-switching': switchingPrivateDir }">
             <div class="ios-file-list m-record-group divide-y divide-border mt-1">
               <div
                 v-if="currentFolderId !== '0' && !selecting"
@@ -1187,7 +1283,7 @@ function formatGridDate(iso?: string): string {
           </div>
 
           <!-- 三列网格缩略图模式（与文件管理网格视图完全对齐） -->
-          <div v-else key="private-grid" class="space-y-3" :class="{ 'm-dir-switching': loadingNodes }">
+          <div v-else key="private-grid" class="space-y-3" :class="{ 'm-dir-switching': switchingPrivateDir }">
             <div class="m-file-grid grid grid-cols-3 pt-1">
               <div
                 v-if="currentFolderId !== '0' && !selecting"

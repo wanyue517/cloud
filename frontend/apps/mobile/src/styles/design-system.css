@@ -59,7 +59,7 @@
 .mobile-app .m-nav-title { font-size:var(--m-font-title); font-weight:600; }
 .mobile-app .ios-large-title { font-size:var(--m-font-display); }
 .mobile-app .ios-file-list { border-radius:var(--m-radius-card); }
-.mobile-app .file-node-row { min-height:var(--m-row); padding:var(--m-record-padding-y) var(--m-record-padding-x); }
+.mobile-app .file-node-row { min-height:var(--m-row); padding:var(--m-record-padding-y) var(--m-record-padding-x); contain: layout style; }
 .ios-list-group ul { border-radius:var(--m-radius-card) !important; }
 .ios-settings-row,.ios-settings-row a,.ios-settings-row button { min-height:var(--m-settings-row); }
 .ios-settings-row { font-size:var(--m-font-body); }
@@ -89,6 +89,7 @@
 .m-file-grid { gap: 10px; }
 .mobile-app .file-grid-card {
   border-radius: 14px;
+  contain: layout style;
   transition: transform 120ms ease, box-shadow 180ms ease, background-color 150ms ease;
 }
 .mobile-app .file-grid-card.bg-card {
@@ -317,8 +318,30 @@ html.ios-overlay-locked .tab-body-scroll { overflow-y: hidden; }
   flex-shrink: 0;
 }
 html.ios-overlay-locked .ios-page.m-shell-fixed > main { overflow-y: hidden; }
-/* Dim (after a short delay) instead of swapping in a loading placeholder while changing folders. */
-.mobile-app .m-dir-switching { opacity: .55; pointer-events: none; transition: opacity 160ms ease 120ms; }
+/* Avoid full-page white-out dimming when switching folders; use a subtle top progress bar instead. */
+.mobile-app .m-dir-switching { pointer-events: none; }
+.m-dir-progress {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+.m-dir-progress::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: -40%;
+  width: 40%;
+  border-radius: 999px;
+  background: var(--primary);
+  animation: m-dir-progress-slide 1s var(--motion-ease, ease-in-out) infinite;
+}
+@keyframes m-dir-progress-slide {
+  0% { left: -40%; width: 35%; }
+  55% { left: 45%; width: 45%; }
+  100% { left: 105%; width: 25%; }
+}
 /* Breadcrumb segments slide in/out smoothly without shifting sibling header rows. */
 .m-breadcrumb-track { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .m-crumb-item { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }

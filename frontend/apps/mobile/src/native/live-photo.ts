@@ -82,6 +82,10 @@ interface LivePhotoBridge {
   pickMedia(): Promise<{ items: MediaSelection[]; errors: string[] }>
   save(options: { sessionId: string; photoName: string; videoName: string }): Promise<void>
   cleanup(options: { sessionId: string }): Promise<void>
+  addListener?(
+    eventName: 'pickMediaProgress',
+    listenerFunc: (event: { current: number; total: number }) => void,
+  ): Promise<{ remove: () => Promise<void> }>
 }
 const bridge = registerPlugin<LivePhotoBridge>('LivePhoto')
 export function supportsNativeLivePhoto(): boolean {
@@ -263,14 +267,29 @@ async function uploadSelection(selection: Selection, spaceId: string, parentId: 
 }
 
 /** The native picker preserves Live Photo tracks before classifying ordinary images/videos. */
-export async function uploadNativeMedia(spaceId: string, parentId: string,
-  progress: (message: string) => void, confirm: (bytes: number) => Promise<boolean>) {
+export async function uploadNativeMedia(
+  spaceId: string,
+  parentId: string,
+  progress: (message: string) => void,
+  confirm: (bytes: number) => Promise<boolean>,
+  onItemUploaded?: (info: { uploaded: number; total: number }) => void,
+) {
   if (!supportsNativeLivePhoto()) throw new Error('当前设备不支持原生相册选择')
   if (uploadInProgress) throw new Error('已有照片正在上传，请稍候')
   uploadInProgress = true
   const items: MediaSelection[] = []
+  let progressHandle: { remove: () => Promise<void> } | null = null
   try {
+    if (typeof bridge.addListener === 'function') {
+      progressHandle = await bridge.addListener('pickMediaProgress', (evt) => {
+        if (evt && evt.total > 0) {
+          progress(`正在准备相册原件 ${evt.current}/${evt.total}…`)
+        }
+      }).catch(() => null)
+    }
     const selection = await bridge.pickMedia()
+    await progressHandle?.remove().catch(() => {})
+    progressHandle = null
     items.push(...selection.items)
     const errors = [...selection.errors]
     let total = 0
@@ -289,11 +308,13 @@ export async function uploadNativeMedia(spaceId: string, parentId: string,
           await uploadResource(item.file, spaceId, parentId, value => report(`正在上传 ${value}%`))
         }
         uploaded++
+        onItemUploaded?.({ uploaded, total: items.length })
       } catch (error) { errors.push(error instanceof Error ? error.message : '上传失败') }
       finally { await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {}) }
     }
     return { uploaded, errors, cancelled: false }
   } finally {
+    await progressHandle?.remove().catch(() => {})
     await Promise.all(items.map(item => bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})))
     uploadInProgress = false
   }
