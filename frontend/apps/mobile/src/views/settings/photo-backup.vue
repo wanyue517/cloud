@@ -296,7 +296,7 @@ async function handleResetLedger() {
             <FolderOpen :size="18" class="text-primary shrink-0" />
             <div class="min-w-0">
               <p class="text-sm font-medium text-foreground">备份目标目录</p>
-              <p class="text-xs text-muted-foreground truncate">{{ config.targetLabel }}</p>
+              <p class="text-xs leading-snug text-muted-foreground whitespace-normal break-words">{{ config.targetLabel }}</p>
             </div>
           </div>
           <span class="text-xs font-medium text-primary shrink-0">更改</span>

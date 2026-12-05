@@ -315,29 +315,29 @@ onBeforeUnmount(() => {
           <div
             v-for="row in categoryRows"
             :key="row.key"
-            class="flex items-center justify-between gap-3 px-4 py-3"
+            class="flex items-start gap-3 px-4 py-3.5"
           >
-            <div class="flex items-center gap-3 min-w-0">
-              <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl" :class="row.iconClass">
-                <component :is="row.icon" :size="18" />
-              </span>
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-foreground truncate">{{ row.label }}</p>
-                <p class="text-xs text-muted-foreground truncate">
-                  {{ row.desc }} · {{ row.count }} 项
-                </p>
+            <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl" :class="row.iconClass">
+              <component :is="row.icon" :size="18" />
+            </span>
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-sm font-medium text-foreground">{{ row.label }}</p>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-xs font-medium text-foreground tabular-nums">{{ formatBytes(row.bytes) }}</span>
+                  <button
+                    type="button"
+                    class="rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium text-muted-foreground active:bg-accent disabled:opacity-40"
+                    :disabled="row.bytes === 0 || clearingCategory === row.key || clearing"
+                    @click="clearSingleCategory(row.key, row.label)"
+                  >
+                    {{ clearingCategory === row.key ? '清理中' : '清理' }}
+                  </button>
+                </div>
               </div>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <span class="text-xs font-medium text-foreground tabular-nums">{{ formatBytes(row.bytes) }}</span>
-              <button
-                type="button"
-                class="rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium text-muted-foreground active:bg-accent disabled:opacity-40"
-                :disabled="row.bytes === 0 || clearingCategory === row.key || clearing"
-                @click="clearSingleCategory(row.key, row.label)"
-              >
-                {{ clearingCategory === row.key ? '清理中' : '清理' }}
-              </button>
+              <p class="text-xs leading-relaxed text-muted-foreground whitespace-normal break-words">
+                {{ row.desc }}（{{ row.count }} 项）
+              </p>
             </div>
           </div>
         </div>

@@ -70,7 +70,7 @@ function onCreate() {
                 共享 · {{ roleLabel(sp.role) }}
               </span>
             </div>
-            <p v-if="sp.description" class="text-xs text-muted-foreground truncate mt-0.5">{{ sp.description }}</p>
+            <p v-if="sp.description" class="text-xs leading-snug text-muted-foreground whitespace-normal break-words mt-0.5">{{ sp.description }}</p>
           </div>
           <Check v-if="sp.id === currentSpaceId" :size="18" class="text-primary shrink-0" />
         </button>

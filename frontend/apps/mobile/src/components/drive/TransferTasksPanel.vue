@@ -249,7 +249,7 @@ defineExpose({
         >
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
-            <p class="text-xs text-muted-foreground mt-0.5 truncate">
+            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words">
               <template v-if="item.file.size > 0">{{ formatBytes(item.file.size) }} · </template>{{ statusLabel(item.status, item.message) }}
             </p>
           </div>
@@ -319,7 +319,7 @@ defineExpose({
         >
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
-            <p class="text-xs text-muted-foreground mt-0.5 truncate">
+            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words">
               <template v-if="item.file.size > 0">{{ formatBytes(item.file.size) }} · </template>{{ statusLabel(item.status, item.message) }}
             </p>
           </div>
@@ -353,7 +353,7 @@ defineExpose({
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
             <p
-              class="text-xs mt-0.5 line-clamp-2"
+              class="text-xs leading-snug mt-0.5 whitespace-normal break-words"
               :class="item.status === 'error' ? 'text-destructive' : 'text-muted-foreground'"
             >
               <template v-if="item.file.size > 0">{{ formatBytes(item.file.size) }} · </template>{{ statusLabel(item.status, item.message) }}
@@ -444,12 +444,12 @@ defineExpose({
         >
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(session) }}</p>
-            <p class="text-xs text-muted-foreground mt-0.5 truncate">
+            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words">
               {{ formatBytes(session.size) }}<template v-if="session.status !== 'COMPLETED'"> · 分片 {{ session.received?.length ?? 0 }}/{{ session.chunkCount }}</template>
             </p>
             <p
               v-if="session.expiresAt && session.status !== 'COMPLETED' && session.status !== 'CANCELLED'"
-              class="text-xs text-muted-foreground mt-0.5 truncate"
+              class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words"
             >
               过期时间：{{ formatDateTime(session.expiresAt) }}
             </p>

@@ -102,7 +102,7 @@ async function openMessage(msg: MessageItem) {
                 {{ formatRelativeTime(msg.createdAt) }}
               </span>
             </div>
-            <p class="text-xs text-muted-foreground line-clamp-2 break-words">
+            <p class="text-xs leading-relaxed text-muted-foreground whitespace-normal break-words">
               {{ msg.content }}
             </p>
             <span v-if="msg.actionUrl" class="inline-flex items-center gap-1 text-xs text-primary">查看详情 <ArrowUpRight :size="12" /></span>

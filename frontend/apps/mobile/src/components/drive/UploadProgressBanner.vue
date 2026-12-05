@@ -73,7 +73,7 @@ const bannerState = computed<{ text: string; kind: 'uploading' | 'offline' } | n
       <span class="flex min-w-0 items-center gap-2">
         <WifiOff v-if="bannerState.kind === 'offline'" :size="14" class="shrink-0" />
         <Loader2 v-else :size="14" class="animate-spin shrink-0" />
-        <span class="truncate">{{ bannerState.text }}</span>
+        <span class="leading-snug whitespace-normal break-words">{{ bannerState.text }}</span>
       </span>
       <ChevronRight :size="15" class="shrink-0 opacity-80" />
     </button>
