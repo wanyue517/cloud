@@ -796,13 +796,52 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         }
     }
 
+    private func isTransientCloudExportError(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let ns = current, depth < 5 {
+            depth += 1
+            let domain = ns.domain
+            if domain == "CloudPhotoLibraryErrorDomain"
+                || domain == "PHPhotosErrorDomain"
+                || domain == NSURLErrorDomain
+                || domain.contains("CloudPhotoLibrary") {
+                return true
+            }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
     private func export(_ resource: PHAssetResource, to url: URL) async throws {
-        let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = true
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
-                if let error = error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
+        // Exponential backoff (1.5s -> 3s -> 6s) absorbs transient iCloud cloudphotod throttling/disconnects.
+        let retryDelaysNs: [UInt64] = [1_500_000_000, 3_000_000_000, 6_000_000_000]
+        var attempt = 0
+        while true {
+            try? FileManager.default.removeItem(at: url)
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                        if let error = error { continuation.resume(throwing: error) }
+                        else { continuation.resume() }
+                    }
+                }
+                return
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                let transient = isTransientCloudExportError(error)
+                if transient && attempt < retryDelaysNs.count {
+                    let delay = retryDelaysNs[attempt]
+                    attempt += 1
+                    try await Task.sleep(nanoseconds: delay)
+                    continue
+                }
+                if transient {
+                    throw Self.failure("iCloud 原件下载繁忙，请稍后重试（CloudPhotoLibrary）")
+                }
+                throw error
             }
         }
     }

@@ -168,6 +168,85 @@ function updateAlbumBanner() {
   uploadState.albumBannerMessage = `${tag}上传 ${idx}/${totalCount} · ${current.message || '准备中…'}`
 }
 
+const ALBUM_QUEUE_STORAGE_KEY = 'cloudlane:mobile:album-upload-queue:v1'
+let albumQueueHydrated = false
+
+function persistAlbumTasks() {
+  if (!storage) return
+  try {
+    // Security invariant: NEVER persist private space tasks to disk.
+    // Only persist PHAsset-backed unfinished tasks (assetIdentifier stays valid across app restarts).
+    const serializable = albumTasks
+      .filter(
+        t =>
+          !isPrivateSpaceId(t.spaceId) &&
+          t.entry.kind === 'asset' &&
+          (t.status === 'queued' || t.status === 'uploading' || t.status === 'paused' || t.status === 'error'),
+      )
+      .slice(0, 500)
+      .map(t => ({
+        id: t.id,
+        spaceId: t.spaceId,
+        parentId: t.parentId,
+        name: t.name,
+        mimeType: t.mimeType,
+        size: t.size,
+        isLive: t.isLive,
+        entry: t.entry,
+        partialLive: t.partialLive,
+        percent: t.percent,
+        message: t.message,
+        attempts: t.attempts,
+      }))
+    if (serializable.length === 0) {
+      storage.removeItem(ALBUM_QUEUE_STORAGE_KEY)
+    } else {
+      storage.setItem(ALBUM_QUEUE_STORAGE_KEY, JSON.stringify(serializable))
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function hydratePersistedAlbumTasks() {
+  if (albumQueueHydrated || !storage || !supportsNativeLivePhoto()) return
+  albumQueueHydrated = true
+  try {
+    const raw = storage.getItem(ALBUM_QUEUE_STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return
+    const existingIds = new Set(albumTasks.map(t => t.id))
+    let restored = 0
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || existingIds.has(item.id)) continue
+      if (isPrivateSpaceId(String(item.spaceId || ''))) continue
+      if (!item.entry || item.entry.kind !== 'asset' || typeof item.entry.assetId !== 'string') continue
+      albumTasks.push({
+        id: item.id,
+        spaceId: String(item.spaceId),
+        parentId: String(item.parentId ?? '0'),
+        name: String(item.name || '相册文件'),
+        mimeType: String(item.mimeType || 'application/octet-stream'),
+        size: Math.max(0, Number(item.size) || 0),
+        isLive: Boolean(item.isLive),
+        entry: item.entry,
+        exported: null,
+        partialLive: item.partialLive && typeof item.partialLive === 'object' ? { ...item.partialLive } : {},
+        status: 'paused',
+        percent: Math.max(0, Math.min(99, Number(item.percent) || 0)),
+        message: '应用重启，点击继续上传',
+        attempts: Math.max(0, Number(item.attempts) || 0),
+        controller: null,
+      })
+      restored++
+    }
+    if (restored > 0) syncMergedItems()
+  } catch {
+    try { storage.removeItem(ALBUM_QUEUE_STORAGE_KEY) } catch { /* ignore */ }
+  }
+}
+
 function syncMergedItems() {
   const albumItems = albumTasks.map(toAlbumQueueItem)
   const merged = [...albumItems, ...nativeQueueItems, ...jsQueueItems]
@@ -179,6 +258,7 @@ function syncMergedItems() {
     albumTasks.filter(i => i.status === 'uploading' || i.status === 'queued').length
   syncNativeUploadLease(activeJsAndAlbum)
   updateAlbumBanner()
+  persistAlbumTasks()
 }
 
 function syncNativeUploadLease(activeCount: number) {
@@ -381,9 +461,15 @@ function pauseAlbumTaskInternal(task: AlbumTaskRecord, reason: string) {
   }
 }
 
+function isCloudPhotoThrottleError(err: unknown): boolean {
+  const msg = normalizeErrorMessage(err, '')
+  return /CloudPhotoLibrary|PHPhotosErrorDomain|iCloud/i.test(msg)
+}
+
 async function pumpAlbumQueue() {
   if (albumPumping) return
   albumPumping = true
+  let consecutiveCloudErrors = 0
   try {
     while (true) {
       const next = albumTasks.find(t => t.status === 'queued')
@@ -448,6 +534,7 @@ async function pumpAlbumQueue() {
         next.percent = 100
         next.message = next.isLive ? '实况照片上传完成' : '上传完成'
         next.controller = null
+        consecutiveCloudErrors = 0
         if (next.exported) {
           await cleanupNativeSession(next.exported.sessionId)
           next.exported = null
@@ -489,6 +576,29 @@ async function pumpAlbumQueue() {
           syncMergedItems()
           break
         }
+        if (isCloudPhotoThrottleError(err)) {
+          consecutiveCloudErrors += 1
+          if (consecutiveCloudErrors >= 2) {
+            const reason = 'iCloud 原件下载繁忙，已自动暂停，稍后点击继续'
+            next.status = 'paused'
+            next.message = reason
+            for (const t of albumTasks) {
+              if (t.status === 'queued') {
+                pauseAlbumTaskInternal(t, reason)
+              }
+            }
+            syncMergedItems()
+            showToast('iCloud 下载繁忙，剩余任务已自动暂停，稍后可一键继续')
+            break
+          }
+          next.status = 'error'
+          next.message = 'iCloud 原件下载繁忙，可稍后重试'
+          syncMergedItems()
+          // Cool down 2s before next item so we don't hammer cloudphotod back-to-back.
+          await new Promise(resolve => setTimeout(resolve, 2000))
+          continue
+        }
+        consecutiveCloudErrors = 0
         next.status = 'error'
         next.message = normalizeErrorMessage(err, '上传失败')
         syncMergedItems()
@@ -825,6 +935,7 @@ export function initUploadNetworkBridge() {
   networkListenerBound = true
 
   if (supportsNativeLivePhoto()) {
+    hydratePersistedAlbumTasks()
     void hydrateNativeManualUploads()
     window.addEventListener('cloudlane-manual-upload-update', (event: Event) => {
       const detail = (event as CustomEvent<NativeManualUploadItem[]>).detail
