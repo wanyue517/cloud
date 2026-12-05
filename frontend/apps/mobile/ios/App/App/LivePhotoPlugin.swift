@@ -660,12 +660,18 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         guard let call = pickerCall else { return }
         guard let result = results.first else { pickerCall = nil; call.reject("已取消选择", "CANCELLED"); return }
         if mixedSelection {
+            let total = results.count
+            DispatchQueue.main.async {
+                self.notifyListeners("pickMediaProgress", data: ["current": 1, "total": total])
+            }
             Task {
                 var items = [[String: Any]]()
                 var errors = [String]()
-                let total = results.count
                 for (idx, item) in results.enumerated() {
-                    self.notifyListeners("pickMediaProgress", data: ["current": idx + 1, "total": total])
+                    let current = idx + 1
+                    DispatchQueue.main.async {
+                        self.notifyListeners("pickMediaProgress", data: ["current": current, "total": total])
+                    }
                     do { items.append(try await self.exportPickedItem(item)) }
                     catch { errors.append(error.localizedDescription) }
                 }

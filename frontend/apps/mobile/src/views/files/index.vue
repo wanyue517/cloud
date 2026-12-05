@@ -8,32 +8,22 @@ import { pageScrollMemory, resetCurrentPageScroll } from '@/lib/page-scroll'
 import { kPage } from 'konsta/vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import IosCheckbox from '@/components/ios/IosCheckbox.vue'
 import { showConfirmDialog, showDialog, showToast } from '@/lib/feedback'
 import {
   ArrowUpDown,
   ListChecks,
   ChevronDown,
   ChevronRight,
-  Copy,
-  Download,
   Eye,
   EyeOff,
-  FolderInput,
-  FolderPlus,
   LayoutGrid,
   List,
-  MoreVertical,
   Search,
   Settings,
-  Star,
-  Trash2,
-  Upload,
   Users,
 } from '@lucide/vue'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import { isConflictError, isLockedError, normalizeErrorMessage } from '@repo/drive-core/errors'
-import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { clearPrivateSpaceToken, hasVaultToken, onPrivateSessionChange } from '@repo/session/request'
 import { onAppStateChange } from '@/native'
 import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
@@ -63,24 +53,20 @@ import { setTabBarHidden, showUndoToast } from '@/stores/mobile-ui'
 import { fetchSpaces, spacesState, visibleSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted } from '@/stores/uploads'
 import { filesDirCache } from '@/lib/dir-cache'
-import { supportsNativeLivePhoto, uploadNativeMedia } from '@/native/live-photo'
-import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
+import { useNativeMediaUpload } from '@/composables/useNativeMediaUpload'
+import { supportsNativeLivePhoto } from '@/native/live-photo'
 import {
   ActionSheet,
   EmptyState,
-  ErrorState,
   FloatingActionButton,
-  InfiniteList,
-  PullRefresh,
   type MobileActionItem,
 } from '@/components/common'
 import CapturePreviewSheet from '@/components/drive/CapturePreviewSheet.vue'
 import CreateActionSheet from '@/components/drive/CreateActionSheet.vue'
+import FileBrowserContent from '@/components/drive/FileBrowserContent.vue'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
-import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
-import NodeThumb from '@/components/drive/NodeThumb.vue'
-import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
+import UploadProgressBanner from '@/components/drive/UploadProgressBanner.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import SortSheet from '@/components/drive/SortSheet.vue'
 import SpaceFormSheet from '@/components/drive/SpaceFormSheet.vue'
@@ -170,7 +156,7 @@ const cameraVideoInputRef = ref<HTMLInputElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const replaceInputRef = ref<HTMLInputElement | null>(null)
 const replacingNode = ref<DriveNode | null>(null)
-const uploadingHint = ref('')
+const { uploadingHint, runNativeMediaUpload } = useNativeMediaUpload()
 
 // M019 Capture preview & Voice recorder sheets
 const capturePreviewOpen = ref(false)
@@ -218,10 +204,8 @@ let directoryAbort: AbortController | null = null
 let directorySeq = 0
 const mountedReady = ref(false)
 
-// Long-press handling
+// Long-press timer cleanup (handled by FileBrowserContent)
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
-let longPressTriggered = false
-let longPressOrigin: { x: number; y: number } | null = null
 
 const isFilesRoute = computed(() => route.meta.tab === 'files')
 const fileLocation = ref({ spaceId: '', folderId: '0' })
@@ -770,32 +754,7 @@ function onHiddenUnlocked() {
   void loadDirectory(true)
 }
 
-function isMediaGridNode(node: DriveNode): boolean {
-  if (node.nodeType !== 'FILE') return false
-  const mime = (node.mimeType || '').toLowerCase()
-  const ext = node.name.includes('.') ? node.name.split('.').pop()?.toLowerCase() || '' : ''
-  return (
-    mime.startsWith('image/') ||
-    mime.startsWith('video/') ||
-    /^(png|jpe?g|gif|webp|heic|heif|avif|bmp|mp4|mov|mkv|avi|webm|m4v|flv|wmv|ogv)$/.test(ext)
-  )
-}
-
-function formatGridDate(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
-
 function openNode(node: DriveNode) {
-  if (longPressTriggered) {
-    longPressTriggered = false
-    return
-  }
   if (selecting.value) {
     toggleNodeSelection(node.id)
     return
@@ -816,38 +775,7 @@ function openNodeMenu(node: DriveNode) {
   actionSheetOpen.value = true
 }
 
-function onItemPointerDown(event: PointerEvent, node: DriveNode) {
-  clearLongPress()
-  longPressTriggered = false
-  if (selecting.value || !event.isPrimary || event.button !== 0 || (event.target as Element).closest('button, input, label, a, [role="checkbox"]')) return
-  longPressOrigin = { x: event.clientX, y: event.clientY }
-  const target = event.currentTarget as HTMLElement
-  target.setPointerCapture(event.pointerId)
-  longPressTimer = setTimeout(() => {
-    longPressTimer = null
-    longPressTriggered = true
-    openNodeMenu(node)
-  }, 450)
-}
-
-function onItemPointerMove(event: PointerEvent) {
-  if (longPressOrigin && Math.hypot(event.clientX - longPressOrigin.x, event.clientY - longPressOrigin.y) > 8) clearLongPress()
-}
-
-function onItemContextMenu(node: DriveNode) {
-  clearLongPress()
-  if (selecting.value || longPressTriggered) return
-  longPressTriggered = true
-  openNodeMenu(node)
-}
-
-function onItemKeyOpen(node: DriveNode) {
-  longPressTriggered = false
-  openNode(node)
-}
-
 function clearLongPress() {
-  longPressOrigin = null
   if (longPressTimer) {
     clearTimeout(longPressTimer)
     longPressTimer = null
@@ -900,53 +828,16 @@ async function handleRenameOrCreateSubmit(name: string) {
 }
 
 // FAB upload handlers
-const liveUploading = ref(false)
 async function triggerNativeMediaUpload() {
   const space = currentSpace.value
   const parentId = routeFolderId.value
-  if (!space || liveUploading.value) return
-  if (!networkStatus.online) { showToast('当前无网络连接，请联网后上传'); return }
-  liveUploading.value = true
-  let lastLiveRefreshAt = 0
-  let pendingLiveRefreshTimer: ReturnType<typeof setTimeout> | null = null
-  const scheduleLiveRefresh = () => {
-    const trigger = () => {
-      pendingLiveRefreshTimer = null
-      lastLiveRefreshAt = Date.now()
-      if (currentSpace.value?.id === space.id && routeFolderId.value === parentId) {
-        void loadDirectory(true)
-      }
-    }
-    const elapsed = Date.now() - lastLiveRefreshAt
-    if (elapsed >= 800) {
-      if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
-      trigger()
-    } else if (!pendingLiveRefreshTimer) {
-      pendingLiveRefreshTimer = setTimeout(trigger, 800 - elapsed)
-    }
-  }
-  try {
-    const result = await uploadNativeMedia(space.id, parentId, message => { uploadingHint.value = message }, async bytes => {
-      if (!shouldConfirmUploadOnNetwork(networkPrefs, networkStatus)) return true
-      try {
-        await showConfirmDialog({ title: '移动网络上传提醒', message: `当前为移动网络，仍要上传所选照片和视频（${formatBytes(bytes)}）吗？` })
-        return true
-      } catch { return false }
-    }, () => {
-      scheduleLiveRefresh()
-    })
-    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
-    if (result.uploaded > 0 && currentSpace.value?.id === space.id && routeFolderId.value === parentId) {
-      await loadDirectory(true)
-    }
-    if (!result.cancelled) showToast(`已上传 ${result.uploaded} 项${result.errors.length ? `，${result.errors.length} 项失败：${result.errors[0]}` : ''}`)
-  } catch (error) {
-    if ((error as { code?: string }).code !== 'CANCELLED') showToast(normalizeErrorMessage(error, '实况照片上传失败'))
-  } finally {
-    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
-    liveUploading.value = false
-    uploadingHint.value = ''
-  }
+  if (!space) return
+  await runNativeMediaUpload({
+    spaceId: space.id,
+    parentId,
+    isActive: () => currentSpace.value?.id === space.id && routeFolderId.value === parentId,
+    onRefresh: () => loadDirectory(true),
+  })
 }
 
 let mediaPickWaitTimer: ReturnType<typeof setTimeout> | null = null
@@ -1069,7 +960,6 @@ async function handleNodeAction(item: MobileActionItem) {
 
   switch (item.key) {
     case 'open':
-      longPressTriggered = false
       openNode(node)
       return
 
@@ -1510,258 +1400,63 @@ async function confirmTrashNode(node: DriveNode) {
         </button>
       </div>
     </header>
+
+    <!-- 固定顶部上传进度横幅与目录切换细进度条（滚动时不移动） -->
+    <UploadProgressBanner :message="uploadingHint" />
     <div v-if="switchingDirectory" class="m-dir-progress shrink-0" aria-hidden="true" />
 
-    <!-- 上传进度轻提示条 -->
-    <Transition name="m-slide-down">
-      <div
-        v-if="uploadingHint"
-        class="ios-route-status text-primary"
-      >
-        <span class="truncate">{{ uploadingHint }}</span>
-      </div>
-    </Transition>
-
-    <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
-      <DirectoryLoading v-if="initialLoading" />
-      <ErrorState v-else-if="error" :message="error" @retry="loadDirectory(true)" />
-      <EmptyState
-        v-else-if="!currentSpace"
-        title="还没有可用空间"
-        description="创建一个个人空间或共享空间开始管理文件"
-        action-text="新建空间"
-        @action="openCreateSpace"
-      />
-      <div v-else-if="!directoryLoading && nodes.length === 0 && routeFolderId === '0'" class="px-6 pt-4 pb-4 text-center">
+    <FileBrowserContent
+      v-model:refreshing="refreshing"
+      v-model:loading-more="loadingMore"
+      v-model:load-more-error="loadMoreError"
+      :nodes="nodes"
+      :view-mode="viewMode"
+      :selecting="selecting"
+      :selected-node-ids="selectedNodeIds"
+      :batch-busy="batchBusy"
+      :can-go-parent="routeFolderId !== '0'"
+      :favorite-node-ids="favoriteNodeIds"
+      :show-hidden-badge="true"
+      :writable="isWritable"
+      :allow-batch-zip="true"
+      :initial-loading="initialLoading"
+      :switching-directory="switchingDirectory"
+      :directory-loading="directoryLoading"
+      :finished="finished"
+      :finished-text="total > PAGE_SIZE ? `已全部加载（共 ${total} 项）` : ''"
+      :error="error"
+      :empty-title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
+      :empty-description="
+        activeCategory === 'ALL'
+          ? isWritable
+            ? '点击下方按钮快速新建文件夹或上传文件'
+            : '当前空间为只读权限，暂无可查看内容'
+          : '可切换其他分类筛选或查看全部'
+      "
+      :show-empty-quick-actions="activeCategory === 'ALL'"
+      @refresh="onRefresh"
+      @load-more="onLoadMore"
+      @retry="loadDirectory(true)"
+      @go-parent="goParentFolder"
+      @open-node="openNode"
+      @open-menu="openNodeMenu"
+      @toggle-select="toggleNodeSelection"
+      @create-folder="openCreateFolderDialog"
+      @upload-files="triggerFileUpload"
+      @batch-move="openBatchPicker('MOVE')"
+      @batch-copy="openBatchPicker('COPY')"
+      @batch-zip="executeBatchZipDownload"
+      @batch-delete="executeBatchDelete"
+    >
+      <template v-if="!currentSpace" #emptyOverride>
         <EmptyState
-          class="!py-6"
-          :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
-          :description="
-            activeCategory === 'ALL'
-              ? isWritable
-                ? '点击下方按钮快速新建文件夹或上传文件'
-                : '当前空间为只读权限，暂无可查看内容'
-              : '可切换其他分类筛选或查看全部'
-          "
+          title="还没有可用空间"
+          description="创建一个个人空间或共享空间开始管理文件"
+          action-text="新建空间"
+          @action="openCreateSpace"
         />
-        <div v-if="activeCategory === 'ALL' && isWritable" class="mt-2 flex items-center justify-center gap-3">
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 text-xs font-medium text-foreground active:bg-accent"
-            @click="openCreateFolderDialog"
-          >
-            <FolderPlus :size="15" />
-            <span>新建文件夹</span>
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-medium text-primary-foreground active:opacity-90"
-            @click="triggerFileUpload"
-          >
-            <Upload :size="15" />
-            <span>上传文件</span>
-          </button>
-        </div>
-      </div>
-
-      <InfiniteList
-        v-else
-        v-model:loading="loadingMore"
-        v-model:error="loadMoreError"
-        :class="{ 'm-dir-switching': switchingDirectory }"
-        :finished="finished"
-        :finished-text="total > PAGE_SIZE ? `已全部加载（共 ${total} 项）` : ''"
-        @load="onLoadMore"
-      >
-        <!-- 列表视图 -->
-        <div v-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-5 mt-3">
-          <div
-            v-if="routeFolderId !== '0' && !selecting"
-            role="button"
-            tabindex="0"
-            class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
-            aria-label="返回上一级"
-            @click="goParentFolder"
-            @keydown.enter.self.prevent="goParentFolder"
-            @keydown.space.self.prevent="goParentFolder"
-          >
-            <ParentFolderIcon variant="list" />
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
-              <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
-            </div>
-          </div>
-          <div
-            v-for="node in nodes"
-            :key="node.id"
-            class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50"
-            role="button" tabindex="0" :aria-label="node.name" draggable="false"
-            @click="openNode(node)"
-            @pointerdown="onItemPointerDown($event, node)"
-            @pointermove="onItemPointerMove"
-            @pointerup="clearLongPress"
-            @pointercancel="clearLongPress"
-            @lostpointercapture="clearLongPress"
-            @contextmenu.prevent="onItemContextMenu(node)"
-            @dragstart.prevent
-            @keydown.enter.self.prevent="onItemKeyOpen(node)"
-            @keydown.space.self.prevent="onItemKeyOpen(node)"
-            @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
-          >
-            <IosCheckbox
-              v-if="selecting"
-              :model-value="selectedNodeIds.has(node.id)"
-              @click.stop
-              @update:model-value="toggleNodeSelection(node.id)"
-            />
-
-            <NodeThumb :node="node" variant="list" :ephemeral="node.hidden" />
-
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-1.5">
-                <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
-                <Star
-                  v-if="favoriteNodeIds.has(node.id)"
-                  :size="12"
-                  class="shrink-0 text-amber-500 fill-amber-500"
-                />
-                <EyeOff
-                  v-if="node.hidden"
-                  :size="12"
-                  class="shrink-0 text-muted-foreground"
-                />
-              </div>
-              <p class="text-xs text-muted-foreground mt-0.5 truncate">
-                {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
-              </p>
-            </div>
-
-            <button
-              v-if="!selecting"
-              type="button"
-              class="m-icon-action m-icon-action-plain text-muted-foreground"
-              aria-label="更多操作"
-              @click.stop="openNodeMenu(node)"
-            >
-              <MoreVertical :size="17" />
-            </button>
-          </div>
-        </div>
-
-        <!-- 3 列网格视图 -->
-        <div v-else class="m-file-grid grid grid-cols-3 m-page pt-3" :class="nodes.length > 0 ? 'pb-24' : 'pb-2'">
-          <div
-            v-if="routeFolderId !== '0' && !selecting"
-            role="button"
-            tabindex="0"
-            class="file-grid-card file-folder-card flex flex-col select-none"
-            aria-label="返回上一级"
-            @click="goParentFolder"
-            @keydown.enter.self.prevent="goParentFolder"
-            @keydown.space.self.prevent="goParentFolder"
-          >
-            <div class="relative flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
-              <ParentFolderIcon variant="grid" />
-            </div>
-            <div class="flex items-center gap-1 px-2 pb-2 pt-0 text-center">
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
-              </div>
-            </div>
-          </div>
-          <div
-            v-for="node in nodes"
-            :key="node.id"
-            class="file-grid-card flex flex-col overflow-hidden rounded-2xl border select-none"
-            :class="node.nodeType === 'FOLDER' ? 'file-folder-card border-transparent bg-transparent' : 'border-border/60 bg-card'"
-            role="button" tabindex="0" :aria-label="node.name" draggable="false"
-            @click="openNode(node)"
-            @pointerdown="onItemPointerDown($event, node)"
-            @pointermove="onItemPointerMove"
-            @pointerup="clearLongPress"
-            @pointercancel="clearLongPress"
-            @lostpointercapture="clearLongPress"
-            @contextmenu.prevent="onItemContextMenu(node)"
-            @dragstart.prevent
-            @keydown.enter.self.prevent="onItemKeyOpen(node)"
-            @keydown.space.self.prevent="onItemKeyOpen(node)"
-            @keydown.shift.f10.self.prevent="onItemContextMenu(node)"
-          >
-            <div class="relative">
-              <NodeThumb :node="node" variant="grid" :aspect-ratio="node.nodeType === 'FOLDER' ? '4:3' : '1:1'" :ephemeral="node.hidden" />
-              <span
-                v-if="isMediaGridNode(node)"
-                class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white"
-              >
-                {{ formatBytes(node.size) }}
-              </span>
-              <div
-                v-if="selecting"
-                class="absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center"
-                @click.stop
-              >
-                <IosCheckbox
-                  class="file-thumbnail-selection"
-                  :class="{ 'file-thumbnail-selection-checked': selectedNodeIds.has(node.id) }"
-                  :model-value="selectedNodeIds.has(node.id)"
-                  @update:model-value="toggleNodeSelection(node.id)"
-                />
-              </div>
-              <Star
-                v-if="favoriteNodeIds.has(node.id)"
-                :size="13"
-                class="absolute top-1.5 right-1.5 text-amber-500 fill-amber-500 drop-shadow"
-              />
-            </div>
-            <div
-              class="flex items-center gap-1 px-2 pb-2"
-              :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'"
-            >
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
-                  {{ node.name }}
-                </p>
-                <p v-if="node.nodeType !== 'FOLDER'" class="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
-                  {{ isMediaGridNode(node) ? formatGridDate(node.updatedAt) : `${formatGridDate(node.updatedAt)} · ${formatBytes(node.size)}` }}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="!directoryLoading && nodes.length === 0 && routeFolderId !== '0'" class="px-6 pt-2 pb-4 text-center">
-          <EmptyState
-            class="!py-4"
-            :title="activeCategory === 'ALL' ? '当前目录为空' : '该分类下暂无文件'"
-            :description="
-              activeCategory === 'ALL'
-                ? isWritable
-                  ? '点击下方按钮快速新建文件夹或上传文件'
-                  : '当前空间为只读权限，暂无可查看内容'
-                : '可切换其他分类筛选或查看全部'
-            "
-          />
-          <div v-if="activeCategory === 'ALL' && isWritable" class="mt-2 flex items-center justify-center gap-3">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 text-xs font-medium text-foreground active:bg-accent"
-              @click="openCreateFolderDialog"
-            >
-              <FolderPlus :size="15" />
-              <span>新建文件夹</span>
-            </button>
-            <button
-              type="button"
-              class="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-medium text-primary-foreground active:opacity-90"
-              @click="triggerFileUpload"
-            >
-              <Upload :size="15" />
-              <span>上传文件</span>
-            </button>
-          </div>
-        </div>
-      </InfiniteList>
-    </PullRefresh>
+      </template>
+    </FileBrowserContent>
 
     <!-- 右下角新建/上传 FAB（VIEWER 或多选模式隐藏） -->
     <Transition name="m-pop">
@@ -1769,58 +1464,6 @@ async function confirmTrashNode(node: DriveNode) {
         v-if="currentSpace && isWritable && !selecting"
         @click="createSheetOpen = true"
       />
-    </Transition>
-
-    <!-- M017 底部批量操作栏（多选模式替代底部 Tab） -->
-    <Transition name="m-slide-up">
-      <div
-        v-if="selecting"
-        class="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 backdrop-blur safe-bottom px-2 py-2"
-      >
-      <div class="grid gap-1" :class="isWritable ? 'grid-cols-4' : 'grid-cols-2'">
-        <button
-          v-if="isWritable"
-          type="button"
-          class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-foreground active:bg-accent disabled:opacity-40"
-          :disabled="selectedNodeIds.size === 0 || batchBusy"
-          @click="openBatchPicker('MOVE')"
-        >
-          <FolderInput :size="18" />
-          <span class="text-xs">移动</span>
-        </button>
-
-        <button
-          type="button"
-          class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-foreground active:bg-accent disabled:opacity-40"
-          :disabled="selectedNodeIds.size === 0 || batchBusy"
-          @click="openBatchPicker('COPY')"
-        >
-          <Copy :size="18" />
-          <span class="text-xs">复制</span>
-        </button>
-
-        <button
-          type="button"
-          class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-foreground active:bg-accent disabled:opacity-40"
-          :disabled="selectedNodeIds.size === 0 || batchBusy"
-          @click="executeBatchZipDownload"
-        >
-          <Download :size="18" />
-          <span class="text-xs">打包下载</span>
-        </button>
-
-        <button
-          v-if="isWritable"
-          type="button"
-          class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-destructive active:bg-destructive/10 disabled:opacity-40"
-          :disabled="selectedNodeIds.size === 0 || batchBusy"
-          @click="executeBatchDelete"
-        >
-          <Trash2 :size="18" />
-          <span class="text-xs">删除</span>
-        </button>
-      </div>
-    </div>
     </Transition>
 
     <!-- 隐藏文件选择器 -->

@@ -4,7 +4,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
 import IosButton from '@/components/ios/IosButton.vue'
-import IosCheckbox from '@/components/ios/IosCheckbox.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { onPrivateSessionChange, trackPrivateSpace } from '@repo/session/private-session'
@@ -13,23 +12,17 @@ import { canWriteInRole } from '@repo/drive-core/categories'
 import {
   ArrowUpDown,
   ChevronRight,
-  Copy,
   Eye,
   Fingerprint,
-  FolderInput,
-  FolderPlus,
   LayoutGrid,
   List,
   ListChecks,
   Lock,
   Loader2,
-  MoreVertical,
   Plus,
-  Trash2,
-  Upload,
 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
-import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
+import { formatBytes } from '@repo/drive-core/format'
 import {
   clearPrivateSpaceToken,
   hasVaultToken,
@@ -38,12 +31,15 @@ import {
 import { accountApi } from '@/api/account'
 import {
   mobileDriveApi,
+  type DirectoryStats,
   type DriveNode,
+  type NodeListQuery,
   type Space,
   type PrivateNodeItem,
   type PrivateSpaceItem,
 } from '@/api/drive'
 import {
+  buildCategoryPills,
   formatSortLabel,
   loadFileViewMode,
   loadSortConfig,
@@ -54,10 +50,11 @@ import {
 } from '@/lib/file-actions'
 import { privateDirCache } from '@/lib/dir-cache'
 import { smoothScrollTo } from '@/lib/motion'
-import { getMobileThumbWidth, networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
+import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
 import { handleVaultLockedError } from '@/lib/private-vault'
 import { privateThumbCache, supportsFileThumbnail, thumbnailCacheKey } from '@/lib/thumb-cache'
-import { supportsNativeLivePhoto, uploadNativeMedia } from '@/native/live-photo'
+import { useNativeMediaUpload } from '@/composables/useNativeMediaUpload'
+import { supportsNativeLivePhoto } from '@/native/live-photo'
 import { isVaultBiometricEnrolled, supportsVaultBiometric, unlockVaultWithBiometric, unlockVaultWithPassword } from '@/native/vault-biometric'
 import {
   checkBiometricAvailability,
@@ -68,15 +65,19 @@ import {
 } from '@/native'
 import { fetchSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted, pauseUploadTask, uploadState } from '@/stores/uploads'
-import { ActionSheet, BottomSheet, EmptyState, InfiniteList, MobileShell, type MobileActionItem } from '@/components/common'
+import { ActionSheet, BottomSheet, EmptyState, FloatingActionButton, MobileShell, type MobileActionItem } from '@/components/common'
 import DirectoryLoading from '@/components/common/DirectoryLoading.vue'
+import CapturePreviewSheet from '@/components/drive/CapturePreviewSheet.vue'
+import CreateActionSheet from '@/components/drive/CreateActionSheet.vue'
+import FileBrowserContent from '@/components/drive/FileBrowserContent.vue'
 import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import VersionsSheet from '@/components/drive/VersionsSheet.vue'
 import NodeDetailSheet from '@/components/drive/NodeDetailSheet.vue'
 import NodeThumb from '@/components/drive/NodeThumb.vue'
-import ParentFolderIcon from '@/components/drive/ParentFolderIcon.vue'
 import RenameDialogSheet from '@/components/drive/RenameDialogSheet.vue'
 import SortSheet from '@/components/drive/SortSheet.vue'
+import UploadProgressBanner from '@/components/drive/UploadProgressBanner.vue'
+import VoiceRecorderSheet from '@/components/drive/VoiceRecorderSheet.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type VaultTab = 'spaces' | 'hidden'
@@ -148,6 +149,10 @@ const activeSpace = ref<PrivateSpaceItem | null>(null)
 const currentFolderId = ref('0')
 const folderTrail = ref<{ id: string; name: string }[]>([])
 const spaceNodes = ref<DriveNode[]>([])
+const privateStats = ref<DirectoryStats | null>(null)
+const privateActiveCategory = ref<string>('ALL')
+const privateCategoryPills = computed(() => buildCategoryPills(privateStats.value))
+const privateRefreshing = ref(false)
 const loadingNodes = ref(false)
 const switchingPrivateDir = ref(false)
 const loadingMoreNodes = ref(false)
@@ -162,7 +167,23 @@ const privateBreadcrumbRef = ref<HTMLElement | null>(null)
 let privateDirAbort: AbortController | null = null
 
 function privateDirCacheKey(spaceId: string, folderId: string) {
-  return `${spaceId}:${folderId}:${privateSortConfig.value.field}:${privateSortConfig.value.order}`
+  return `${spaceId}:${folderId}:${privateActiveCategory.value}:${privateSortConfig.value.field}:${privateSortConfig.value.order}`
+}
+
+function selectPrivateCategory(category: string) {
+  if (privateActiveCategory.value === category || !activeSpace.value) return
+  privateActiveCategory.value = category
+  exitSelectMode()
+  void loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value)
+}
+
+async function onPrivateRefresh() {
+  if (!activeSpace.value || !hasVaultToken()) {
+    privateRefreshing.value = false
+    return
+  }
+  await loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value, false, true)
+  privateRefreshing.value = false
 }
 
 async function scrollPrivateBreadcrumbsToEnd() {
@@ -224,22 +245,24 @@ function preloadPrivateThumbnails(
   }
 }
 
-// Create private space / folder / upload / preview
+// Create private space / folder / upload / preview (aligned with files/index.vue)
 const createSpaceOpen = ref(false)
 const newSpaceName = ref('')
 const creatingSpace = ref(false)
+const createSheetOpen = ref(false)
 const createFolderOpen = ref(false)
 const creatingFolder = ref(false)
 const uploadInputRef = ref<HTMLInputElement | null>(null)
-const uploadMenuOpen = ref(false)
-const liveUploading = ref(false)
-const uploadingHint = ref('')
+const cameraPhotoInputRef = ref<HTMLInputElement | null>(null)
+const cameraVideoInputRef = ref<HTMLInputElement | null>(null)
+const replaceInputRef = ref<HTMLInputElement | null>(null)
+const replacingNode = ref<DriveNode | null>(null)
+const capturePreviewOpen = ref(false)
+const capturePreviewFile = ref<File | null>(null)
+const capturePreviewKind = ref<'photo' | 'video'>('photo')
+const voiceRecorderOpen = ref(false)
+const { uploadingHint, runNativeMediaUpload } = useNativeMediaUpload()
 const previewNode = ref<DriveNode | null>(null)
-
-const privateUploadActions: MobileActionItem[] = [
-  { key: 'album', name: '从相册上传', subname: '支持实况照片（Live Photo）与原画视频' },
-  { key: 'file', name: '上传文件', subname: '选择本地任意文档或文件' },
-]
 
 let unsubUpload: (() => void) | null = null
 let unsubVault: (() => void) | undefined
@@ -280,7 +303,7 @@ const actions = computed<MobileActionItem[]>(() => {
   if (n.nodeType === 'FILE' || activeSpace.value) items.push({ key: 'open', name: n.nodeType === 'FILE' ? '预览' : '打开文件夹' })
   if (n.nodeType === 'FILE') items.push({ key: 'download', name: '下载原文件' })
   items.push({ key: 'rename', name: '重命名' }, { key: 'move', name: '移动到…' }, { key: 'copy', name: '复制到…' })
-  if (n.nodeType === 'FILE') items.push({ key: 'versions', name: '历史版本' })
+  if (n.nodeType === 'FILE') items.push({ key: 'versions', name: '历史版本' }, { key: 'replace', name: '替换文件' })
   items.push({ key: 'detail', name: '详情' }, { key: 'delete', name: '移入回收站', danger: true })
   return items
 })
@@ -322,30 +345,11 @@ function toggleSelectAllNodes() {
 }
 
 let pressTimer: ReturnType<typeof setTimeout> | undefined
-let pressOrigin: {x: number; y: number} | undefined
-let suppressClickUntil = 0
-function clearPress() { if (pressTimer) clearTimeout(pressTimer); pressTimer = undefined; pressOrigin = undefined }
+function clearPress() { if (pressTimer) clearTimeout(pressTimer); pressTimer = undefined }
 function openPrivateMenu(node: DriveNode) {
   if (!unlocked.value || !hasVaultToken() || operationBusy.value || selecting.value) return
   operationNode.value = node
   menuOpen.value = true
-}
-function startPress(e: PointerEvent, node: DriveNode) {
-  clearPress()
-  suppressClickUntil = 0
-  if (selecting.value || !e.isPrimary || e.button !== 0 || (e.target as Element).closest('button')) return
-  pressOrigin = { x: e.clientX, y: e.clientY }
-  pressTimer = setTimeout(() => { suppressClickUntil = Date.now() + 900; clearPress(); openPrivateMenu(node) }, 450)
-}
-function movePress(e: PointerEvent) { if (pressOrigin && Math.hypot(e.clientX - pressOrigin.x, e.clientY - pressOrigin.y) > 8) clearPress() }
-function contextMenu(node: DriveNode) { if (selecting.value) return; clearPress(); suppressClickUntil = Date.now() + 900; openPrivateMenu(node) }
-function clickPrivateNode(node: DriveNode) {
-  if (Date.now() < suppressClickUntil) return
-  if (selecting.value) {
-    toggleNodeSelection(node.id)
-    return
-  }
-  openPrivateNode(node)
 }
 async function refreshPrivate() {
   if (!unlocked.value || !hasVaultToken()) return
@@ -364,6 +368,7 @@ async function selectPrivateAction(action: MobileActionItem) {
       case 'download': operationBusy.value = true; await downloadNode(node); showToast('下载已交付保存'); return
       case 'rename': renameOpen.value = true; return
       case 'versions': versionsOpen.value = true; return
+      case 'replace': replacingNode.value = node; replaceInputRef.value?.click(); return
       case 'detail': {
         const path = (await mobileDriveApi.ancestors(node.spaceId, node.id)).filter(n => n.id !== node.id)
         if (hasVaultToken() && operationNode.value?.id === node.id) { detailPath.value = path; detailOpen.value = true }
@@ -556,9 +561,15 @@ function wipeAllPrivateMemory(pauseUploads = true) {
     const protectedIds = new Set([...privateSpaces.value.filter(s => s.privateEnabled).map(s => s.id), ...(activeSpace.value ? [activeSpace.value.id] : [])])
     for (const task of uploadState.items) if (protectedIds.has(task.spaceId) && ['queued', 'uploading'].includes(task.status)) pauseUploadTask(task.id)
   }
-  createSpaceOpen.value = createFolderOpen.value = uploadMenuOpen.value = false
+  createSpaceOpen.value = createSheetOpen.value = createFolderOpen.value = false
+  capturePreviewOpen.value = voiceRecorderOpen.value = false
+  capturePreviewFile.value = null
+  replacingNode.value = null
   uploadingHint.value = ''
   newSpaceName.value = ''
+  privateStats.value = null
+  privateActiveCategory.value = 'ALL'
+  privateRefreshing.value = false
   unlocked.value = false
   checkingSession.value = false
   sessionError.value = ''
@@ -645,18 +656,26 @@ async function loadPrivateSpaceNodes(space: PrivateSpaceItem, folderId = '0', ap
     loadingMoreNodes.value = true
   }
   const nextPage = append ? privatePage.value + 1 : 1
+  const query: NodeListQuery = {
+    parentId: folderId,
+    page: nextPage,
+    pageSize: PRIVATE_PAGE_SIZE,
+    sort: privateSortConfig.value.field,
+    order: privateSortConfig.value.order,
+    hidden: true,
+  }
+  if (privateActiveCategory.value && privateActiveCategory.value !== 'ALL') {
+    query.category = privateActiveCategory.value
+  }
   try {
-    const res = await mobileDriveApi.nodes(space.id, {
-      parentId: folderId,
-      page: nextPage,
-      pageSize: PRIVATE_PAGE_SIZE,
-      sort: privateSortConfig.value.field,
-      order: privateSortConfig.value.order,
-      hidden: true,
-    }, signal)
+    const [res, statsRes] = await Promise.all([
+      mobileDriveApi.nodes(space.id, query, signal),
+      !append ? mobileDriveApi.stats(space.id, folderId, true, signal).catch(() => null) : Promise.resolve(privateStats.value),
+    ])
     if (signal?.aborted || seq !== privateLoadSeq || !hasVaultToken()) return
     privatePage.value = nextPage
     spaceNodes.value = append ? [...spaceNodes.value, ...res.items] : res.items
+    if (!append) privateStats.value = statsRes
     privateHasMore.value = spaceNodes.value.length < res.total && res.items.length >= PRIVATE_PAGE_SIZE
     privateDirCache.set(cacheKey, {
       items: spaceNodes.value,
@@ -809,6 +828,7 @@ async function createPrivateSpace() {
 
 function openSpace(space: PrivateSpaceItem) {
   exitSelectMode()
+  privateActiveCategory.value = 'ALL'
   folderTrail.value = []
   void loadPrivateSpaceNodes(space, '0')
 }
@@ -817,6 +837,8 @@ function exitSpaceBrowser() {
   privateLoadSeq++
   exitSelectMode()
   activeSpace.value = null
+  privateStats.value = null
+  privateActiveCategory.value = 'ALL'
   folderTrail.value = []
   spaceNodes.value = []
 }
@@ -825,6 +847,7 @@ function openPrivateNode(node: DriveNode) {
   if (!hasVaultToken() || !unlocked.value) return
   if (node.nodeType === 'FOLDER' && activeSpace.value) {
     exitSelectMode()
+    privateActiveCategory.value = 'ALL'
     folderTrail.value = [...folderTrail.value, { id: node.id, name: node.name }]
     void loadPrivateSpaceNodes(activeSpace.value, node.id)
   } else {
@@ -835,6 +858,7 @@ function openPrivateNode(node: DriveNode) {
 function jumpTrail(index: number) {
   if (!activeSpace.value) return
   exitSelectMode()
+  privateActiveCategory.value = 'ALL'
   if (index < 0) {
     folderTrail.value = []
     void loadPrivateSpaceNodes(activeSpace.value, '0')
@@ -867,88 +891,79 @@ async function createPrivateFolder(name: string) {
   }
 }
 
-function handleUploadTrigger() {
+function triggerPrivateMediaUpload() {
   if (!activeSpace.value || !hasVaultToken()) return
   if (supportsNativeLivePhoto()) {
-    uploadMenuOpen.value = true
+    void triggerPrivateNativeMediaUpload()
   } else {
     uploadInputRef.value?.click()
   }
 }
 
-function selectPrivateUploadAction(action: MobileActionItem) {
-  uploadMenuOpen.value = false
-  if (action.key === 'album') {
-    void triggerPrivateNativeMediaUpload()
-  } else if (action.key === 'file') {
-    uploadInputRef.value?.click()
-  }
+function triggerPrivateFileUpload() {
+  if (!activeSpace.value || !hasVaultToken()) return
+  uploadInputRef.value?.click()
+}
+
+function triggerPrivatePhotoCapture() {
+  if (!activeSpace.value || !hasVaultToken()) return
+  cameraPhotoInputRef.value?.click()
+}
+
+function triggerPrivateVideoCapture() {
+  if (!activeSpace.value || !hasVaultToken()) return
+  cameraVideoInputRef.value?.click()
+}
+
+function openPrivateVoiceRecorder() {
+  if (!activeSpace.value || !hasVaultToken()) return
+  voiceRecorderOpen.value = true
+}
+
+function handlePrivateCapturedFile(kind: 'photo' | 'video', event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0] ?? null
+  input.value = ''
+  if (!file) return
+  capturePreviewKind.value = kind
+  capturePreviewFile.value = file
+  capturePreviewOpen.value = true
+}
+
+async function handlePrivateConfirmedMediaUpload(file: File) {
+  if (!activeSpace.value || !hasVaultToken()) return
+  const enqueued = await enqueueFilesWithGuard(activeSpace.value.id, currentFolderId.value, [file])
+  if (enqueued) showToast(`已加入上传队列：${file.name}`)
 }
 
 async function triggerPrivateNativeMediaUpload() {
   const space = activeSpace.value
   const parentId = currentFolderId.value
-  if (!space || !hasVaultToken() || liveUploading.value) return
-  if (!networkStatus.online) {
-    showToast('当前无网络连接，请联网后上传')
-    return
-  }
-  liveUploading.value = true
-  let lastLiveRefreshAt = 0
-  let pendingLiveRefreshTimer: ReturnType<typeof setTimeout> | null = null
-  const scheduleLiveRefresh = () => {
-    const trigger = () => {
-      pendingLiveRefreshTimer = null
-      lastLiveRefreshAt = Date.now()
-      if (vaultViewAlive && hasVaultToken() && activeSpace.value?.id === space.id && currentFolderId.value === parentId) {
-        void loadPrivateSpaceNodes(space, parentId, false, true)
-      }
-    }
-    const elapsed = Date.now() - lastLiveRefreshAt
-    if (elapsed >= 800) {
-      if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
-      trigger()
-    } else if (!pendingLiveRefreshTimer) {
-      pendingLiveRefreshTimer = setTimeout(trigger, 800 - elapsed)
-    }
-  }
+  if (!space || !hasVaultToken()) return
+  await runNativeMediaUpload({
+    spaceId: space.id,
+    parentId,
+    isActive: () => vaultViewAlive && hasVaultToken() && activeSpace.value?.id === space.id && currentFolderId.value === parentId,
+    onRefresh: () => loadPrivateSpaceNodes(space, parentId, false, true),
+    onError: (err) => handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423),
+  })
+}
+
+async function handlePrivateReplaceFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const target = replacingNode.value
+  replacingNode.value = null
+  if (!file || !target || !hasVaultToken()) return
+  uploadingHint.value = `正在替换 ${target.name}…`
   try {
-    const result = await uploadNativeMedia(
-      space.id,
-      parentId,
-      (message) => { uploadingHint.value = message },
-      async (bytes) => {
-        if (!shouldConfirmUploadOnNetwork(networkPrefs, networkStatus)) return true
-        try {
-          await showConfirmDialog({
-            title: '移动网络上传提醒',
-            message: `当前为移动网络，仍要上传所选照片和视频（${formatBytes(bytes)}）吗？`,
-          })
-          return true
-        } catch {
-          return false
-        }
-      },
-      () => {
-        scheduleLiveRefresh()
-      },
-    )
-    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
-    if (!vaultViewAlive || !hasVaultToken()) return
-    if (result.uploaded > 0 && activeSpace.value?.id === space.id && currentFolderId.value === parentId) {
-      await loadPrivateSpaceNodes(space, parentId, false, true)
-    }
-    if (!result.cancelled) {
-      showToast(`已上传 ${result.uploaded} 项${result.errors.length ? `，${result.errors.length} 项失败：${result.errors[0]}` : ''}`)
-    }
+    await mobileDriveApi.replaceFile(target, file)
+    showToast('已替换并生成新版本')
+    await refreshPrivate()
   } catch (err) {
-    if (handleVaultLockedError(err, () => clearPrivateSpaceToken(), onVault423)) return
-    if ((err as { code?: string })?.code !== 'CANCELLED') {
-      showToast(normalizeErrorMessage(err, '实况照片上传失败'))
-    }
+    privateError(err, '替换文件失败')
   } finally {
-    if (pendingLiveRefreshTimer) { clearTimeout(pendingLiveRefreshTimer); pendingLiveRefreshTimer = null }
-    liveUploading.value = false
     uploadingHint.value = ''
   }
 }
@@ -993,26 +1008,6 @@ function previewHiddenItem(item: PrivateNodeItem) {
     hasChildren: false,
   }
 }
-function isMediaGridNode(node: DriveNode): boolean {
-  if (node.nodeType !== 'FILE') return false
-  const mime = (node.mimeType || '').toLowerCase()
-  const ext = node.name.includes('.') ? node.name.split('.').pop()?.toLowerCase() || '' : ''
-  return (
-    mime.startsWith('image/') ||
-    mime.startsWith('video/') ||
-    /^(png|jpe?g|gif|webp|heic|heif|avif|bmp|mp4|mov|mkv|avi|webm|m4v|flv|wmv|ogv)$/.test(ext)
-  )
-}
-
-function formatGridDate(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
 </script>
 
 <template>
@@ -1028,6 +1023,127 @@ function formatGridDate(iso?: string): string {
         <Lock :size="12" />
         <span>立即锁定</span>
       </button>
+    </template>
+
+    <!-- 固定在顶栏内的私密空间浏览头（面包屑 / 分类筛选 / 工具条 / 上传横幅，滚动时绝不移动） -->
+    <template v-if="unlocked && activeSpace" #subheader>
+      <div v-if="selecting" class="border-t border-border/60 px-3.5 py-2 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          class="rounded-lg px-2 py-1 text-sm text-muted-foreground active:bg-accent"
+          @click="exitSelectMode"
+        >
+          取消
+        </button>
+        <span class="text-sm font-semibold text-foreground">
+          已选 {{ selectedNodeIds.size }} 项
+        </span>
+        <button
+          type="button"
+          class="rounded-lg px-2 py-1 text-sm font-medium text-primary active:bg-accent"
+          @click="toggleSelectAllNodes"
+        >
+          {{ allNodesSelected ? '取消全选' : '全选' }}
+        </button>
+      </div>
+
+      <div v-else class="border-t border-border/60">
+        <!-- 面包屑路径条 -->
+        <nav
+          ref="privateBreadcrumbRef"
+          aria-label="私密目录路径"
+          class="m-file-breadcrumb flex h-9 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
+        >
+          <button type="button" class="text-primary font-medium shrink-0 rounded-md px-1 py-0.5 active:bg-accent" @click="exitSpaceBrowser">
+            全部私密空间
+          </button>
+          <ChevronRight :size="12" class="shrink-0 opacity-60" />
+          <button
+            type="button"
+            class="shrink-0 rounded-md px-1 py-0.5 active:bg-accent"
+            :class="folderTrail.length === 0 ? 'font-semibold text-foreground' : ''"
+            @click="jumpTrail(-1)"
+          >
+            {{ activeSpace.name }}
+          </button>
+          <template v-for="(crumb, idx) in folderTrail" :key="crumb.id">
+            <ChevronRight :size="12" class="shrink-0 opacity-60" />
+            <button
+              type="button"
+              class="shrink-0 max-w-[140px] truncate rounded-md px-1 py-0.5 active:bg-accent"
+              :class="idx === folderTrail.length - 1 ? 'font-semibold text-foreground' : ''"
+              @click="jumpTrail(idx)"
+            >
+              {{ crumb.name }}
+            </button>
+          </template>
+        </nav>
+
+        <!-- 目录分类统计胶囊条（与外部文件管理一致） -->
+        <div
+          class="file-category-strip flex h-9 shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden touch-pan-x px-3.5 py-1 no-scrollbar"
+        >
+          <button
+            v-for="pill in privateCategoryPills"
+            :key="pill.key"
+            :aria-pressed="privateActiveCategory === pill.key"
+            type="button"
+            class="file-filter-button relative inline-flex shrink-0 items-center justify-center rounded-full px-3 py-1 text-[13px] font-medium transition-colors"
+            :class="
+              privateActiveCategory === pill.key
+                ? 'bg-primary text-primary-foreground font-medium'
+                : 'bg-muted text-muted-foreground active:bg-accent'
+            "
+            @click="selectPrivateCategory(pill.key)"
+          >
+            {{ pill.label }}
+            <span class="ml-0.5 opacity-80">{{ pill.count }}</span>
+          </button>
+          <span
+            v-if="privateStats && privateStats.folders > 0"
+            class="file-filter-label inline-flex shrink-0 items-center justify-center rounded-full border border-border px-3 py-1 text-[13px] font-medium text-muted-foreground"
+          >
+            文件夹 {{ privateStats.folders }}
+          </span>
+        </div>
+
+        <!-- 工具条：排序 / 多选 / 视图切换（与外部文件管理完全对齐） -->
+        <div class="m-files-toolbar flex h-10 items-center justify-between gap-2 px-3.5 text-xs">
+          <button
+            type="button"
+            class="file-filter-button relative inline-flex items-center gap-1.5 rounded-xl px-2 py-1 text-[13px] text-muted-foreground active:bg-accent"
+            aria-label="排序方式"
+            @click="sortSheetOpen = true"
+          >
+            <ArrowUpDown :size="15" />
+            <span>{{ formatSortLabel(privateSortConfig) }}</span>
+          </button>
+
+          <div class="flex shrink-0 items-center -mr-2">
+            <button
+              v-if="spaceNodes.length > 0"
+              type="button"
+              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+              aria-label="多选"
+              @click="enterSelectMode()"
+            >
+              <ListChecks :size="19" />
+            </button>
+            <button
+              type="button"
+              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
+              :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
+              @click="togglePrivateViewMode"
+            >
+              <LayoutGrid v-if="privateViewMode === 'list'" :size="20" />
+              <List v-else :size="20" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <UploadProgressBanner :message="uploadingHint" />
+      <div v-if="switchingPrivateDir" class="m-dir-progress shrink-0" aria-hidden="true" />
     </template>
 
     <!-- 未解锁：独立验证锁屏 -->
@@ -1102,258 +1218,78 @@ function formatGridDate(iso?: string): string {
       </form>
     </div>
 
-    <!-- 已解锁：浏览特定私密空间 -->
+    <!-- 已解锁：浏览特定私密空间（与外部文件管理共用 FileBrowserContent） -->
     <div v-else-if="activeSpace" class="flex-1 min-h-0 flex flex-col">
-      <div v-if="selecting" class="border-b border-border bg-card/80 px-3.5 py-2 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          class="rounded-lg px-2 py-1 text-sm text-muted-foreground active:bg-accent"
-          @click="exitSelectMode"
-        >
-          取消
-        </button>
-        <span class="text-sm font-semibold text-foreground">
-          已选 {{ selectedNodeIds.size }} 项
-        </span>
-        <button
-          type="button"
-          class="rounded-lg px-2 py-1 text-sm font-medium text-primary active:bg-accent"
-          @click="toggleSelectAllNodes"
-        >
-          {{ allNodesSelected ? '取消全选' : '全选' }}
-        </button>
-      </div>
-
-      <div v-else class="border-b border-border bg-card/80">
-        <!-- 第 1 行：独立紧凑面包屑路径条（整行横向滚动，避免被按钮挤压） -->
-        <nav
-          ref="privateBreadcrumbRef"
-          aria-label="私密目录路径"
-          class="flex h-[34px] items-center gap-1 overflow-x-auto whitespace-nowrap px-3.5 text-xs text-muted-foreground no-scrollbar"
-        >
-          <button type="button" class="text-primary font-medium shrink-0 rounded-md px-1 py-0.5 active:bg-accent" @click="exitSpaceBrowser">
-            全部私密空间
-          </button>
-          <ChevronRight :size="12" class="shrink-0 opacity-60" />
-          <button
-            type="button"
-            class="shrink-0 rounded-md px-1 py-0.5 active:bg-accent"
-            :class="folderTrail.length === 0 ? 'font-semibold text-foreground' : ''"
-            @click="jumpTrail(-1)"
-          >
-            {{ activeSpace.name }}
-          </button>
-          <template v-for="(crumb, idx) in folderTrail" :key="crumb.id">
-            <ChevronRight :size="12" class="shrink-0 opacity-60" />
-            <button
-              type="button"
-              class="shrink-0 max-w-[140px] truncate rounded-md px-1 py-0.5 active:bg-accent"
-              :class="idx === folderTrail.length - 1 ? 'font-semibold text-foreground' : ''"
-              @click="jumpTrail(idx)"
-            >
-              {{ crumb.name }}
-            </button>
-          </template>
-        </nav>
-
-        <!-- 第 2 行：紧凑操作工具栏（与文件管理交互对齐） -->
-        <div class="flex h-[38px] items-center justify-between gap-2 px-3.5 pb-1">
-          <button
-            type="button"
-            class="file-filter-button relative inline-flex items-center gap-1.5 rounded-xl px-2 py-1 text-[13px] text-muted-foreground active:bg-accent"
-            aria-label="排序方式"
-            @click="sortSheetOpen = true"
-          >
-            <ArrowUpDown :size="15" />
-            <span>{{ formatSortLabel(privateSortConfig) }}</span>
-          </button>
-
-          <div class="m-record-actions -mr-2">
-            <button
-              v-if="spaceNodes.length > 0"
-              type="button"
-              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
-              aria-label="多选"
-              @click="enterSelectMode()"
-            >
-              <ListChecks :size="19" />
-            </button>
-            <button
-              type="button"
-              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
-              :aria-label="privateViewMode === 'list' ? '切换网格视图' : '切换列表视图'"
-              @click="togglePrivateViewMode"
-            >
-              <LayoutGrid v-if="privateViewMode === 'list'" :size="20" />
-              <List v-else :size="20" />
-            </button>
-            <button
-              type="button"
-              class="tap-press m-icon-action m-icon-action-plain text-muted-foreground"
-              aria-label="新建文件夹"
-              @click="createFolderOpen = true"
-            >
-              <FolderPlus :size="20" />
-            </button>
-            <button
-              type="button"
-              class="tap-press m-icon-action m-icon-action-plain text-primary"
-              aria-label="上传文件"
-              :disabled="liveUploading"
-              @click="handleUploadTrigger"
-            >
-              <Loader2 v-if="liveUploading" :size="18" class="animate-spin" />
-              <Upload v-else :size="20" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="switchingPrivateDir" class="m-dir-progress shrink-0" aria-hidden="true" />
-
-      <div
-        v-if="uploadingHint"
-        role="status"
-        class="flex items-center gap-2 border-b border-border bg-primary/5 px-3.5 py-2 text-xs text-primary"
-      >
-        <Loader2 :size="13" class="animate-spin shrink-0" />
-        <span class="truncate">{{ uploadingHint }}</span>
-      </div>
-
       <input ref="uploadInputRef" type="file" multiple class="hidden" @change="handlePrivateUpload" />
+      <input ref="cameraPhotoInputRef" type="file" accept="image/*" capture="environment" class="hidden" @change="handlePrivateCapturedFile('photo', $event)" />
+      <input ref="cameraVideoInputRef" type="file" accept="video/*" capture="environment" class="hidden" @change="handlePrivateCapturedFile('video', $event)" />
+      <input ref="replaceInputRef" type="file" class="hidden" @change="handlePrivateReplaceFile" />
 
-      <div class="flex-1 m-page pt-2" :class="selecting ? 'pb-24' : spaceNodes.length > 0 ? 'pb-16' : 'pb-4'">
-        <DirectoryLoading v-if="loadingNodes && spaceNodes.length === 0" />
-        <EmptyState v-else-if="!loadingNodes && spaceNodes.length === 0 && currentFolderId === '0'" class="!py-6" title="当前私密目录为空" />
-        <InfiniteList
-          v-else
-          v-model:loading="loadingMoreNodes"
-          v-model:error="loadMoreNodesError"
-          :finished="!privateHasMore"
-          :finished-text="spaceNodes.length >= PRIVATE_PAGE_SIZE ? `已全部加载（共 ${spaceNodes.length} 项）` : ''"
-          @load="onLoadMorePrivateNodes"
-        >
-        <Transition name="m-fade" mode="out-in">
-          <!-- 列表模式（与文件管理列表视图完全对齐） -->
-          <div v-if="privateViewMode === 'list'" key="private-list" class="space-y-3" :class="{ 'm-dir-switching': switchingPrivateDir }">
-            <div class="ios-file-list m-record-group divide-y divide-border mt-1">
-              <div
-                v-if="currentFolderId !== '0' && !selecting"
-                role="button"
-                tabindex="0"
-                class="file-node-row m-record-row w-full flex items-center gap-3 text-left select-none active:bg-accent/50"
-                aria-label="返回上一级"
-                @click="goPrivateParent"
-                @keydown.enter.self.prevent="goPrivateParent"
-                @keydown.space.self.prevent="goPrivateParent"
-              >
-                <ParentFolderIcon variant="list" />
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium truncate text-foreground">返回上一级</p>
-                  <p class="text-xs text-muted-foreground mt-0.5 truncate">回到上一层目录</p>
-                </div>
-              </div>
-              <div
-                v-for="node in spaceNodes"
-                :key="node.id"
-                role="button" tabindex="0"
-                class="file-node-row m-record-row w-full flex items-center gap-3 text-left select-none active:bg-accent/50"
-                @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
-                @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="clickPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
-              >
-                <IosCheckbox
-                  v-if="selecting"
-                  :model-value="selectedNodeIds.has(node.id)"
-                  @click.stop
-                  @update:model-value="toggleNodeSelection(node.id)"
-                />
-                <NodeThumb :node="node" variant="list" ephemeral />
-                <div class="flex-1 min-w-0">
-                  <p class="text-sm font-medium truncate text-foreground">{{ node.name }}</p>
-                  <p class="text-xs text-muted-foreground mt-0.5 truncate">
-                    {{ node.nodeType === 'FOLDER' ? '文件夹' : formatBytes(node.size) }} · {{ formatRelativeTime(node.updatedAt) }}
-                  </p>
-                </div>
-                <button v-if="!selecting" type="button" class="m-icon-action m-icon-action-plain text-muted-foreground" aria-label="更多操作" @click.stop="openPrivateMenu(node)" @pointerdown.stop>
-                  <MoreVertical :size="20" />
-                </button>
-              </div>
-            </div>
-            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" class="!py-6" title="当前私密目录为空" />
-          </div>
+      <FileBrowserContent
+        v-model:refreshing="privateRefreshing"
+        v-model:loading-more="loadingMoreNodes"
+        v-model:load-more-error="loadMoreNodesError"
+        scroll-class="flex-1 min-h-0"
+        :page-scroll="false"
+        :nodes="spaceNodes"
+        :view-mode="privateViewMode"
+        :selecting="selecting"
+        :selected-node-ids="selectedNodeIds"
+        :batch-busy="batchBusy || operationBusy"
+        :can-go-parent="currentFolderId !== '0'"
+        :ephemeral="true"
+        :writable="true"
+        :allow-batch-zip="false"
+        :initial-loading="loadingNodes && spaceNodes.length === 0"
+        :switching-directory="switchingPrivateDir"
+        :directory-loading="loadingNodes"
+        :finished="!privateHasMore"
+        :finished-text="spaceNodes.length >= PRIVATE_PAGE_SIZE ? `已全部加载（共 ${spaceNodes.length} 项）` : ''"
+        :empty-title="privateActiveCategory === 'ALL' ? '当前私密目录为空' : '该分类下暂无文件'"
+        :empty-description="privateActiveCategory === 'ALL' ? '点击右下角按钮快速新建文件夹或上传文件' : '可切换其他分类筛选或查看全部'"
+        :show-empty-quick-actions="privateActiveCategory === 'ALL'"
+        @refresh="onPrivateRefresh"
+        @load-more="onLoadMorePrivateNodes"
+        @go-parent="goPrivateParent"
+        @open-node="openPrivateNode"
+        @open-menu="openPrivateMenu"
+        @toggle-select="toggleNodeSelection"
+        @create-folder="createFolderOpen = true"
+        @upload-files="triggerPrivateFileUpload"
+        @batch-move="openBatchPicker('MOVE')"
+        @batch-copy="openBatchPicker('COPY')"
+        @batch-delete="executeBatchDelete"
+      />
 
-          <!-- 三列网格缩略图模式（与文件管理网格视图完全对齐） -->
-          <div v-else key="private-grid" class="space-y-3" :class="{ 'm-dir-switching': switchingPrivateDir }">
-            <div class="m-file-grid grid grid-cols-3 pt-1">
-              <div
-                v-if="currentFolderId !== '0' && !selecting"
-                role="button"
-                tabindex="0"
-                class="file-grid-card file-folder-card flex flex-col select-none"
-                aria-label="返回上一级"
-                @click="goPrivateParent"
-                @keydown.enter.self.prevent="goPrivateParent"
-                @keydown.space.self.prevent="goPrivateParent"
-              >
-                <div class="relative flex w-full items-end justify-center pb-1" style="aspect-ratio: 4/3">
-                  <ParentFolderIcon variant="grid" />
-                </div>
-                <div class="flex items-center gap-1 px-2 pb-2 pt-0 text-center">
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-xs font-medium leading-snug text-foreground">返回上一级</p>
-                  </div>
-                </div>
-              </div>
-              <div
-                v-for="node in spaceNodes"
-                :key="node.id"
-                role="button" tabindex="0"
-                class="file-grid-card flex flex-col select-none"
-                :class="node.nodeType === 'FOLDER' ? 'file-folder-card border-transparent bg-transparent' : 'border-border/60 bg-card'"
-                @click="clickPrivateNode(node)" @pointerdown="startPress($event, node)" @pointermove="movePress" @pointerup="clearPress" @pointercancel="clearPress" @pointerleave="clearPress"
-                @contextmenu.prevent="contextMenu(node)" @keydown.enter.self.prevent="clickPrivateNode(node)" @keydown.shift.f10.self.prevent="openPrivateMenu(node)"
-              >
-                <div class="relative">
-                  <NodeThumb :node="node" variant="grid" :aspect-ratio="node.nodeType === 'FOLDER' ? '4:3' : '1:1'" ephemeral />
-                  <span
-                    v-if="isMediaGridNode(node)"
-                    class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white"
-                  >
-                    {{ formatBytes(node.size) }}
-                  </span>
-                  <div
-                    v-if="selecting"
-                    class="absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center"
-                    @click.stop
-                  >
-                    <IosCheckbox
-                      class="file-thumbnail-selection"
-                      :class="{ 'file-thumbnail-selection-checked': selectedNodeIds.has(node.id) }"
-                      :model-value="selectedNodeIds.has(node.id)"
-                      @update:model-value="toggleNodeSelection(node.id)"
-                    />
-                  </div>
-                </div>
-                <div
-                  class="flex items-center gap-1 px-2 pb-2"
-                  :class="node.nodeType === 'FOLDER' ? 'pt-0 text-center' : 'pt-1.5'"
-                >
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">
-                      {{ node.name }}
-                    </p>
-                    <p v-if="node.nodeType !== 'FOLDER'" class="mt-0.5 truncate text-[10px] leading-tight text-muted-foreground">
-                      {{ isMediaGridNode(node) ? formatGridDate(node.updatedAt) : `${formatGridDate(node.updatedAt)} · ${formatBytes(node.size)}` }}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <EmptyState v-if="!loadingNodes && spaceNodes.length === 0" class="!py-6" title="当前私密目录为空" />
-          </div>
-        </Transition>
-        </InfiniteList>
-      </div>
+      <!-- 右下角新建/上传 FAB（与外部文件管理一致） -->
+      <Transition name="m-pop">
+        <FloatingActionButton
+          v-if="!selecting"
+          @click="createSheetOpen = true"
+        />
+      </Transition>
+
+      <CreateActionSheet
+        v-model:open="createSheetOpen"
+        @create-folder="createFolderOpen = true"
+        @upload-media="triggerPrivateMediaUpload"
+        @capture-photo="triggerPrivatePhotoCapture"
+        @capture-video="triggerPrivateVideoCapture"
+        @record-voice="openPrivateVoiceRecorder"
+        @upload-files="triggerPrivateFileUpload"
+      />
+
+      <CapturePreviewSheet
+        v-model:open="capturePreviewOpen"
+        :file="capturePreviewFile"
+        :kind="capturePreviewKind"
+        @confirm="handlePrivateConfirmedMediaUpload"
+      />
+
+      <VoiceRecorderSheet
+        v-model:open="voiceRecorderOpen"
+        @recorded="handlePrivateConfirmedMediaUpload"
+      />
 
       <SortSheet
         v-model:open="sortSheetOpen"
@@ -1367,46 +1303,6 @@ function formatGridDate(iso?: string): string {
         :submitting="creatingFolder"
         @submit="createPrivateFolder"
       />
-
-      <!-- 底部批量操作栏 -->
-      <Transition name="m-slide-up">
-        <div
-          v-if="selecting"
-          class="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 backdrop-blur safe-bottom px-2 py-2"
-        >
-          <div class="grid grid-cols-3 gap-1">
-            <button
-              type="button"
-              class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-foreground active:bg-accent disabled:opacity-40"
-              :disabled="selectedNodeIds.size === 0 || batchBusy || operationBusy"
-              @click="openBatchPicker('MOVE')"
-            >
-              <FolderInput :size="18" />
-              <span class="text-xs">移动</span>
-            </button>
-
-            <button
-              type="button"
-              class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-foreground active:bg-accent disabled:opacity-40"
-              :disabled="selectedNodeIds.size === 0 || batchBusy || operationBusy"
-              @click="openBatchPicker('COPY')"
-            >
-              <Copy :size="18" />
-              <span class="text-xs">复制</span>
-            </button>
-
-            <button
-              type="button"
-              class="flex flex-col items-center gap-1 rounded-xl py-1.5 text-destructive active:bg-destructive/10 disabled:opacity-40"
-              :disabled="selectedNodeIds.size === 0 || batchBusy || operationBusy"
-              @click="executeBatchDelete"
-            >
-              <Trash2 :size="18" />
-              <span class="text-xs">删除</span>
-            </button>
-          </div>
-        </div>
-      </Transition>
     </div>
 
     <!-- 已解锁：私密空间与隐藏项总览 -->
@@ -1554,7 +1450,6 @@ function formatGridDate(iso?: string): string {
           </div>
         </form>
       </BottomSheet>
-      <ActionSheet v-model:open="uploadMenuOpen" title="上传到私密空间" :actions="privateUploadActions" @select="selectPrivateUploadAction" />
       <ActionSheet v-model:open="menuOpen" :title="operationNode?.name" :actions="actions" @select="selectPrivateAction" />
       <RenameDialogSheet v-model:open="renameOpen" mode="rename" :initial-name="operationNode?.name" :is-folder="operationNode?.nodeType === 'FOLDER'" :submitting="operationBusy" @submit="renamePrivate" />
       <FolderPickerSheet

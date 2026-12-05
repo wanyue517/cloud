@@ -266,7 +266,7 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   assert.match(privateView, /loadFileViewMode/)
   assert.match(privateView, /preloadPrivateThumbnails/)
   assert.match(privateView, /m-icon-action-plain/)
-  assert.match(privateView, /返回上一级/)
+  assert.match(privateView, /<FileBrowserContent/)
 
   const securityView = read('../src/views/settings/security.vue')
   assert.match(securityView, /settings-vault-idle-select/)
@@ -275,8 +275,11 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   assert.match(filesView, /m-icon-action-plain/)
   assert.match(filesView, /aria-label="目录路径"/)
   assert.match(filesView, /@click="goBreadcrumb\(anc.id\)"/)
-  assert.match(filesView, /<ParentFolderIcon/)
-  assert.match(filesView, /返回上一级/)
+  assert.match(filesView, /<FileBrowserContent/)
+
+  const sharedBrowser = read('../src/components/drive/FileBrowserContent.vue')
+  assert.match(sharedBrowser, /<ParentFolderIcon/)
+  assert.match(sharedBrowser, /返回上一级/)
 })
 
 test('persistent thumbnail store avoids redundant network fetches after memory eviction and clears on reset', async () => {
