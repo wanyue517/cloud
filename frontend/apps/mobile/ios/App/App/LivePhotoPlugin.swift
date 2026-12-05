@@ -14,7 +14,7 @@ import BackgroundTasks
 import Network
 
 @objc(LivePhotoPlugin)
-public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     public let identifier = "LivePhotoPlugin"
     public let jsName = "LivePhoto"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -640,8 +640,17 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
 
     private func presentPicker(_ call: CAPPluginCall, mixed: Bool) {
         DispatchQueue.main.async {
-            guard self.pickerCall == nil, !self.saving else { call.reject("正在处理另一张实况照片", "BUSY"); return }
-            guard let controller = self.bridge?.viewController, controller.presentedViewController == nil else {
+            guard !self.saving else { call.reject("正在保存实况照片，请稍候", "BUSY"); return }
+            guard let controller = self.bridge?.viewController else {
+                call.reject("相册暂时无法打开，请重试"); return
+            }
+            // Self-heal any stale pickerCall if the previous PHPicker was dismissed without callback.
+            if let stale = self.pickerCall, controller.presentedViewController == nil {
+                self.pickerCall = nil
+                stale.reject("已取消选择", "CANCELLED")
+            }
+            guard self.pickerCall == nil else { call.reject("相册选择器已打开，请先完成选择", "BUSY"); return }
+            guard controller.presentedViewController == nil else {
                 call.reject("相册暂时无法打开，请关闭当前弹窗后重试"); return
             }
             self.pickerCall = call
@@ -652,7 +661,15 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             configuration.preferredAssetRepresentationMode = .current
             let picker = PHPickerViewController(configuration: configuration)
             picker.delegate = self
+            picker.presentationController?.delegate = self
             controller.present(picker, animated: true)
+        }
+    }
+
+    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if let call = pickerCall {
+            pickerCall = nil
+            call.reject("已取消选择", "CANCELLED")
         }
     }
 
