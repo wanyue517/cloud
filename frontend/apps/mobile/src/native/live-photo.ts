@@ -479,7 +479,7 @@ export async function uploadNativeMedia(
       let exported: MediaSelection | null = null
       try {
         if (entry.kind === 'asset') {
-          report('正在准备原件（如在 iCloud 将自动下载）…')
+          report('正在准备原件…')
           exported = await exportNativePickedAsset(entry.assetId)
         } else {
           exported = entry

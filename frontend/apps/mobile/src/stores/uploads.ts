@@ -505,7 +505,7 @@ async function pumpAlbumQueue() {
       const signal = next.controller.signal
       next.percent = Math.max(next.percent, 2)
       next.message = next.entry.kind === 'asset'
-        ? '正在准备原件（如在 iCloud 将自动下载）…'
+        ? '正在准备原件…'
         : '准备上传…'
       syncMergedItems()
 
