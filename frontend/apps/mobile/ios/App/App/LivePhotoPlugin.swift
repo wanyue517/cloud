@@ -12,6 +12,7 @@ import AVKit
 import AVFoundation
 import BackgroundTasks
 import Network
+import WebKit
 
 @objc(LivePhotoPlugin)
 public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
@@ -25,6 +26,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "tempCacheStats", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearTempCaches", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "otherCacheStats", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearOtherCaches", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
@@ -1081,11 +1084,12 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         super.load()
         // Automatically sweep orphaned temp directories left from prior crashes or forced kills.
         DispatchQueue.global(qos: .utility).async {
-            Self.clearCacheSubdir("cloudlane-live")
-            Self.clearCacheSubdir("cloudlane-export")
+            Self.clearTempDirectoriesOnDisk(includeBackupDirs: false)
             NativeManualUploadManager.shared.cleanupOrphanFiles()
         }
     }
+
+    private static let tempCacheSubdirNames: Set<String> = ["cloudlane-live", "cloudlane-export", "cloudlane-open"]
 
     private static func dirStats(_ dir: URL) -> (bytes: Int64, count: Int) {
         let fm = FileManager.default
@@ -1104,9 +1108,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         return (totalBytes, totalCount)
     }
 
-    private static func clearCacheSubdir(_ name: String) {
-        guard let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else { return }
-        let dir = cache.appendingPathComponent(name, isDirectory: true)
+    private static func clearDirectoryChildren(_ dir: URL) {
         guard FileManager.default.fileExists(atPath: dir.path) else { return }
         if let children = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
             for child in children {
@@ -1115,13 +1117,42 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         }
     }
 
+    private static func clearCacheSubdir(_ name: String) {
+        guard let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else { return }
+        clearDirectoryChildren(cache.appendingPathComponent(name, isDirectory: true))
+    }
+
+    private static func clearTempDirectoriesOnDisk(includeBackupDirs: Bool) {
+        for name in tempCacheSubdirNames {
+            clearCacheSubdir(name)
+        }
+        clearDirectoryChildren(FileManager.default.temporaryDirectory)
+        if includeBackupDirs,
+           let appSupport = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+            clearDirectoryChildren(appSupport.appendingPathComponent("backup-parts", isDirectory: true))
+            let nativeBackup = appSupport.appendingPathComponent("cloudlane-native-backup", isDirectory: true)
+            clearDirectoryChildren(nativeBackup.appendingPathComponent("staging", isDirectory: true))
+            clearDirectoryChildren(nativeBackup.appendingPathComponent("parts", isDirectory: true))
+        }
+    }
+
     @objc func tempCacheStats(_ call: CAPPluginCall) {
         DispatchQueue.global(qos: .utility).async {
             var bytes: Int64 = 0
             var count = 0
             if let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
-                for name in ["cloudlane-live", "cloudlane-export"] {
+                for name in Self.tempCacheSubdirNames {
                     let s = Self.dirStats(cache.appendingPathComponent(name, isDirectory: true))
+                    bytes += s.bytes
+                    count += s.count
+                }
+            }
+            let tmp = Self.dirStats(FileManager.default.temporaryDirectory)
+            bytes += tmp.bytes
+            count += tmp.count
+            if let appSupport = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+                for rel in ["backup-parts", "cloudlane-native-backup/staging", "cloudlane-native-backup/parts"] {
+                    let s = Self.dirStats(appSupport.appendingPathComponent(rel, isDirectory: true))
                     bytes += s.bytes
                     count += s.count
                 }
@@ -1137,11 +1168,68 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
 
     @objc func clearTempCaches(_ call: CAPPluginCall) {
         DispatchQueue.global(qos: .utility).async {
-            Self.clearCacheSubdir("cloudlane-live")
-            Self.clearCacheSubdir("cloudlane-export")
+            Self.clearTempDirectoriesOnDisk(includeBackupDirs: true)
             NativeManualUploadManager.shared.cleanupOrphanFiles()
             DispatchQueue.main.async {
                 call.resolve()
+            }
+        }
+    }
+
+    @objc func otherCacheStats(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            var bytes: Int64 = 0
+            var count = 0
+            if let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false),
+               let children = try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey]) {
+                for child in children {
+                    if Self.tempCacheSubdirNames.contains(child.lastPathComponent) { continue }
+                    let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    if isDir {
+                        let s = Self.dirStats(child)
+                        bytes += s.bytes
+                        count += s.count
+                    } else if let size = try? child.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        bytes += Int64(size)
+                        count += 1
+                    }
+                }
+            }
+            if let docs = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+                let offline = Self.dirStats(docs.appendingPathComponent("cloudlane-offline", isDirectory: true))
+                bytes += offline.bytes
+                count += offline.count
+            }
+            DispatchQueue.main.async {
+                call.resolve(["bytes": bytes, "count": count])
+            }
+        }
+    }
+
+    @objc func clearOtherCaches(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            URLCache.shared.removeAllCachedResponses()
+            if let cache = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false),
+               let children = try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) {
+                for child in children {
+                    if Self.tempCacheSubdirNames.contains(child.lastPathComponent) { continue }
+                    try? FileManager.default.removeItem(at: child)
+                }
+            }
+            if let docs = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+                Self.clearDirectoryChildren(docs.appendingPathComponent("cloudlane-offline", isDirectory: true))
+            }
+            DispatchQueue.main.async {
+                // Only clear WebKit HTTP/disk/memory caches — NEVER touch LocalStorage, Cookies, or IndexedDB!
+                let types: Set<String> = [
+                    WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeFetchCache,
+                    WKWebsiteDataTypeOfflineWebApplicationCache,
+                ]
+                WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
+                    call.resolve()
+                }
             }
         }
     }

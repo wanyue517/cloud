@@ -101,6 +101,8 @@ interface LivePhotoBridge {
   cleanup(options: { sessionId: string }): Promise<void>
   tempCacheStats(): Promise<{ bytes: number; count: number }>
   clearTempCaches(): Promise<void>
+  otherCacheStats(): Promise<{ bytes: number; count: number }>
+  clearOtherCaches(): Promise<void>
   addListener?(
     eventName: 'pickMediaProgress',
     listenerFunc: (event: { current: number; total: number }) => void,
@@ -340,6 +342,24 @@ export async function readNativeTempCacheStats(): Promise<{ bytes: number; count
 export async function clearNativeTempCaches(): Promise<void> {
   if (!supportsNativeLivePhoto()) return
   await bridge.clearTempCaches().catch(() => {})
+}
+
+export async function readNativeOtherCacheStats(): Promise<{ bytes: number; count: number }> {
+  if (!supportsNativeLivePhoto()) return { bytes: 0, count: 0 }
+  try {
+    const res = await bridge.otherCacheStats()
+    return {
+      bytes: Math.max(0, Number(res?.bytes) || 0),
+      count: Math.max(0, Number(res?.count) || 0),
+    }
+  } catch {
+    return { bytes: 0, count: 0 }
+  }
+}
+
+export async function clearNativeOtherCaches(): Promise<void> {
+  if (!supportsNativeLivePhoto()) return
+  await bridge.clearOtherCaches().catch(() => {})
 }
 
 export async function cleanupPartialLiveNodes(spaceId: string, partial: LivePhotoPartialState): Promise<void> {
