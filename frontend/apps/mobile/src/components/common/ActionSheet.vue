@@ -2,7 +2,7 @@
 import BottomSheet from './BottomSheet.vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { computed } from 'vue'
-import { Download, Share2, Star, FolderOpen, Pencil, FolderInput, Copy, History, Upload, EyeOff, Info, Trash2, Pin, Link2, Users, MoreHorizontal } from '@lucide/vue'
+import { Download, Share2, Star, FolderOpen, Pencil, FolderInput, Copy, History, Upload, EyeOff, Info, Trash2, Pin, Link2, Users, Image, FileUp, MoreHorizontal } from '@lucide/vue'
 export interface MobileActionItem {
   key: string
   name: string
@@ -28,6 +28,7 @@ const actionIcons: Record<string, typeof Download> = {
   open: FolderOpen, download: Download, share: Share2, favorite: Star, pin: Pin,
   rename: Pencil, move: FolderInput, copy: Copy, versions: History, replace: Upload,
   hidden: EyeOff, detail: Info, delete: Trash2, link: Link2, member: Users,
+  album: Image, file: FileUp,
 }
 const emit = defineEmits<{ 'update:open': [value: boolean]; select: [item: MobileActionItem]; cancel: [] }>()
 function cancel() {
