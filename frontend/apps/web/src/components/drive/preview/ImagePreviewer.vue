@@ -8,11 +8,23 @@ import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { drive, type DriveNode, type Version } from '@/api/drive'
 import { getOrFetchPreviewBlob, getOrFetchThumbnail, matchPreviewBlob, matchThumbnailBlob } from '@/lib/thumb-cache'
 
+export interface ImagePreviewSource {
+  cacheKey?: string
+  thumbKey?: string
+  initialThumbUrl?: string
+  fetchThumbnail?: () => Promise<Blob>
+  fetchFullImage: () => Promise<Blob>
+  livePhotoIdentity?: string
+  inspectLivePhoto?: (retry?: boolean) => Promise<{ livePhoto: boolean; status: string; errorMessage?: string | null }>
+  livePhotoAddress?: () => Promise<string>
+}
+
 const props = defineProps<{
   node: DriveNode
   version?: Version
   canPrev?: boolean
   canNext?: boolean
+  source?: ImagePreviewSource
 }>()
 
 defineEmits<{
@@ -43,11 +55,11 @@ function destroyViewer() {
 
 function revokeUrls() {
   if (objectUrl.value) {
-    URL.revokeObjectURL(objectUrl.value)
+    if (objectUrl.value.startsWith('blob:')) URL.revokeObjectURL(objectUrl.value)
     objectUrl.value = ''
   }
   if (thumbUrl.value) {
-    URL.revokeObjectURL(thumbUrl.value)
+    if (thumbUrl.value.startsWith('blob:')) URL.revokeObjectURL(thumbUrl.value)
     thumbUrl.value = ''
   }
 }
@@ -87,8 +99,9 @@ async function loadImage() {
   destroyViewer()
   revokeUrls()
   const versionId = props.version?.id || props.node.currentVersionId || ''
-  const cacheKey = `img:${props.node.id}:${versionId}`
-  const thumbKey = `${props.node.id}:${versionId}:320`
+  const src = props.source
+  const cacheKey = src?.cacheKey ?? `img:${props.node.id}:${versionId}`
+  const thumbKey = src?.thumbKey ?? `${props.node.id}:${versionId}:320`
   const sensitive = Boolean(props.node.hidden)
 
   try {
@@ -102,17 +115,22 @@ async function loadImage() {
       return
     }
 
-    // 2. Show already-cached thumbnail immediately if available (0ms), otherwise fetch thumbnail in parallel
+    // 2. Show already-cached thumbnail or direct initialThumbUrl immediately (0ms), otherwise fetch thumbnail in parallel
     const cachedThumb = sensitive ? null : matchThumbnailBlob(thumbKey)
     if (cachedThumb && cachedThumb.size > 0) {
       thumbUrl.value = URL.createObjectURL(cachedThumb)
       loading.value = false
       upgrading.value = true
+    } else if (src?.initialThumbUrl) {
+      thumbUrl.value = src.initialThumbUrl
+      loading.value = false
+      upgrading.value = true
     } else {
       loading.value = true
+      const fetchThumb = src?.fetchThumbnail ?? (() => drive.thumbnail(props.node, 320, versionId || undefined))
       void (sensitive
-        ? drive.thumbnail(props.node, 320, versionId || undefined)
-        : getOrFetchThumbnail(thumbKey, () => drive.thumbnail(props.node, 320, versionId || undefined))
+        ? fetchThumb()
+        : getOrFetchThumbnail(thumbKey, fetchThumb)
       )
         .then(blob => {
           if (seq !== loadSeq || objectUrl.value || !blob || blob.size === 0) return
@@ -124,7 +142,7 @@ async function loadImage() {
     }
 
     // 3. Fetch full-res image and seamlessly upgrade
-    const fetchFull = () => drive.imagePreview(props.node, versionId || undefined)
+    const fetchFull = src?.fetchFullImage ?? (() => drive.imagePreview(props.node, versionId || undefined))
     const blob = sensitive ? await fetchFull() : await getOrFetchPreviewBlob(cacheKey, fetchFull)
     if (seq !== loadSeq) return
     objectUrl.value = URL.createObjectURL(blob)
@@ -132,7 +150,7 @@ async function loadImage() {
     upgrading.value = false
     await initViewer()
     if (thumbUrl.value) {
-      URL.revokeObjectURL(thumbUrl.value)
+      if (thumbUrl.value.startsWith('blob:')) URL.revokeObjectURL(thumbUrl.value)
       thumbUrl.value = ''
     }
   } catch (e) {
@@ -189,10 +207,10 @@ onBeforeUnmount(() => {
 
     <img v-show="!loading && !error && objectUrl" ref="imgRef" :src="objectUrl" :alt="node.name" decoding="async" class="hidden" />
     <LivePhotoOverlay
-      v-if="canBeLivePhoto"
-      :identity="`${node.spaceId}:${node.id}:${version?.id ?? node.currentVersionId}`"
-      :inspect="retry => drive.livePhoto(node, version?.id, retry)"
-      :address="() => drive.livePhotoAddress(node, version?.id)"
+      v-if="canBeLivePhoto && (!source || (source.inspectLivePhoto && source.livePhotoAddress))"
+      :identity="source?.livePhotoIdentity ?? `${node.spaceId}:${node.id}:${version?.id ?? node.currentVersionId}`"
+      :inspect="retry => (source?.inspectLivePhoto ? source.inspectLivePhoto(retry) : drive.livePhoto(node, version?.id, retry))"
+      :address="() => (source?.livePhotoAddress ? source.livePhotoAddress() : drive.livePhotoAddress(node, version?.id))"
     />
     <div v-if="!loading && !error && objectUrl" class="pointer-events-none absolute inset-x-3 bottom-5 z-10 flex justify-center">
       <div class="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-full bg-background/90 px-3 py-2 shadow-lg backdrop-blur" role="toolbar" aria-label="图片操作">

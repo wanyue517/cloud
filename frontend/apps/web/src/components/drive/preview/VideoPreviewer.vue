@@ -28,7 +28,15 @@ type VideoElementWithWebkit = HTMLVideoElement & {
   webkitEnterFullscreen?: () => void
 }
 
-const props = defineProps<{ node: DriveNode; version?: Version }>()
+export interface VideoPreviewSource {
+  posterUrl?: string
+  fetchPoster?: () => Promise<Blob>
+  resolveStream: (quality: 'AUTO' | 'ORIGINAL') => Promise<{ streamUrl: string; assetType?: VideoAssetType }>
+  allowDownload?: boolean
+  disableProgress?: boolean
+}
+
+const props = defineProps<{ node: DriveNode; version?: Version; source?: VideoPreviewSource }>()
 const emit = defineEmits<{ download: [] }>()
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
@@ -73,7 +81,7 @@ let seekLocked = false
 let wasPlayingBeforeScrub = false
 
 const progressReporter = createProgressReporter(
-  (sec) => drive.saveProgress(props.node, 'VIDEO', sec),
+  (sec) => (props.source?.disableProgress ? Promise.resolve() : drive.saveProgress(props.node, 'VIDEO', sec)),
   { intervalMs: 10_000 },
 )
 
@@ -121,15 +129,20 @@ function revealControls() {
 
 function clearPoster() {
   if (posterUrl.value) {
-    URL.revokeObjectURL(posterUrl.value)
+    if (posterUrl.value.startsWith('blob:')) URL.revokeObjectURL(posterUrl.value)
     posterUrl.value = ''
   }
 }
 
 async function loadPoster(currentPosterSeq: number) {
   clearPoster()
+  if (props.source?.posterUrl) {
+    posterUrl.value = props.source.posterUrl
+    return
+  }
   try {
-    const blob = await drive.thumbnail(props.node, 640, props.version?.id ?? props.node.currentVersionId ?? undefined)
+    const fetchFn = props.source?.fetchPoster ?? (() => drive.thumbnail(props.node, 640, props.version?.id ?? props.node.currentVersionId ?? undefined))
+    const blob = await fetchFn()
     if (currentPosterSeq !== posterSeq || firstFrame.value) return
     if (blob.size && blob.type.startsWith('image/')) {
       posterUrl.value = URL.createObjectURL(blob)
@@ -215,7 +228,7 @@ async function loadVideo(startPos = 0) {
   controlsVisible.value = true
 
   void loadPoster(currentPosterSeq)
-  if (startPos <= 0) {
+  if (startPos <= 0 && !props.source?.disableProgress) {
     void drive.getProgress(props.node).then((saved) => {
       if (seq !== runSeq || !saved || saved.progressType !== 'VIDEO') return
       savedResumePosition = saved.positionValue
@@ -224,14 +237,16 @@ async function loadVideo(startPos = 0) {
   }
 
   const versionId = props.version?.id ?? props.node.currentVersionId ?? undefined
-  let ticket
+  let ticket: { streamUrl: string; assetType?: VideoAssetType }
   try {
-    ticket = await drive.streamTicket(props.node, {
-      versionId,
-      assetType: 'ORIGINAL',
-      forceProxy: false,
-      quality: qualityMode.value,
-    })
+    ticket = props.source
+      ? await props.source.resolveStream(qualityMode.value)
+      : await drive.streamTicket(props.node, {
+          versionId,
+          assetType: 'ORIGINAL',
+          forceProxy: false,
+          quality: qualityMode.value,
+        })
   } catch {
     if (seq !== runSeq) return
     failPlayback('获取视频播放地址失败，请检查网络后重试')
@@ -729,7 +744,7 @@ onBeforeUnmount(() => {
             <Button variant="outline" size="sm" class="border-white/20 bg-white/10 text-white hover:bg-white/20" :disabled="retrying" @click="handleRetryPlayback">
               <RefreshCw :size="14" :class="{ 'animate-spin': retrying }" /> 重试
             </Button>
-            <Button size="sm" @click="emit('download')">
+            <Button v-if="source?.allowDownload !== false" size="sm" @click="emit('download')">
               <Download :size="14" /> 下载原件
             </Button>
           </div>

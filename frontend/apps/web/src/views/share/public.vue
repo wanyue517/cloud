@@ -2,7 +2,6 @@
 import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import folderIllustration from "@/assets/illustrations/folder.svg"
-import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -18,7 +17,10 @@ import {
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { Input } from '@repo/ui/input'
+import type { DriveNode } from '@/api/drive'
+import ImagePreviewer, { type ImagePreviewSource } from '@/components/drive/preview/ImagePreviewer.vue'
 import PreviewModalShell from '@/components/drive/preview/PreviewModalShell.vue'
+import VideoPreviewer, { type VideoPreviewSource } from '@/components/drive/preview/VideoPreviewer.vue'
 import { shareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
 import { request } from '@/utils/request'
 import '@/styles/drive.css'
@@ -82,9 +84,6 @@ interface PreviewTarget {
 const previewTarget = ref<PreviewTarget | null>(null)
 const previewText = ref('')
 const previewTextLoading = ref(false)
-const previewImageLoading = ref(false)
-const previewImageError = ref(false)
-const previewImageScale = ref(1)
 
 const previewFileNodes = computed(() => nodes.value.filter(n => n.nodeType === 'FILE'))
 const previewFileIndex = computed(() =>
@@ -107,15 +106,82 @@ const previewKindText = computed(() => {
   }
 })
 
-function onPreviewImageWheel(event: WheelEvent) {
-  event.preventDefault()
-  const delta = event.deltaY < 0 ? 0.2 : -0.2
-  previewImageScale.value = Math.min(4, Math.max(0.5, Number((previewImageScale.value + delta).toFixed(2))))
+function toPreviewDriveNode(target: { id: string; name: string; size: number; mimeType: string }): DriveNode {
+  return {
+    id: target.id,
+    spaceId: '',
+    parentId: '0',
+    name: target.name,
+    nodeType: 'FILE',
+    size: target.size,
+    mimeType: target.mimeType,
+    revision: 0,
+    currentVersionId: null,
+    updatedAt: '',
+    hidden: false,
+    hasChildren: false,
+  }
 }
 
-function togglePreviewImageZoom() {
-  previewImageScale.value = previewImageScale.value === 1 ? 2 : 1
+const previewDriveNode = computed<DriveNode | null>(() =>
+  previewTarget.value
+    ? toPreviewDriveNode({
+        id: previewTarget.value.nodeId || meta.value?.nodeId || '',
+        name: previewTarget.value.name,
+        size: previewTarget.value.size,
+        mimeType: previewTarget.value.mimeType,
+      })
+    : null,
+)
+
+function buildPublicImageSource(nodeId?: string): ImagePreviewSource {
+  const effectiveId = nodeId || meta.value?.nodeId || ''
+  const pwd = password.value.trim() || undefined
+  return {
+    cacheKey: `pub-img:${token.value}:${effectiveId}`,
+    thumbKey: `pub-thumb:${token.value}:${effectiveId}`,
+    initialThumbUrl: effectiveId && !failedThumbs.value.has(effectiveId) ? thumbnailUrl(effectiveId, 480) : undefined,
+    fetchFullImage: () => shareApi.publicImage(token.value, pwd, nodeId),
+    livePhotoIdentity: `${token.value}:${effectiveId}`,
+    inspectLivePhoto: (retry) => shareApi.publicLivePhoto(token.value, pwd, nodeId, retry),
+    livePhotoAddress: () => shareApi.publicLiveAddress(token.value, pwd, nodeId),
+  }
 }
+
+function buildPublicVideoSource(nodeId?: string): VideoPreviewSource {
+  const effectiveId = nodeId || meta.value?.nodeId || ''
+  return {
+    posterUrl: effectiveId ? thumbnailUrl(effectiveId, 640) : undefined,
+    resolveStream: async () => ({ streamUrl: mediaUrl(nodeId), assetType: 'ORIGINAL' }),
+    allowDownload: Boolean(meta.value?.allowDownload),
+    disableProgress: true,
+  }
+}
+
+const singleDriveNode = computed<DriveNode | null>(() =>
+  meta.value && meta.value.nodeType === 'FILE'
+    ? toPreviewDriveNode({
+        id: meta.value.nodeId,
+        name: meta.value.nodeName,
+        size: meta.value.size,
+        mimeType: meta.value.mimeType,
+      })
+    : null,
+)
+const singleImageSource = computed<ImagePreviewSource | undefined>(() =>
+  singleDriveNode.value ? buildPublicImageSource(undefined) : undefined,
+)
+const singleVideoSource = computed<VideoPreviewSource | undefined>(() =>
+  singleDriveNode.value ? buildPublicVideoSource(undefined) : undefined,
+)
+
+const previewImageSource = computed<ImagePreviewSource | undefined>(() =>
+  previewTarget.value ? buildPublicImageSource(previewTarget.value.nodeId) : undefined,
+)
+
+const previewVideoSource = computed<VideoPreviewSource | undefined>(() =>
+  previewTarget.value ? buildPublicVideoSource(previewTarget.value.nodeId) : undefined,
+)
 
 function goPreviewPrev() {
   if (!canPreviewPrev.value) return
@@ -148,13 +214,6 @@ function mediaUrl(nodeId?: string) {
   if (password.value.trim()) params.set('password', password.value.trim())
   if (nodeId) params.set('nodeId', nodeId)
   return `/api/v1/public/shares/${encodeURIComponent(token.value)}/media?${params}`
-}
-
-function publicImageUrl(nodeId?: string) {
-  const params = new URLSearchParams()
-  if (password.value.trim()) params.set('password', password.value.trim())
-  if (nodeId) params.set('nodeId', nodeId)
-  return `/api/v1/public/shares/${encodeURIComponent(token.value)}/live-photo/image?${params}`
 }
 
 function detectPreviewType(name: string, mime: string): 'image' | 'pdf' | 'video' | 'audio' | 'html' | 'text' | 'none' {
@@ -203,11 +262,8 @@ async function loadTextContent(url: string, targetRef: typeof singleFileText, lo
 async function openPreview(node: PublicNode) {
   previewTarget.value = { nodeId: node.id, name: node.name, mimeType: node.mimeType, size: node.size }
   previewText.value = ''
-  previewImageError.value = false
-  previewImageScale.value = 1
   modalHtmlMode.value = 'render'
   const ptype = detectPreviewType(node.name, node.mimeType)
-  previewImageLoading.value = ptype === 'image'
   if (ptype === 'text' || ptype === 'html') {
     await loadTextContent(contentUrl(node.id, false), previewText, previewTextLoading)
   }
@@ -493,21 +549,18 @@ onMounted(() => {
         <!-- 单文件在线预览区 -->
         <div v-else class="flex flex-1 flex-col p-4 sm:p-6">
           <div
-            v-if="singleFilePreviewType === 'image'"
-            class="relative select-none touch-none flex flex-1 items-center justify-center rounded-xl border border-border/75 bg-muted/30 p-4"
+            v-if="singleFilePreviewType === 'image' && singleDriveNode"
+            class="flex h-[70vh] min-h-[420px] flex-col overflow-hidden rounded-xl border border-border/75 bg-muted/30"
           >
-            <img :src="publicImageUrl()" :alt="meta.nodeName" class="max-h-[68vh] rounded-lg object-contain shadow-xs" draggable="false" />
-            <LivePhotoOverlay :identity="`${token}:${meta.nodeId}`"
-              :inspect="(retry) => shareApi.publicLivePhoto(token, password || undefined, undefined, retry)"
-              :address="() => shareApi.publicLiveAddress(token, password || undefined)" />
+            <ImagePreviewer :node="singleDriveNode" :source="singleImageSource" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'pdf'" class="flex-1">
             <iframe :src="contentUrl(undefined, false)" class="h-[72vh] w-full rounded-xl border border-border/80 bg-white" title="PDF 预览" />
           </div>
 
-          <div v-else-if="singleFilePreviewType === 'video'" class="flex flex-1 items-center justify-center rounded-xl bg-black/95 p-2">
-            <video :src="mediaUrl()" preload="auto" playsinline controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="max-h-[70vh] w-full rounded-lg" />
+          <div v-else-if="singleFilePreviewType === 'video' && singleDriveNode" class="flex h-[70vh] min-h-[420px] flex-col overflow-hidden rounded-xl bg-black">
+            <VideoPreviewer :node="singleDriveNode" :source="singleVideoSource" @download="downloadFile()" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'audio'" class="my-auto flex flex-col items-center gap-4 rounded-xl border border-border/75 bg-muted/25 px-6 py-12">
@@ -571,43 +624,17 @@ onMounted(() => {
       @next="goPreviewNext"
       @download="previewTarget?.nodeId && downloadFile(previewTarget.nodeId)"
     >
-      <template v-if="previewTarget">
-        <div
+      <template v-if="previewTarget && previewDriveNode">
+        <ImagePreviewer
           v-if="previewKind === 'image'"
-          class="relative flex flex-1 min-h-0 select-none touch-none items-center justify-center overflow-hidden p-4 pt-14"
-          @wheel="onPreviewImageWheel"
-          @dblclick="togglePreviewImageZoom"
-        >
-          <div
-            v-if="previewImageLoading"
-            class="pointer-events-none absolute inset-0 flex items-center justify-center"
-          >
-            <span class="size-7 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
-          </div>
-          <div v-if="previewImageError" class="flex flex-col items-center gap-2 text-center text-sm text-muted-foreground">
-            <CloudIllustration kind="error" class="size-16" />
-            <span>图片加载失败</span>
-          </div>
-          <img
-            v-else
-            :src="publicImageUrl(previewTarget.nodeId)"
-            :alt="previewTarget.name"
-            draggable="false"
-            class="max-h-full max-w-full rounded-lg object-contain transition-transform duration-150"
-            :class="previewImageLoading ? 'opacity-0' : 'opacity-100'"
-            :style="{ transform: `scale(${previewImageScale})` }"
-            @load="previewImageLoading = false"
-            @error="previewImageLoading = false; previewImageError = true"
-          />
-          <button
-            v-if="!previewImageLoading && !previewImageError && previewImageScale !== 1"
-            type="button"
-            class="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/65 px-3 py-1 text-xs font-medium text-white backdrop-blur hover:bg-black/80"
-            @click="previewImageScale = 1"
-          >
-            {{ Math.round(previewImageScale * 100) }}% · 点击还原
-          </button>
-        </div>
+          :key="`img-${previewTarget.nodeId}`"
+          :node="previewDriveNode"
+          :source="previewImageSource"
+          :can-prev="canPreviewPrev"
+          :can-next="canPreviewNext"
+          @prev="goPreviewPrev"
+          @next="goPreviewNext"
+        />
 
         <div v-else-if="previewKind === 'pdf'" class="flex flex-1 min-h-0 p-3">
           <iframe
@@ -617,20 +644,13 @@ onMounted(() => {
           />
         </div>
 
-        <div
+        <VideoPreviewer
           v-else-if="previewKind === 'video'"
-          class="flex flex-1 min-h-0 items-center justify-center bg-black p-2 pt-12"
-        >
-          <video
-            :key="previewTarget.nodeId"
-            :src="mediaUrl(previewTarget.nodeId)"
-            preload="metadata"
-            playsinline
-            controls
-            :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
-            class="max-h-full max-w-full rounded-lg"
-          />
-        </div>
+          :key="`vid-${previewTarget.nodeId}`"
+          :node="previewDriveNode"
+          :source="previewVideoSource"
+          @download="previewTarget?.nodeId && downloadFile(previewTarget.nodeId)"
+        />
 
         <div
           v-else-if="previewKind === 'audio'"
