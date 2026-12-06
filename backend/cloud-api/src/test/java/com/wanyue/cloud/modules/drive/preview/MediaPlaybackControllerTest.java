@@ -57,13 +57,17 @@ class MediaPlaybackControllerTest {
         verify(storage, never()).resolveReadablePath(anyLong(), anyString());
     }
 
-    @Test void protectedMediaNeverUsesDirectStorageUrl() {
+    @Test void authorizedPrivateMediaUsesDirectStorageAndBindsProxyFallbackToSession() {
         var auth = auth();
         when(drive.mediaTicketSession(1, 2, 3)).thenReturn(55L);
-        var result = controller().createStreamTicket(auth, 2, 3, null, "ORIGINAL", false).getData();
-        assertEquals("PROXY", result.mode());
-        assertEquals(Long.valueOf(55L), jwt.verifyMediaStreamTicket(result.ticket()).privateSessionId());
-        verify(storage, never()).signedReadUrl(anyLong(), anyString(), anyInt(), anyBoolean());
+        when(storage.signedReadUrl(9, source.storageKey(), 1800, true)).thenReturn("https://r2.example/clip");
+        var direct = controller().createStreamTicket(auth, 2, 3, null, "ORIGINAL", false).getData();
+        assertEquals("DIRECT", direct.mode());
+        assertEquals("https://r2.example/clip", direct.streamUrl());
+
+        var proxied = controller().createStreamTicket(auth, 2, 3, null, "ORIGINAL", true).getData();
+        assertEquals("PROXY", proxied.mode());
+        assertEquals(Long.valueOf(55L), jwt.verifyMediaStreamTicket(proxied.ticket()).privateSessionId());
     }
 
     @Test void explicitProxyAndForcedFallbackUseAppTicketWithoutDownloading() {

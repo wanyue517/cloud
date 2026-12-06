@@ -197,8 +197,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             }
             let asset = AVURLAsset(url: url, options: assetOptions.isEmpty ? nil : assetOptions)
             let item = AVPlayerItem(asset: asset)
-            // 首帧阶段仅要求 2 秒前向缓冲以加速起播，真正出帧后再动态提升到 10 秒防后续卡顿
-            item.preferredForwardBufferDuration = 2
+            item.preferredForwardBufferDuration = 10
             let player = AVPlayer(playerItem: item)
             player.automaticallyWaitsToMinimizeStalling = true
             let playerVC = CloudlaneVideoPlayerController()
@@ -214,16 +213,16 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                     active?.resolve(result)
                 }
             }
-            // 在 present 动画开始前即触发拉流与起播，让 350ms 弹窗动画与建连/moov 读取完全并行
-            if startPosition > 0.5 {
-                let target = CMTime(seconds: startPosition, preferredTimescale: 600)
-                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            controller.present(playerVC, animated: true) {
+                if startPosition > 0.5 {
+                    let target = CMTime(seconds: startPosition, preferredTimescale: 600)
+                    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                        player.play()
+                    }
+                } else {
                     player.play()
                 }
-            } else {
-                player.play()
             }
-            controller.present(playerVC, animated: true)
         }
     }
 
@@ -1449,26 +1448,13 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
     var requestedRate: Float = 1.0
     private var finished = false
     private var didReachEnd = false
-    private var hasPlayedOnce = false
     private var playbackErrorMessage: String?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
-    private var timeControlObservation: NSKeyValueObservation?
-    private var loadingPill: UIVisualEffectView?
-    private var loadingSpinner: UIActivityIndicatorView?
-    private var loadingLabel: UILabel?
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        setupLoadingOverlay()
-        if let player = player {
-            timeControlObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
-                DispatchQueue.main.async {
-                    self?.updateLoadingOverlay(for: observed)
-                }
-            }
-        }
         if let item = player?.currentItem {
             endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
@@ -1495,11 +1481,9 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
                         if self.requestedRate != 1.0 && player.timeControlStatus != .paused {
                             player.rate = self.requestedRate
                         }
-                        self.updateLoadingOverlay(for: player)
                     }
                 } else if observed.status == .failed {
                     DispatchQueue.main.async {
-                        self?.setLoadingVisible(false, text: nil)
                         let logComment = observed.errorLog()?.events.last?.errorComment
                         self?.playbackErrorMessage = observed.error?.localizedDescription ?? logComment ?? "原生播放器无法加载该视频"
                         if self?.presentingViewController != nil && self?.isBeingDismissed == false {
@@ -1508,78 +1492,6 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
                     }
                 }
             }
-        }
-    }
-
-    private func setupLoadingOverlay() {
-        guard let host = contentOverlayView else { return }
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        blur.layer.cornerRadius = 20
-        blur.clipsToBounds = true
-        blur.isUserInteractionEnabled = false
-
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.color = .white
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = UILabel()
-        label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.textColor = UIColor.white.withAlphaComponent(0.92)
-        label.text = "正在加载视频…"
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = UIStackView(arrangedSubviews: [spinner, label])
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        blur.contentView.addSubview(stack)
-        host.addSubview(blur)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -10),
-            blur.centerXAnchor.constraint(equalTo: host.centerXAnchor),
-            blur.centerYAnchor.constraint(equalTo: host.centerYAnchor)
-        ])
-
-        loadingPill = blur
-        loadingSpinner = spinner
-        loadingLabel = label
-        setLoadingVisible(true, text: "正在加载视频…")
-    }
-
-    private func updateLoadingOverlay(for player: AVPlayer) {
-        switch player.timeControlStatus {
-        case .playing:
-            if !hasPlayedOnce {
-                hasPlayedOnce = true
-                player.currentItem?.preferredForwardBufferDuration = 10
-            }
-            setLoadingVisible(false, text: nil)
-        case .waitingToPlayAtSpecifiedRate:
-            let text = hasPlayedOnce ? "正在缓冲…" : "正在加载视频…"
-            setLoadingVisible(true, text: text)
-        case .paused:
-            let unknown = player.currentItem?.status == .unknown
-            setLoadingVisible(unknown && !hasPlayedOnce, text: "正在加载视频…")
-        @unknown default:
-            setLoadingVisible(false, text: nil)
-        }
-    }
-
-    private func setLoadingVisible(_ visible: Bool, text: String?) {
-        if let text = text { loadingLabel?.text = text }
-        if visible {
-            loadingSpinner?.startAnimating()
-            loadingPill?.isHidden = false
-        } else {
-            loadingSpinner?.stopAnimating()
-            loadingPill?.isHidden = true
         }
     }
 
@@ -1595,9 +1507,6 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
         finished = true
         statusObservation?.invalidate()
         statusObservation = nil
-        timeControlObservation?.invalidate()
-        timeControlObservation = nil
-        setLoadingVisible(false, text: nil)
         if let obs = endObserver { NotificationCenter.default.removeObserver(obs); endObserver = nil }
         if let obs = failObserver { NotificationCenter.default.removeObserver(obs); failObserver = nil }
         let current = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
@@ -1620,8 +1529,6 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
     }
 
     deinit {
-        statusObservation?.invalidate()
-        timeControlObservation?.invalidate()
         if let obs = endObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = failObserver { NotificationCenter.default.removeObserver(obs) }
     }
