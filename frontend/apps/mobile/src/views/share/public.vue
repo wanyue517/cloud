@@ -2,6 +2,7 @@
 import { DEFAULT_LOGO_URL } from '@repo/ui/lib/brand'
 import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { saveNativeLivePhotoFromParts, supportsNativeLivePhoto } from '@/native/live-photo'
+import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 import { kPage } from 'konsta/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -15,6 +16,7 @@ import {
   List,
   FolderPlus,
   Lock,
+  Play,
 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes, formatDateTime, formatRelativeTime } from '@repo/drive-core/format'
@@ -74,6 +76,8 @@ const previewLoading = ref(false)
 const previewError = ref('')
 const previewBlobUrl = ref<string | null>(null)
 const previewMediaUrl = ref('')
+const nativeVideoAvailable = supportsNativeVideoPlayer()
+const launchingNativeVideo = ref(false)
 let previewRequest = 0
 const previewText = ref<string | null>(null)
 const previewKind = computed(() =>
@@ -204,6 +208,25 @@ function jumpBreadcrumb(idx: number) {
   void loadFolder(target.id)
 }
 
+async function launchNativeShareVideo() {
+  if (!nativeVideoAvailable || launchingNativeVideo.value || !previewMediaUrl.value || !previewItem.value) return
+  launchingNativeVideo.value = true
+  previewError.value = ''
+  try {
+    const res = await openNativeVideoPlayer({
+      url: previewMediaUrl.value,
+      mimeType: previewItem.value.mimeType || 'video/mp4',
+    })
+    if (res.failed) {
+      previewError.value = res.error?.trim() || '系统播放器无法播放该视频，请重试或下载原件'
+    }
+  } catch (err) {
+    previewError.value = normalizeErrorMessage(err, '无法打开系统播放器')
+  } finally {
+    launchingNativeVideo.value = false
+  }
+}
+
 async function openInlinePreview(item: { id?: string; name: string; size: number; mimeType: string }) {
   revokePreviewUrl()
   previewItem.value = item
@@ -219,6 +242,9 @@ async function openInlinePreview(item: { id?: string; name: string; size: number
   if (kind === 'video' || kind === 'audio') {
     previewMediaUrl.value = mobileShareApi.publicMediaUrl(token.value, unlockedPassword.value || undefined, item.id)
     previewLoading.value = false
+    if (kind === 'video' && nativeVideoAvailable) {
+      void launchNativeShareVideo()
+    }
     return
   }
   const requestId = previewRequest
@@ -517,10 +543,27 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               :inspect="(retry) => mobileShareApi.publicLivePhoto(token, unlockedPassword || undefined, previewItem?.id, retry)"
               :address="() => mobileShareApi.publicLiveAddress(token, unlockedPassword || undefined, previewItem?.id)" />
           </div>
+          <div
+            v-else-if="previewKind === 'video' && previewMediaUrl && nativeVideoAvailable"
+            class="flex flex-col items-center justify-center gap-3 rounded-2xl bg-black/95 px-5 py-12 text-center text-white"
+          >
+            <button
+              type="button"
+              class="inline-flex h-16 w-16 items-center justify-center rounded-full border border-white/20 bg-white/15 text-white active:scale-95 transition-transform disabled:opacity-60"
+              :disabled="launchingNativeVideo"
+              aria-label="播放视频"
+              @click="launchNativeShareVideo"
+            >
+              <Play :size="28" class="translate-x-0.5 fill-white" />
+            </button>
+            <p class="text-xs text-white/80">
+              {{ launchingNativeVideo ? '正在打开系统播放器…' : '轻点按钮继续在系统播放器中观看' }}
+            </p>
+          </div>
           <video
             v-else-if="previewKind === 'video' && previewMediaUrl"
             :src="previewMediaUrl"
-            preload="auto"
+            preload="metadata"
             controls
             :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
             playsinline
