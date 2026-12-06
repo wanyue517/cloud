@@ -16,7 +16,7 @@ const emit = defineEmits<{ close: [] }>()
 const expireDays = ref('7')
 const password = ref('')
 const allowDownload = ref(true)
-const maxDownloads = ref('')
+const maxDownloads = ref<string | number>('')
 const busy = ref(false)
 const error = ref('')
 const created = ref<CreatedShareLink | null>(null)
@@ -28,16 +28,31 @@ const fullUrl = computed(() => {
 })
 
 async function createLink() {
-  busy.value = true
   error.value = ''
+  const rawMax = allowDownload.value ? String(maxDownloads.value ?? '').trim() : ''
+  let maxDl: number | undefined
+  if (rawMax !== '') {
+    if (!/^\d+$/.test(rawMax)) {
+      error.value = '最大下载次数须为 1–100000 的正整数'
+      return
+    }
+    const parsed = Number(rawMax)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100000) {
+      error.value = '最大下载次数须为 1–100000 的正整数'
+      return
+    }
+    maxDl = parsed
+  }
+
+  busy.value = true
   try {
-    const days = Number.parseInt(expireDays.value, 10)
-    const maxDl = maxDownloads.value.trim() ? Number.parseInt(maxDownloads.value, 10) : undefined
+    const days = Number.parseInt(String(expireDays.value), 10)
+    const trimmedPwd = String(password.value ?? '').trim()
     created.value = await shareApi.createShareLink(props.node.spaceId, props.node.id, {
-      password: password.value.trim() || undefined,
+      password: trimmedPwd || undefined,
       expireDays: days > 0 ? days : undefined,
       allowDownload: allowDownload.value,
-      maxDownloads: maxDl && maxDl > 0 ? maxDl : undefined,
+      maxDownloads: allowDownload.value ? maxDl : undefined,
     })
   } catch (e) {
     error.value = e instanceof Error ? e.message : '创建分享链接失败'
@@ -128,14 +143,14 @@ async function copyLink() {
             </Button>
           </div>
         </label>
-        <label class="block space-y-1 text-sm">
-          <span>最大下载次数（可选，留空不限）</span>
-          <Input v-model="maxDownloads" type="number" min="1" placeholder="不限" :disabled="busy" />
-        </label>
         <div class="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm">
           <span>允许访问者下载原文件</span>
           <Switch :model-value="allowDownload" :disabled="busy" @update:model-value="v => { allowDownload = v }" />
         </div>
+        <label v-if="allowDownload" class="block space-y-1 text-sm">
+          <span>最大下载次数（可选，留空不限）</span>
+          <Input v-model="maxDownloads" type="number" inputmode="numeric" min="1" max="100000" step="1" placeholder="不限" :disabled="busy" />
+        </label>
         <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
         <DialogFooter>
           <Button type="button" variant="outline" :disabled="busy" @click="emit('close')">取消</Button>

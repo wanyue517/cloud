@@ -81,6 +81,7 @@ public class ShareLinkService {
         String rawPwd = input.password() == null ? "" : input.password().strip();
         String pwdHash = rawPwd.isEmpty() ? null : BCRYPT.encode(rawPwd);
         boolean allowDownload = input.allowDownload() == null || input.allowDownload();
+        Integer maxDownloads = allowDownload ? input.maxDownloads() : null;
         LocalDateTime expiresAt = (input.expireDays() != null && input.expireDays() > 0)
                 ? LocalDateTime.ofInstant(Instant.now().plusSeconds(input.expireDays() * 86400L), ZoneOffset.UTC)
                 : null;
@@ -89,14 +90,14 @@ public class ShareLinkService {
         db.update(
                 "INSERT INTO share_link(id, space_id, node_id, creator_user_id, token_hash, token_prefix, token_encrypted, password_hash, allow_download, max_downloads, expires_at) "
                         + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                id, spaceId, nodeId, user, tokenHash, prefix, secretCipher.encrypt(token), pwdHash, allowDownload ? 1 : 0, input.maxDownloads(), expiresAt);
+                id, spaceId, nodeId, user, tokenHash, prefix, secretCipher.encrypt(token), pwdHash, allowDownload ? 1 : 0, maxDownloads, expiresAt);
         return new CreatedShareLink(
                 String.valueOf(id),
                 token,
                 "/s/" + token,
                 pwdHash != null,
                 allowDownload,
-                input.maxDownloads(),
+                maxDownloads,
                 expiresAt == null ? "" : expiresAt.toInstant(ZoneOffset.UTC).toString());
     }
 
@@ -304,7 +305,13 @@ public class ShareLinkService {
             throw BizException.notFound("文件内容不存在");
         }
         if (download) {
-            db.update("UPDATE share_link SET download_count=download_count+1 WHERE id=?", ((Number) link.get("id")).longValue());
+            int updated = db.update(
+                    "UPDATE share_link SET download_count=download_count+1 "
+                            + "WHERE id=? AND disabled_at IS NULL AND (max_downloads IS NULL OR download_count < max_downloads)",
+                    ((Number) link.get("id")).longValue());
+            if (updated != 1) {
+                throw new BizException(HttpStatus.FORBIDDEN, 403, "已达到该分享链接的最大下载次数");
+            }
             var pairs = db.queryForList("SELECT n.current_version_id FROM file_node n JOIN live_photo_pair p ON p.photo_version_id=n.current_version_id WHERE n.id=? AND n.space_id=?", targetFileId, spaceId);
             if (!pairs.isEmpty()) return drive.completeContentByVerifiedTicket(spaceId, targetFileId, ((Number) pairs.get(0).get("current_version_id")).longValue());
         }
@@ -318,15 +325,21 @@ public class ShareLinkService {
                 ? passwordHeader
                 : input.password();
         checkPasswordIfNeeded(link, effectivePassword);
+        boolean allowDownload = Boolean.TRUE.equals(link.get("allow_download")) || Integer.valueOf(1).equals(link.get("allow_download"));
+        if (!allowDownload) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "分享者已禁止下载或转存该资源");
+        }
 
         long sourceSpaceId = ((Number) link.get("space_id")).longValue();
         long rootNodeId = ((Number) link.get("node_id")).longValue();
         long targetSourceId = input.nodeId() == null ? rootNodeId : input.nodeId();
 
         Integer inside = db.queryForObject(
-                "SELECT COUNT(*) FROM file_node_closure WHERE space_id=? AND ancestor_id=? AND descendant_id=?",
+                "SELECT COUNT(*) FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
+                        + "WHERE c.space_id=? AND c.ancestor_id=? AND c.descendant_id=? "
+                        + "AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL",
                 Integer.class, sourceSpaceId, rootNodeId, targetSourceId);
-        if (inside == null || inside == 0) {
+        if (inside == null || inside == 0 || drive.isProtectedMedia(sourceSpaceId, targetSourceId)) {
             throw BizException.notFound("文件不存在或超出分享范围");
         }
         return drive.copySubtreeFromPublicShare(

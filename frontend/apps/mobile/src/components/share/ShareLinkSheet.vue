@@ -31,7 +31,7 @@ const emit = defineEmits<{
 const expireDays = ref<number | undefined>(7)
 const password = ref('')
 const allowDownload = ref(true)
-const maxDownloadsInput = ref('')
+const maxDownloadsInput = ref<string | number>('')
 const submitting = ref(false)
 const createdLink = ref<CreatedShareLink | null>(null)
 const createdPassword = ref('')
@@ -98,11 +98,20 @@ async function copyText(text: string, successMsg: string) {
 
 async function handleCreate() {
   if (!props.node || blockedReason.value || submitting.value) return
-  const trimmedPwd = password.value.trim()
-  const maxDl = maxDownloadsInput.value.trim() ? Number(maxDownloadsInput.value.trim()) : undefined
-  if (maxDl !== undefined && (!Number.isInteger(maxDl) || maxDl <= 0)) {
-    showToast('下载次数上限须为正整数')
-    return
+  const trimmedPwd = String(password.value ?? '').trim()
+  const rawMax = allowDownload.value ? String(maxDownloadsInput.value ?? '').trim() : ''
+  let maxDl: number | undefined
+  if (rawMax !== '') {
+    if (!/^\d+$/.test(rawMax)) {
+      showToast('下载次数上限须为 1–100000 的正整数')
+      return
+    }
+    const parsed = Number(rawMax)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100000) {
+      showToast('下载次数上限须为 1–100000 的正整数')
+      return
+    }
+    maxDl = parsed
   }
 
   submitting.value = true
@@ -111,7 +120,7 @@ async function handleCreate() {
       password: trimmedPwd || undefined,
       expireDays: expireDays.value,
       allowDownload: allowDownload.value,
-      maxDownloads: maxDl,
+      maxDownloads: allowDownload.value ? maxDl : undefined,
     })
     createdLink.value = res
     createdPassword.value = trimmedPwd
@@ -250,12 +259,15 @@ function copyWechatCode() {
         <IosSwitch v-model="allowDownload" size="22" />
       </div>
 
-      <div class="space-y-1.5">
+      <div v-if="allowDownload" class="space-y-1.5">
         <label class="text-xs font-medium text-muted-foreground">下载次数上限（可选）</label>
         <input
           v-model="maxDownloadsInput"
           type="number"
+          inputmode="numeric"
           min="1"
+          max="100000"
+          step="1"
           placeholder="留空表示不限次数"
           class="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none"
         />

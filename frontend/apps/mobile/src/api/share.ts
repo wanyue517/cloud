@@ -204,7 +204,7 @@ export const mobileShareApi = {
     ),
   savePublicShare: (
     token: string,
-    payload: { targetSpaceId: number; targetParentId: number; nodeId?: number; password?: string },
+    payload: { targetSpaceId: string | number; targetParentId: string | number; nodeId?: string | number; password?: string },
   ) =>
     request.post<{ id: string; spaceId: string; name: string }>(
       `/v1/public/shares/${encodeURIComponent(token)}/save`,

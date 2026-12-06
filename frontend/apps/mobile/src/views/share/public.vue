@@ -274,9 +274,9 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
   saving.value = true
   try {
     const saved = await mobileShareApi.savePublicShare(token.value, {
-      targetSpaceId: Number(payload.targetSpaceId),
-      targetParentId: Number(payload.targetParentId),
-      nodeId: saveTargetNodeId.value ? Number(saveTargetNodeId.value) : undefined,
+      targetSpaceId: payload.targetSpaceId,
+      targetParentId: payload.targetParentId,
+      nodeId: saveTargetNodeId.value || undefined,
       password: unlockedPassword.value || undefined,
     })
     pickerOpen.value = false
