@@ -177,12 +177,14 @@ export const mobileShareApi = {
       { password },
       { skipAuth: true, skipRefresh: true },
     ),
-  publicShareNodes: (token: string, password?: string, parentId?: string) =>
-    request.get<{ items: PublicNode[] }>(
+  publicShareNodes: (token: string, password?: string, parentId?: string, page = 1, pageSize = 60) =>
+    request.get<{ items: PublicNode[]; total: number; page: number; pageSize: number }>(
       `/v1/public/shares/${encodeURIComponent(token)}/nodes`,
       {
         ...(password ? { password } : {}),
         ...(parentId ? { parentId } : {}),
+        page,
+        pageSize,
       },
       { skipAuth: true, skipRefresh: true },
     ),

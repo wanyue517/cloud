@@ -404,15 +404,21 @@ export const mobileDriveApi = {
       { timeout: 180_000 },
     ),
   excelSheets: (spaceId: string, nodeId: string, versionId?: string) =>
-    request.get<ExcelMetadata>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/sheets`, {
-      versionId,
-    }),
+    request.get<ExcelMetadata>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/sheets`,
+      { versionId },
+      { timeout: 120_000 },
+    ),
   excelRows: (
     spaceId: string,
     nodeId: string,
     params: { versionId?: string; sheetIndex?: number; rowOffset?: number; rowLimit?: number } = {},
   ) =>
-    request.get<ExcelRowsPage>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/rows`, params),
+    request.get<ExcelRowsPage>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/rows`,
+      params,
+      { timeout: 120_000 },
+    ),
   videoProbe: (spaceId: string, nodeId: string, versionId?: string) =>
     request.get<VideoProbe>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/video/probe`, {
       versionId,
@@ -433,14 +439,17 @@ export const mobileDriveApi = {
     return { ...ticket, streamUrl: resolveServerAssetUrl(ticket.streamUrl) }
   },
   archiveEntries: (spaceId: string, nodeId: string, versionId?: string) =>
-    request.get<ArchiveListing>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/entries`, {
-      versionId,
-    }),
+    request.get<ArchiveListing>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/entries`,
+      { versionId },
+      { timeout: 120_000 },
+    ),
   archiveExtract: (spaceId: string, nodeId: string, entryPath: string, versionId?: string) =>
-    request.download(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/extract`, {
-      entryPath,
-      versionId,
-    }),
+    request.download(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/extract`,
+      { entryPath, versionId },
+      { timeout: 120_000 },
+    ),
   thumbnail: (spaceId: string, nodeId: string, width = 240, versionId?: string, signal?: AbortSignal) =>
     request.download(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/thumbnail`,

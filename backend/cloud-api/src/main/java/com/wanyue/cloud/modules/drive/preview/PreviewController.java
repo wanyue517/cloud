@@ -73,13 +73,8 @@ public class PreviewController {
             @RequestParam(required = false) Long versionId) {
         long uid = user(auth);
         if ("LIVE_PHOTO_MP4".equalsIgnoreCase(assetType)) throw com.wanyue.cloud.common.exception.BizException.conflict("请使用实况图接口");
-        if ("VIDEO_MP4".equalsIgnoreCase(assetType)) {
-            var source = drive.mediaSource(uid, space, id, versionId);
-            return R.ok(assetService.getOrTriggerAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
-        }
-        DriveModels.Content content = drive.content(uid, space, id, versionId);
-        long resolvedVersion = resolveVersionId(uid, space, id, versionId);
-        return R.ok(assetService.getOrTriggerAsset(id, resolvedVersion, assetType, content));
+        var source = drive.mediaSource(uid, space, id, versionId);
+        return R.ok(assetService.getOrTriggerAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
     }
 
     @PostMapping("/assets/{assetType}/retry")
@@ -91,13 +86,8 @@ public class PreviewController {
             @RequestParam(required = false) Long versionId) {
         long uid = user(auth);
         if ("LIVE_PHOTO_MP4".equalsIgnoreCase(assetType)) throw com.wanyue.cloud.common.exception.BizException.conflict("请使用实况图接口");
-        if ("VIDEO_MP4".equalsIgnoreCase(assetType)) {
-            var source = drive.mediaSource(uid, space, id, versionId);
-            return R.ok(assetService.retryAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
-        }
-        DriveModels.Content content = drive.content(uid, space, id, versionId);
-        long resolvedVersion = resolveVersionId(uid, space, id, versionId);
-        return R.ok(assetService.retryAsset(id, resolvedVersion, assetType, content));
+        var source = drive.mediaSource(uid, space, id, versionId);
+        return R.ok(assetService.retryAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
     }
 
     @GetMapping("/assets/{assetType}/content")
@@ -330,8 +320,8 @@ public class PreviewController {
             @PathVariable long space,
             @PathVariable long id,
             @RequestParam(required = false) Long versionId) throws IOException {
-        DriveModels.Content content = drive.content(user(auth), space, id, versionId);
-        return R.ok(archiveService.listEntries(content.path(), content.name()));
+        DriveModels.MediaSource source = drive.mediaSource(user(auth), space, id, versionId);
+        return R.ok(archiveService.listEntries(source, storage));
     }
 
     @GetMapping("/archive/extract")
@@ -341,8 +331,8 @@ public class PreviewController {
             @PathVariable long id,
             @RequestParam(required = false) Long versionId,
             @RequestParam String entryPath) throws IOException {
-        DriveModels.Content content = drive.content(user(auth), space, id, versionId);
-        ArchivePreviewService.ExtractedEntry extracted = archiveService.extractEntry(content.path(), content.name(), entryPath);
+        DriveModels.MediaSource source = drive.mediaSource(user(auth), space, id, versionId);
+        ArchivePreviewService.ExtractedEntry extracted = archiveService.extractEntry(source, storage, entryPath);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(extracted.fileName(), StandardCharsets.UTF_8).build().toString())
                 .header("X-Content-Type-Options", "nosniff")

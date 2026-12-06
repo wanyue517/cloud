@@ -76,10 +76,12 @@ public class ShareLinkController {
     @GetMapping("/public/shares/{token}/thumbnail")
     public ResponseEntity<FileSystemResource> thumbnail(
             @PathVariable String token,
-            @RequestHeader(value = "X-Share-Password", required = false) String password,
+            @RequestHeader(value = "X-Share-Password", required = false) String passwordHeader,
+            @RequestParam(value = "password", required = false) String passwordParam,
             @RequestParam(required = false) Long nodeId,
             @RequestParam(defaultValue = "240") int width) {
-        return service.publicThumbnail(token, password, nodeId, Math.min(640, Math.max(240, width)))
+        String effectivePassword = passwordHeader != null ? passwordHeader : passwordParam;
+        return service.publicThumbnail(token, effectivePassword, nodeId, Math.min(640, Math.max(240, width)))
                 .map(path -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
                         .contentType(MediaType.IMAGE_JPEG).body(new FileSystemResource(path)))
                 .orElseGet(() -> ResponseEntity.notFound().build());
@@ -109,8 +111,10 @@ public class ShareLinkController {
             @PathVariable String token,
             @RequestHeader(value = "X-Share-Password", required = false) String passwordHeader,
             @RequestParam(required = false) String password,
-            @RequestParam(required = false) Long parentId) {
-        return R.ok(service.publicNodes(token, passwordHeader != null ? passwordHeader : password, parentId));
+            @RequestParam(required = false) Long parentId,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "60") int pageSize) {
+        return R.ok(service.publicNodes(token, passwordHeader != null ? passwordHeader : password, parentId, page, pageSize));
     }
 
     @GetMapping("/public/shares/{token}/content")

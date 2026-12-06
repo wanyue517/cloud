@@ -81,11 +81,11 @@ export const drive = {
   retryPreviewAsset: (node: DriveNode, assetType: 'OFFICE_PDF' | 'VIDEO_MP4', versionId?: string) =>
     request.post<PreviewAsset>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/assets/${assetType}/retry`, undefined, { params: { versionId } }),
   previewAssetContent: (node: DriveNode, assetType: 'OFFICE_PDF' | 'VIDEO_MP4', versionId?: string) =>
-    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/assets/${assetType}/content`, { versionId }),
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/assets/${assetType}/content`, { versionId }, { timeout: 120_000 }),
   excelSheets: (node: DriveNode, versionId?: string) =>
-    request.get<ExcelMetadata>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/excel/sheets`, { versionId }),
+    request.get<ExcelMetadata>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/excel/sheets`, { versionId }, { timeout: 120_000 }),
   excelRows: (node: DriveNode, params: { versionId?: string; sheetIndex?: number; rowOffset?: number; rowLimit?: number } = {}) =>
-    request.get<ExcelRowsPage>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/excel/rows`, params),
+    request.get<ExcelRowsPage>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/excel/rows`, params, { timeout: 120_000 }),
   videoProbe: (node: DriveNode, versionId?: string) =>
     request.get<VideoProbe>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/video/probe`, { versionId }),
   videoSession: (node: DriveNode, versionId?: string, retry = false) =>
@@ -99,9 +99,9 @@ export const drive = {
       { params: versionId ? { versionId } : undefined },
     ),
   archiveEntries: (node: DriveNode, versionId?: string) =>
-    request.get<ArchiveListing>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/archive/entries`, { versionId }),
+    request.get<ArchiveListing>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/archive/entries`, { versionId }, { timeout: 120_000 }),
   archiveExtract: (node: DriveNode, entryPath: string, versionId?: string) =>
-    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/archive/extract`, { entryPath, versionId }),
+    request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/archive/extract`, { entryPath, versionId }, { timeout: 120_000 }),
   thumbnail: (node: DriveNode, width = 320, versionId?: string) =>
     request.download(`/v1/spaces/${node.spaceId}/nodes/${node.id}/preview/thumbnail`, { width, versionId }, { silent: true }),
   versions: (node: DriveNode) => request.get<Version[]>(`/v1/spaces/${node.spaceId}/nodes/${node.id}/versions`),

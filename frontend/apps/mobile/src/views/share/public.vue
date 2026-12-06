@@ -60,6 +60,11 @@ function thumbNode(node: Pick<PublicNode, 'id' | 'name' | 'nodeType' | 'mimeType
   return { ...node, spaceId: '', nodeType: node.nodeType === 'FOLDER' ? 'FOLDER' as const : 'FILE' as const }
 }
 const folderLoading = ref(false)
+const folderLoadingMore = ref(false)
+const folderPage = ref(1)
+const folderTotal = ref(0)
+const FOLDER_PAGE_SIZE = 60
+const folderHasMore = computed(() => folderNodes.value.length < folderTotal.value)
 const breadcrumbs = ref<{ id: string; name: string }[]>([])
 
 // Inline preview state
@@ -106,16 +111,36 @@ function storePassword(pwd: string) {
   }
 }
 
-async function loadFolder(parentId?: string) {
-  folderLoading.value = true
+async function loadFolder(parentId?: string, append = false) {
+  const nextPage = append ? folderPage.value + 1 : 1
+  if (append) {
+    if (folderLoadingMore.value || !folderHasMore.value) return
+    folderLoadingMore.value = true
+  } else {
+    folderLoading.value = true
+  }
   try {
-    const res = await mobileShareApi.publicShareNodes(token.value, unlockedPassword.value || undefined, parentId)
-    folderNodes.value = res.items
+    const res = await mobileShareApi.publicShareNodes(
+      token.value,
+      unlockedPassword.value || undefined,
+      parentId,
+      nextPage,
+      FOLDER_PAGE_SIZE,
+    )
+    folderNodes.value = append ? [...folderNodes.value, ...res.items] : res.items
+    folderTotal.value = typeof res.total === 'number' ? res.total : folderNodes.value.length
+    folderPage.value = typeof res.page === 'number' ? res.page : nextPage
   } catch (err) {
     showToast(normalizeErrorMessage(err, '加载分享目录失败'))
   } finally {
     folderLoading.value = false
+    folderLoadingMore.value = false
   }
+}
+
+function loadMoreFolderNodes() {
+  const currentParent = breadcrumbs.value[breadcrumbs.value.length - 1]?.id
+  void loadFolder(currentParent, true)
 }
 
 async function loadMeta() {
@@ -418,7 +443,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           <button type="button" class="m-icon-action text-muted-foreground shrink-0" :aria-label="viewMode === 'list' ? '切换网格视图' : '切换列表视图'" @click="toggleViewMode">
             <LayoutGrid v-if="viewMode === 'list'" :size="16" /><List v-else :size="16" />
           </button>
-          <IosButton size="small" round type="primary" @click="startSaveToDrive()">
+          <IosButton v-if="meta.allowDownload" size="small" round type="primary" @click="startSaveToDrive()">
             <span class="inline-flex items-center gap-1">
               <CloudDownload :size="14" />
               <span>转存全部</span>
@@ -466,6 +491,11 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               <div class="min-w-0 flex-1"><p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">{{ node.name }}</p></div>
             </div>
           </div>
+        </div>
+        <div v-if="!folderLoading && folderHasMore" class="flex justify-center px-4 pb-8 pt-3">
+          <IosButton size="small" round plain type="primary" :loading="folderLoadingMore" @click="loadMoreFolderNodes">
+            加载更多（已显示 {{ folderNodes.length }} / {{ folderTotal }}）
+          </IosButton>
         </div>
       </div>
     </main>

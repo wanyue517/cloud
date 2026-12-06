@@ -177,19 +177,35 @@ async function loadPdf() {
   searchHits.value = []
   await releasePdf()
   try {
-    const size = props.version?.size ?? props.node.size
-    if (size > 64 * 1024 * 1024) {
-      error.value = 'PDF 超过 64 MB，请下载后查看'
-      return
+    let task: ReturnType<typeof pdfjsLib.getDocument>
+    if (props.customLoader) {
+      const cacheKey = `pdf:${props.node.id}:${props.version?.id || props.node.currentVersionId || ''}:converted`
+      const blob = await getOrFetchPreviewBlob(cacheKey, () => props.customLoader!())
+      if (seq !== loadSeq) return
+      const data = new Uint8Array(await blob.arrayBuffer())
+      task = pdfjsLib.getDocument({ data })
+    } else {
+      try {
+        const ticket = await drive.streamTicket(props.node, {
+          versionId: props.version?.id,
+          assetType: 'ORIGINAL',
+        })
+        if (seq !== loadSeq) return
+        task = pdfjsLib.getDocument({
+          url: ticket.streamUrl,
+          rangeChunkSize: 256 * 1024,
+          disableAutoFetch: true,
+          disableStream: false,
+        })
+      } catch {
+        if (seq !== loadSeq) return
+        const cacheKey = `pdf:${props.node.id}:${props.version?.id || props.node.currentVersionId || ''}:raw`
+        const blob = await getOrFetchPreviewBlob(cacheKey, () => drive.content(props.node, props.version?.id))
+        if (seq !== loadSeq) return
+        const data = new Uint8Array(await blob.arrayBuffer())
+        task = pdfjsLib.getDocument({ data })
+      }
     }
-    const cacheKey = `pdf:${props.node.id}:${props.version?.id || props.node.currentVersionId || ''}:${props.customLoader ? 'converted' : 'raw'}`
-    const blob = await getOrFetchPreviewBlob(
-      cacheKey,
-      () => (props.customLoader ? props.customLoader() : drive.content(props.node, props.version?.id)),
-    )
-    if (seq !== loadSeq) return
-    const data = new Uint8Array(await blob.arrayBuffer())
-    const task = pdfjsLib.getDocument({ data })
     activeLoadingTask = task
     const doc = await task.promise
     if (seq !== loadSeq) {

@@ -165,10 +165,12 @@ export const shareApi = {
     request.get<PublicShareMeta>(`/v1/public/shares/${encodeURIComponent(token)}`, password ? { password } : undefined),
   verifySharePassword: (token: string, password: string) =>
     request.post<boolean>(`/v1/public/shares/${encodeURIComponent(token)}/verify`, { password }),
-  publicShareNodes: (token: string, password?: string, parentId?: string) =>
-    request.get<{ items: PublicNode[] }>(`/v1/public/shares/${encodeURIComponent(token)}/nodes`, {
+  publicShareNodes: (token: string, password?: string, parentId?: string, page = 1, pageSize = 60) =>
+    request.get<{ items: PublicNode[]; total: number; page: number; pageSize: number }>(`/v1/public/shares/${encodeURIComponent(token)}/nodes`, {
       ...(password ? { password } : {}),
       ...(parentId ? { parentId } : {}),
+      page,
+      pageSize,
     }),
   inboxMessages: () => request.get<InboxResponse>('/v1/messages'),
   markMessageRead: (id: string) => request.put<void>(`/v1/messages/${id}/read`),

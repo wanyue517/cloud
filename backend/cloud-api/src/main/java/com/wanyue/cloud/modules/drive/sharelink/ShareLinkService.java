@@ -212,7 +212,7 @@ public class ShareLinkService {
         return true;
     }
 
-    public PublicNodeList publicNodes(String token, String password, Long parentId) {
+    public PublicNodeList publicNodes(String token, String password, Long parentId, int page, int pageSize) {
         var link = loadActiveLink(token);
         checkPasswordIfNeeded(link, password);
         long spaceId = ((Number) link.get("space_id")).longValue();
@@ -227,10 +227,19 @@ public class ShareLinkService {
         if (inside == null || inside == 0) {
             throw BizException.notFound("目录不存在或超出分享范围");
         }
+        int safePage = Math.max(1, page);
+        int safePageSize = Math.min(200, Math.max(1, pageSize));
+        int offset = (safePage - 1) * safePageSize;
+        Long totalCount = db.queryForObject(
+                "SELECT COUNT(*) FROM file_node n "
+                        + "WHERE n.space_id=? AND n.parent_id=? AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE",
+                Long.class, spaceId, targetParent);
+        long total = totalCount == null ? 0L : totalCount;
         List<PublicNode> items = db.query(
                 "SELECT n.id, n.parent_id, n.name, n.node_type, COALESCE(b.size_bytes,0) size_bytes, COALESCE(v.mime_type,'') mime_type, n.updated_at "
                         + "FROM file_node n LEFT JOIN file_version v ON v.id=n.current_version_id LEFT JOIN blob_object b ON b.id=v.blob_id "
-                        + "WHERE n.space_id=? AND n.parent_id=? AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE ORDER BY n.node_type DESC, n.name ASC",
+                        + "WHERE n.space_id=? AND n.parent_id=? AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE "
+                        + "ORDER BY n.node_type DESC, n.name ASC LIMIT ? OFFSET ?",
                 (r, i) -> new PublicNode(
                         r.getString("id"),
                         r.getString("parent_id"),
@@ -239,8 +248,8 @@ public class ShareLinkService {
                         r.getLong("size_bytes"),
                         r.getString("mime_type"),
                         toIso(r.getObject("updated_at"))),
-                spaceId, targetParent);
-        return new PublicNodeList(items);
+                spaceId, targetParent, safePageSize, offset);
+        return new PublicNodeList(items, total, safePage, safePageSize);
     }
 
     private record SharedBlobMeta(long profileId, String storageKey, long sizeBytes, String name, String mimeType, String sha256) {}
