@@ -197,7 +197,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             }
             let asset = AVURLAsset(url: url, options: assetOptions.isEmpty ? nil : assetOptions)
             let item = AVPlayerItem(asset: asset)
-            item.preferredForwardBufferDuration = 10
+            // 首帧阶段仅要求 2 秒前向缓冲以加速起播，真正出帧后再动态提升到 10 秒防后续卡顿
+            item.preferredForwardBufferDuration = 2
             let player = AVPlayer(playerItem: item)
             player.automaticallyWaitsToMinimizeStalling = true
             let playerVC = CloudlaneVideoPlayerController()
@@ -213,16 +214,16 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                     active?.resolve(result)
                 }
             }
-            controller.present(playerVC, animated: true) {
-                if startPosition > 0.5 {
-                    let target = CMTime(seconds: startPosition, preferredTimescale: 600)
-                    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                        player.play()
-                    }
-                } else {
+            // 在 present 动画开始前即触发拉流与起播，让 350ms 弹窗动画与建连/moov 读取完全并行
+            if startPosition > 0.5 {
+                let target = CMTime(seconds: startPosition, preferredTimescale: 600)
+                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
                     player.play()
                 }
+            } else {
+                player.play()
             }
+            controller.present(playerVC, animated: true)
         }
     }
 
@@ -1555,7 +1556,10 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController {
     private func updateLoadingOverlay(for player: AVPlayer) {
         switch player.timeControlStatus {
         case .playing:
-            hasPlayedOnce = true
+            if !hasPlayedOnce {
+                hasPlayedOnce = true
+                player.currentItem?.preferredForwardBufferDuration = 10
+            }
             setLoadingVisible(false, text: nil)
         case .waitingToPlayAtSpecifiedRate:
             let text = hasPlayedOnce ? "正在缓冲…" : "正在加载视频…"

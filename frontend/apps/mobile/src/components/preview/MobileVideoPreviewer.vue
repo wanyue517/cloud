@@ -316,7 +316,10 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
   // 彻底避免 WKWebView 内置 <video> 对大视频缓冲卡死与编码受限问题；自定义 H5 播放器仅在非原生环境使用。
   if (nativePlayerAvailable) {
     nativeDirectOnly.value = true
-    const resumedPos = await progressPromise
+    const resumedPos = await Promise.race([
+      progressPromise,
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 250)),
+    ])
     if (seq !== runSeq) return
     const initialPos = startPos > 0 ? startPos : (resumedPos && resumedPos > 5 ? resumedPos : 0)
     if (initialPos > 0) currentTime.value = initialPos
