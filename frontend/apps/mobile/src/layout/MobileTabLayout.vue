@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { kIcon, kTabbar, kTabbarLink, kToolbarPane } from 'konsta/vue'
 import { Folder, Home, Share2, User } from '@lucide/vue'
 import { mobileUi } from '@/stores/mobile-ui'
 import { navigation } from '@/router/navigation'
@@ -44,15 +45,37 @@ async function selectTab(name: string) {
           </KeepAlive>
       </RouterView>
     </div>
-    <nav v-show="!mobileUi.tabBarHidden" class="ios-tabbar" aria-label="主导航">
-      <button v-for="tab in tabs" :key="tab.name" type="button" class="ios-tab-item"
-        :aria-current="route.meta.tab === tab.name ? 'page' : undefined" @click="selectTab(tab.name)">
-        <span class="relative inline-flex">
-          <component :is="tab.icon" :size="22" :stroke-width="route.meta.tab === tab.name ? 2.2 : 1.7" />
-          <span v-if="tab.name === 'me' && meBadge" class="ios-badge">{{ meBadge }}</span>
-        </span>
-        <span class="ios-tab-label">{{ tab.label }}</span>
-      </button>
-    </nav>
+    <k-tabbar
+      v-show="!mobileUi.tabBarHidden"
+      component="nav"
+      labels
+      icons
+      class="ios-tabbar !fixed bottom-0 left-0 right-0 !z-30"
+      :colors="{ bgIos: 'bg-gradient-to-t from-background/85 to-transparent dark:from-background/70' }"
+      aria-label="主导航"
+    >
+      <k-toolbar-pane class="max-w-[480px]">
+        <k-tabbar-link
+          v-for="tab in tabs"
+          :key="tab.name"
+          component="button"
+          :active="route.meta.tab === tab.name"
+          :label="tab.label"
+          :link-props="{ type: 'button', 'aria-current': route.meta.tab === tab.name ? 'page' : undefined }"
+          @click="selectTab(tab.name)"
+        >
+          <template #icon>
+            <k-icon
+              :badge="tab.name === 'me' && meBadge ? meBadge : undefined"
+              :badge-colors="{ bg: 'bg-[#ff3b30]' }"
+            >
+              <template #ios>
+                <component :is="tab.icon" :size="22" :stroke-width="route.meta.tab === tab.name ? 2.2 : 1.7" />
+              </template>
+            </k-icon>
+          </template>
+        </k-tabbar-link>
+      </k-toolbar-pane>
+    </k-tabbar>
   </div>
 </template>

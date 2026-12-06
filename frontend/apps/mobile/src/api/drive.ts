@@ -94,6 +94,14 @@ export interface UnlockPrivateResult {
   idleMinutes: number
 }
 
+export interface VaultPasswordStatus {
+  configured: boolean
+  failedAttempts: number
+  maxAttempts: number
+  locked: boolean
+  lockedUntil: string | null
+}
+
 export interface PrivateSpaceItem {
   id: string
   name: string
@@ -467,6 +475,14 @@ export const mobileDriveApi = {
   ) => request.get<SearchResponse>('/v1/search', params, { signal }),
 
   // Private / hidden unlock & Vault
+  vaultPasswordStatus: () =>
+    request.get<VaultPasswordStatus>('/v1/me/private/password/status', undefined, { silent: true }),
+  setupVaultPassword: (password: string) =>
+    request.post<VaultPasswordStatus>('/v1/me/private/password/setup', { password }),
+  changeVaultPassword: (currentPassword: string, newPassword: string) =>
+    request.put<VaultPasswordStatus>('/v1/me/private/password', { currentPassword, newPassword }),
+  resetVaultPassword: (loginPassword: string, newPassword: string) =>
+    request.post<VaultPasswordStatus>('/v1/me/private/password/reset', { loginPassword, newPassword }),
   unlockPrivateSpace: (spaceId: string, password: string, idleMinutes = 15) =>
     request.post<UnlockPrivateResult>(`/v1/spaces/${spaceId}/private/unlock`, { password, idleMinutes }),
   lockPrivateSpace: (spaceId: string) =>

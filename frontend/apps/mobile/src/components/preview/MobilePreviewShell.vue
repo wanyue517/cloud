@@ -203,11 +203,10 @@ const mediaSlides = computed<MediaSlide[]>(() => {
     if (!kind) continue
     const isCurrent = i === idx
     const allowed = isCurrent || (
-      !props.privateMode &&
       !props.versionId &&
-      !current.hidden &&
-      !node.hidden &&
-      (node.spaceId === current.spaceId || Boolean(props.allowCrossSpaceImages))
+      (props.privateMode
+        ? node.spaceId === current.spaceId || Boolean(props.allowCrossSpaceImages)
+        : !current.hidden && !node.hidden && (node.spaceId === current.spaceId || Boolean(props.allowCrossSpaceImages)))
     )
     list.push({
       node,

@@ -71,26 +71,29 @@ function clearRetiring() {
   }
 }
 function seedThumbnail() {
-  if (imageUrl.value || props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
-  const version = props.versionId ?? props.node.currentVersionId ?? undefined
-  // If a higher-resolution preview is already cached for this neighbor/active page,
-  // bind it before the first paint so swiping lands on the crisp frame without swapping.
-  const origKey = cacheKey(props.node, version, 'original')
-  const cachedOrig = origKey ? originalImageCache.get(origKey) : undefined
-  if (cachedOrig) {
-    imageUrl.value = URL.createObjectURL(cachedOrig)
-    displayedQuality = 'original'
-    originalReady.value = true
-    return
+  if (imageUrl.value || (props.versionId && props.versionId !== props.node.currentVersionId)) return
+  const isPrivate = Boolean(props.privateMode || props.node.hidden)
+  if (!isPrivate) {
+    const version = props.versionId ?? props.node.currentVersionId ?? undefined
+    // If a higher-resolution preview is already cached for this neighbor/active page,
+    // bind it before the first paint so swiping lands on the crisp frame without swapping.
+    const origKey = cacheKey(props.node, version, 'original')
+    const cachedOrig = origKey ? originalImageCache.get(origKey) : undefined
+    if (cachedOrig) {
+      imageUrl.value = URL.createObjectURL(cachedOrig)
+      displayedQuality = 'original'
+      originalReady.value = true
+      return
+    }
+    const scrKey = cacheKey(props.node, version, 'screen')
+    const cachedScr = scrKey ? imagePreviewCache.get(scrKey) : undefined
+    if (cachedScr) {
+      imageUrl.value = URL.createObjectURL(cachedScr)
+      displayedQuality = 'screen'
+      return
+    }
   }
-  const scrKey = cacheKey(props.node, version, 'screen')
-  const cachedScr = scrKey ? imagePreviewCache.get(scrKey) : undefined
-  if (cachedScr) {
-    imageUrl.value = URL.createObjectURL(cachedScr)
-    displayedQuality = 'screen'
-    return
-  }
-  const thumbnail = cachedNodeThumbnail(props.node)
+  const thumbnail = cachedNodeThumbnail(props.node, isPrivate)
   if (!thumbnail) return
   // Bind the already-loaded list resource before the first paint; the next
   // quality layer is decoded without removing this image.
@@ -335,7 +338,7 @@ async function loadImage(original = false) {
   try {
     seedThumbnail()
     if (!startedActive) {
-      if (!imageUrl.value && networkStatus.online && !props.privateMode && !node.hidden && !props.versionId) {
+      if (!imageUrl.value && networkStatus.online && !props.versionId) {
         const blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, getMobileThumbWidth(networkPrefs, networkStatus), version, abort.signal)
         if (!stale() && blob.size && await replaceImage(blob, seq, abort.signal)) displayedQuality = 'thumbnail'
       }

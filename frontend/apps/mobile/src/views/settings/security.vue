@@ -4,11 +4,14 @@ import { onMounted, reactive, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog } from '@/lib/feedback'
-import { ChevronDown, ChevronRight, Clock, Eye, EyeOff, Fingerprint, KeyRound, Monitor, RefreshCw, Shield, Trash2 } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Clock, Eye, EyeOff, Fingerprint, KeyRound, Lock, Monitor, RefreshCw, Shield, Trash2 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
+import { clearPrivateSpaceToken } from '@repo/session/request'
 import { accountApi, type DeviceSessionItem } from '@/api/account'
+import { mobileDriveApi, type VaultPasswordStatus } from '@/api/drive'
+import VaultResetSheet from '@/components/drive/VaultResetSheet.vue'
 import {
   checkBiometricAvailability,
   loadSecurityLockPrefs,
@@ -29,6 +32,24 @@ const passwordOpen = ref(false)
 const devicesOpen = ref(false)
 const showPwd = ref(false)
 const pwdSaving = ref(false)
+
+const vaultPwdStatus = ref<VaultPasswordStatus>({
+  configured: false,
+  failedAttempts: 0,
+  maxAttempts: 5,
+  locked: false,
+  lockedUntil: null,
+})
+const vaultPwdStatusLoading = ref(true)
+const vaultPwdOpen = ref(false)
+const vaultResetOpen = ref(false)
+const showVaultPwd = ref(false)
+const vaultPwdSaving = ref(false)
+const vaultPwdForm = reactive({
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: '',
+})
 
 const sessions = ref<DeviceSessionItem[]>([])
 const sessionsLoading = ref(true)
@@ -70,8 +91,77 @@ async function loadSessions() {
   }
 }
 
+async function loadVaultPasswordStatus() {
+  vaultPwdStatusLoading.value = true
+  try {
+    vaultPwdStatus.value = await mobileDriveApi.vaultPasswordStatus()
+  } catch {
+    // ignore transient status fetch errors
+  } finally {
+    vaultPwdStatusLoading.value = false
+  }
+}
+
+function openVaultPasswordEntry() {
+  vaultPwdForm.currentPassword = ''
+  vaultPwdForm.newPassword = ''
+  vaultPwdForm.confirmPassword = ''
+  showVaultPwd.value = false
+  if (vaultPwdStatus.value.locked) {
+    vaultResetOpen.value = true
+    return
+  }
+  vaultPwdOpen.value = true
+}
+
+async function handleSaveVaultPassword() {
+  if (vaultPwdSaving.value) return
+  if (vaultPwdStatus.value.configured && !vaultPwdForm.currentPassword) {
+    toast.error('请输入当前私密空间密码')
+    return
+  }
+  if (vaultPwdForm.newPassword.length < 4 || vaultPwdForm.newPassword.length > 32) {
+    toast.error('私密空间密码长度须为 4–32 位')
+    return
+  }
+  if (vaultPwdForm.newPassword !== vaultPwdForm.confirmPassword) {
+    toast.error('两次输入的私密空间密码不一致')
+    return
+  }
+  vaultPwdSaving.value = true
+  try {
+    if (vaultPwdStatus.value.configured) {
+      vaultPwdStatus.value = await mobileDriveApi.changeVaultPassword(
+        vaultPwdForm.currentPassword,
+        vaultPwdForm.newPassword,
+      )
+      clearPrivateSpaceToken()
+      void revokeVaultEnrollment().catch(() => {})
+      toast.success('私密空间密码已修改')
+    } else {
+      vaultPwdStatus.value = await mobileDriveApi.setupVaultPassword(vaultPwdForm.newPassword)
+      toast.success('私密空间密码已设置')
+    }
+    vaultPwdOpen.value = false
+    vaultPwdForm.currentPassword = ''
+    vaultPwdForm.newPassword = ''
+    vaultPwdForm.confirmPassword = ''
+  } catch (err) {
+    toast.error(normalizeErrorMessage(err, '保存私密空间密码失败'))
+    void loadVaultPasswordStatus()
+  } finally {
+    vaultPwdSaving.value = false
+  }
+}
+
+function handleVaultResetDone() {
+  clearPrivateSpaceToken()
+  void loadVaultPasswordStatus()
+}
+
 onMounted(() => {
   void loadSessions()
+  void loadVaultPasswordStatus()
   void checkBiometricAvailability().then((info) => {
     biometricInfo.value = info
   })
@@ -229,6 +319,33 @@ function clientBadge(clientType: string): string {
             <ChevronDown :size="14" class="pointer-events-none absolute right-2 text-muted-foreground" />
           </div>
         </div>
+
+        <div class="flex items-center justify-between gap-3 py-1 border-t border-border pt-3">
+          <button
+            type="button"
+            class="flex w-full items-center justify-between gap-3 text-left"
+            @click="openVaultPasswordEntry"
+          >
+            <div class="min-w-0 flex items-start gap-2">
+              <Lock :size="16" class="text-primary shrink-0 mt-0.5" />
+              <div>
+                <p class="text-sm font-medium text-foreground">私密空间密码</p>
+                <p class="text-xs text-muted-foreground">
+                  {{
+                    vaultPwdStatusLoading
+                      ? '正在读取状态…'
+                      : vaultPwdStatus.locked
+                        ? '尝试次数过多已限制，点击通过登录密码重置'
+                        : vaultPwdStatus.configured
+                          ? '已设置独立密码，可修改或通过登录密码重置'
+                          : '尚未设置独立密码，点击立即设置'
+                  }}
+                </p>
+              </div>
+            </div>
+            <ChevronRight :size="16" class="shrink-0 text-muted-foreground" />
+          </button>
+        </div>
       </section>
 
       <section class="space-y-3">
@@ -244,6 +361,80 @@ function clientBadge(clientType: string): string {
       </section>
       <p class="m-page-description">管理密码与登录设备，及时下线不再使用的会话。</p>
     </div>
+    <BottomSheet
+      v-model:open="vaultPwdOpen"
+      :title="vaultPwdStatus.configured ? '修改私密空间密码' : '设置私密空间密码'"
+      initial-focus="input"
+      max-height="88dvh"
+    >
+      <form class="m-panel space-y-3.5" @submit.prevent="handleSaveVaultPassword">
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-xs text-muted-foreground">
+            {{ vaultPwdStatus.configured ? '独立于账号登录密码，修改后需重新验证私密空间。' : '为私密空间设置独立密码（4–32 位），与登录密码相互独立。' }}
+          </p>
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+            @click="showVaultPwd = !showVaultPwd"
+          >
+            <EyeOff v-if="showVaultPwd" :size="14" />
+            <Eye v-else :size="14" />
+            <span>{{ showVaultPwd ? '隐藏' : '显示' }}</span>
+          </button>
+        </div>
+
+        <input
+          v-if="vaultPwdStatus.configured"
+          v-model="vaultPwdForm.currentPassword"
+          aria-label="当前私密空间密码"
+          :type="showVaultPwd ? 'text' : 'password'"
+          autocomplete="off"
+          placeholder="当前私密空间密码"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
+        />
+        <input
+          v-model="vaultPwdForm.newPassword"
+          aria-label="新私密空间密码"
+          :type="showVaultPwd ? 'text' : 'password'"
+          autocomplete="new-password"
+          placeholder="新私密空间密码（4–32 位）"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
+        />
+        <input
+          v-model="vaultPwdForm.confirmPassword"
+          aria-label="确认新私密空间密码"
+          :type="showVaultPwd ? 'text' : 'password'"
+          autocomplete="new-password"
+          placeholder="确认新私密空间密码"
+          class="w-full h-12 rounded-2xl border border-input bg-muted/40 px-3 text-sm text-foreground outline-none"
+        />
+
+        <IosButton
+          type="primary"
+          block
+          round
+          native-type="submit"
+          :loading="vaultPwdSaving"
+          loading-text="正在保存…"
+          class="!h-10 !text-sm"
+        >
+          {{ vaultPwdStatus.configured ? '更新私密空间密码' : '保存私密空间密码' }}
+        </IosButton>
+
+        <div v-if="vaultPwdStatus.configured" class="flex justify-center pt-1">
+          <button
+            type="button"
+            class="text-xs text-muted-foreground active:text-foreground"
+            @click="vaultPwdOpen = false; vaultResetOpen = true"
+          >
+            忘记私密密码？使用登录密码重置
+          </button>
+        </div>
+      </form>
+    </BottomSheet>
+
+    <VaultResetSheet v-model:open="vaultResetOpen" @reset-success="handleVaultResetDone" />
+
     <BottomSheet v-model:open="passwordOpen" title="修改登录密码" initial-focus="input" max-height="88dvh">
             <!-- 修改密码 -->
       <section class="m-panel space-y-3.5">

@@ -3,6 +3,8 @@ import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
+import VaultPasscodeInput from '@/components/drive/VaultPasscodeInput.vue'
+import VaultResetSheet from '@/components/drive/VaultResetSheet.vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
@@ -20,6 +22,7 @@ import {
   Lock,
   Loader2,
   Plus,
+  ScanFace,
 } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
@@ -37,6 +40,7 @@ import {
   type Space,
   type PrivateNodeItem,
   type PrivateSpaceItem,
+  type VaultPasswordStatus,
 } from '@/api/drive'
 import {
   buildCategoryPills,
@@ -91,10 +95,25 @@ const sessionError = ref('')
 const password = ref('')
 const unlocking = ref(false)
 const unlockError = ref('')
+const passcodeShakeKey = ref(0)
+const passcodeInputRef = ref<InstanceType<typeof VaultPasscodeInput> | null>(null)
+const setupPasscodeRef = ref<InstanceType<typeof VaultPasscodeInput> | null>(null)
+const vaultStatus = ref<VaultPasswordStatus | null>(null)
+const loadingVaultStatus = ref(!hasVaultToken())
+const forcePasswordFallback = ref(false)
+const resetSheetOpen = ref(false)
+const setupStep = ref<1 | 2>(1)
+const setupPassword = ref('')
+const setupConfirm = ref('')
+const setupError = ref('')
+const setupBusy = ref(false)
+const lockoutNowTick = ref(Date.now())
+let lockoutTimer: ReturnType<typeof setInterval> | undefined
+
 const biometricInfo = ref<BiometricAvailability>({
   available: false,
   biometryType: 'none',
-  label: '不支持',
+  label: '面容 ID',
 })
 const biometricVaultEnabled = ref(loadSecurityLockPrefs().biometricVaultEnabled)
 let autoBiometricTriggered = false
@@ -111,16 +130,76 @@ function loadPreferredUnlockMethod(): 'biometric' | 'password' {
 
 const preferredUnlockMethod = ref<'biometric' | 'password'>(loadPreferredUnlockMethod())
 const canUseBiometric = computed(() =>
-  biometricInfo.value.available && biometricVaultEnabled.value && supportsVaultBiometric() && isVaultBiometricEnrolled(),
+  biometricInfo.value.available
+  && biometricVaultEnabled.value
+  && supportsVaultBiometric()
+  && isVaultBiometricEnrolled()
+  && !vaultStatus.value?.locked,
 )
 const activeUnlockMode = computed<'biometric' | 'password'>(() =>
-  canUseBiometric.value && preferredUnlockMethod.value === 'biometric' ? 'biometric' : 'password',
+  !forcePasswordFallback.value && canUseBiometric.value && preferredUnlockMethod.value === 'biometric'
+    ? 'biometric'
+    : 'password',
 )
+
+const lockoutRemainingSec = computed(() => {
+  if (!vaultStatus.value?.locked || !vaultStatus.value.lockedUntil) return 0
+  const untilMs = Date.parse(vaultStatus.value.lockedUntil)
+  if (!Number.isFinite(untilMs)) return 0
+  return Math.max(0, Math.ceil((untilMs - lockoutNowTick.value) / 1000))
+})
+
+const lockoutRemainingText = computed(() => {
+  const sec = lockoutRemainingSec.value
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return min > 0 ? `${min} 分 ${String(rem).padStart(2, '0')} 秒` : `${rem} 秒`
+})
+
+function syncLockoutTimer() {
+  if (lockoutTimer) {
+    clearInterval(lockoutTimer)
+    lockoutTimer = undefined
+  }
+  if (!vaultStatus.value?.locked || !vaultStatus.value.lockedUntil) return
+  lockoutNowTick.value = Date.now()
+  lockoutTimer = setInterval(() => {
+    lockoutNowTick.value = Date.now()
+    if (lockoutRemainingSec.value <= 0) {
+      if (lockoutTimer) {
+        clearInterval(lockoutTimer)
+        lockoutTimer = undefined
+      }
+      void refreshVaultStatus()
+    }
+  }, 1000)
+}
+
+async function refreshVaultStatus() {
+  try {
+    vaultStatus.value = await mobileDriveApi.vaultPasswordStatus()
+    syncLockoutTimer()
+  } catch {
+    if (!vaultStatus.value) {
+      vaultStatus.value = { configured: true, failedAttempts: 0, maxAttempts: 5, locked: false, lockedUntil: null }
+    }
+  }
+}
+
+function focusUnlockPasscode() {
+  void nextTick(() => {
+    if (!unlocked.value && vaultStatus.value?.configured && !vaultStatus.value.locked && activeUnlockMode.value === 'password') {
+      passcodeInputRef.value?.focus()
+    }
+  })
+}
 
 function switchUnlockMethod(method: 'biometric' | 'password') {
   preferredUnlockMethod.value = method
+  forcePasswordFallback.value = method === 'password'
   unlockError.value = ''
   try { localStorage.setItem(VAULT_UNLOCK_METHOD_KEY, method) } catch { /* ignore */ }
+  if (method === 'password') focusUnlockPasscode()
 }
 
 let vaultViewAlive = true
@@ -132,11 +211,91 @@ async function handleBiometricVaultCheck() {
     const idleMinutes = loadSecurityLockPrefs().vaultIdleMinutes
     const res = await unlockVaultWithBiometric(idleMinutes)
     if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
+    forcePasswordFallback.value = false
     switchUnlockMethod('biometric')
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     await loadOverview()
-  } catch (err) { if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '请先使用密码完成一次验证') }
-  finally { unlocking.value = false }
+  } catch (err) {
+    if (vaultViewAlive) {
+      forcePasswordFallback.value = true
+      unlockError.value = normalizeErrorMessage(err, `${biometricInfo.value.label}验证未通过，请输入私密密码`)
+      focusUnlockPasscode()
+    }
+  } finally {
+    unlocking.value = false
+  }
+}
+
+async function handleSetupSubmit() {
+  if (setupBusy.value) return
+  setupError.value = ''
+  if (setupStep.value === 1) {
+    if (setupPassword.value.length < 4 || setupPassword.value.length > 32) {
+      setupError.value = '私密空间密码长度须为 4–32 位'
+      passcodeShakeKey.value++
+      void nextTick(() => setupPasscodeRef.value?.focus())
+      return
+    }
+    setupStep.value = 2
+    setupConfirm.value = ''
+    void nextTick(() => setupPasscodeRef.value?.focus())
+    return
+  }
+  if (setupConfirm.value !== setupPassword.value) {
+    setupError.value = '两次输入的私密密码不一致，请重新输入'
+    setupConfirm.value = ''
+    passcodeShakeKey.value++
+    void nextTick(() => setupPasscodeRef.value?.focus())
+    return
+  }
+  setupBusy.value = true
+  try {
+    vaultStatus.value = await mobileDriveApi.setupVaultPassword(setupPassword.value)
+    const idleMinutes = loadSecurityLockPrefs().vaultIdleMinutes
+    const res = await unlockVaultWithPassword(setupPassword.value, idleMinutes)
+    if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
+    biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
+    forcePasswordFallback.value = false
+    switchUnlockMethod(isVaultBiometricEnrolled() ? 'biometric' : 'password')
+    setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
+    setupPassword.value = ''
+    setupConfirm.value = ''
+    setupStep.value = 1
+    showToast('私密空间密码已设置')
+    await loadOverview()
+  } catch (err) {
+    if (vaultViewAlive) {
+      setupError.value = normalizeErrorMessage(err, '设置私密空间密码失败')
+      passcodeShakeKey.value++
+      void nextTick(() => setupPasscodeRef.value?.focus())
+    }
+  } finally {
+    setupBusy.value = false
+  }
+}
+
+async function handleVaultPasswordResetSuccess(newPassword: string) {
+  await refreshVaultStatus()
+  unlockError.value = ''
+  password.value = ''
+  unlocking.value = true
+  try {
+    const idleMinutes = loadSecurityLockPrefs().vaultIdleMinutes
+    const res = await unlockVaultWithPassword(newPassword, idleMinutes)
+    if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
+    biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
+    forcePasswordFallback.value = false
+    switchUnlockMethod(isVaultBiometricEnrolled() ? 'biometric' : 'password')
+    setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
+    await loadOverview()
+  } catch (err) {
+    if (vaultViewAlive) {
+      unlockError.value = normalizeErrorMessage(err, '密码已重置，请输入新私密密码进入')
+      focusUnlockPasscode()
+    }
+  } finally {
+    unlocking.value = false
+  }
 }
 
 const activeTab = ref<VaultTab>('spaces')
@@ -718,38 +877,54 @@ onMounted(() => {
   stopAppState = onAppStateChange(active => { if (active && unlocked.value && !hasVaultToken()) onVault423() })
   // 安全红线：仅当本地已有有效 vaultToken 时才加载，绝不提前请求任何私密节点
   if (hasVaultToken()) {
+    loadingVaultStatus.value = false
     void loadOverview()
+  } else {
+    void (async () => {
+      loadingVaultStatus.value = true
+      const statusPromise = refreshVaultStatus()
+      const bioPromise = mobileCapabilities.biometricLock
+        ? checkBiometricAvailability().catch(() => null)
+        : Promise.resolve(null)
+      const [, bioInfo] = await Promise.all([statusPromise, bioPromise])
+      if (!vaultViewAlive) return
+      if (bioInfo) {
+        biometricInfo.value = bioInfo
+        biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
+      }
+      loadingVaultStatus.value = false
+      if (unlocked.value || hasVaultToken()) return
+      if (vaultStatus.value && !vaultStatus.value.configured) {
+        void nextTick(() => setupPasscodeRef.value?.focus())
+        return
+      }
+      if (vaultStatus.value?.locked) return
+      // 默认面容解锁开启且已授权时，初次进入自动触发面容识别；失败后自动回落到私密密码输入
+      if (
+        !autoBiometricTriggered
+        && canUseBiometric.value
+        && preferredUnlockMethod.value === 'biometric'
+      ) {
+        autoBiometricTriggered = true
+        void handleBiometricVaultCheck()
+      } else {
+        focusUnlockPasscode()
+      }
+    })()
   }
   unsubUpload = onUploadCompleted(evt => {
     if (unlocked.value && activeSpace.value?.id === evt.spaceId && currentFolderId.value === evt.parentId) {
       void loadPrivateSpaceNodes(activeSpace.value, currentFolderId.value, false, true)
     }
   })
-  if (mobileCapabilities.biometricLock) {
-    void checkBiometricAvailability().then(info => {
-      if (!vaultViewAlive) return
-      biometricInfo.value = info
-      biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
-      // 首次密码验证完成面容授权后，后续进入私密空间自动触发面容识别
-      if (
-        !autoBiometricTriggered &&
-        !unlocked.value &&
-        !hasVaultToken() &&
-        info.available &&
-        biometricVaultEnabled.value &&
-        supportsVaultBiometric() &&
-        isVaultBiometricEnrolled() &&
-        preferredUnlockMethod.value === 'biometric'
-      ) {
-        autoBiometricTriggered = true
-        void handleBiometricVaultCheck()
-      }
-    })
-  }
 })
 
 onBeforeUnmount(() => {
   vaultViewAlive = false
+  if (lockoutTimer) {
+    clearInterval(lockoutTimer)
+    lockoutTimer = undefined
+  }
   unsubUpload?.()
   unsubUpload = null
   unsubVault?.()
@@ -762,7 +937,9 @@ onBeforeUnmount(() => {
 async function handleUnlock() {
   if (unlocking.value) return
   if (!password.value) {
-    unlockError.value = '请输入登录密码'
+    unlockError.value = '请输入私密空间密码'
+    passcodeShakeKey.value++
+    focusUnlockPasscode()
     return
   }
   unlocking.value = true
@@ -772,12 +949,19 @@ async function handleUnlock() {
     const res = await unlockVaultWithPassword(password.value, idleMinutes)
     if (!vaultViewAlive) { void mobileDriveApi.lockCurrentPrivateSession(res.privateToken).catch(() => {}); return }
     biometricVaultEnabled.value = loadSecurityLockPrefs().biometricVaultEnabled
+    forcePasswordFallback.value = false
     switchUnlockMethod(isVaultBiometricEnrolled() ? 'biometric' : 'password')
     setVaultToken(res.privateToken, { expiresAt: res.expiresAt, idleMinutes: res.idleMinutes })
     password.value = ''
     await loadOverview()
   } catch (err) {
-    if (vaultViewAlive) unlockError.value = normalizeErrorMessage(err, '密码验证失败')
+    if (vaultViewAlive) {
+      password.value = ''
+      passcodeShakeKey.value++
+      unlockError.value = normalizeErrorMessage(err, '私密密码验证失败')
+      await refreshVaultStatus()
+      focusUnlockPasscode()
+    }
   } finally {
     unlocking.value = false
   }
@@ -791,6 +975,7 @@ async function lockNow() {
   }
   clearPrivateSpaceToken()
   wipeAllPrivateMemory()
+  void refreshVaultStatus()
   showToast('已立即锁定私密空间')
 }
 
@@ -1012,6 +1197,7 @@ function previewHiddenItem(item: PrivateNodeItem) {
 
 <template>
   <PrivateExpiryOverlay :open="expiryOpen" @unlocked="loadOverview" @leave="expiryOpen = false; router.replace('/me')" />
+  <VaultResetSheet v-model:open="resetSheetOpen" @reset-success="handleVaultPasswordResetSuccess" />
   <MobileShell title="私密空间与隐藏项" fallback-path="/me">
     <template #right>
       <button
@@ -1147,14 +1333,108 @@ function previewHiddenItem(item: PrivateNodeItem) {
     </template>
 
     <!-- 未解锁：独立验证锁屏 -->
-    <div v-if="checkingSession || sessionError" class="flex-1 flex flex-col items-center justify-center gap-3 px-5 py-10">
-      <Loader2 v-if="checkingSession" class="animate-spin text-muted-foreground" :size="26" aria-label="验证会话" />
+    <div v-if="checkingSession || loadingVaultStatus || sessionError" class="flex-1 flex flex-col items-center justify-center gap-3 px-5 py-10">
+      <Loader2 v-if="checkingSession || loadingVaultStatus" class="animate-spin text-muted-foreground" :size="26" aria-label="验证会话" />
       <template v-else>
         <p class="text-sm text-muted-foreground text-center">{{ sessionError }}</p>
         <IosButton size="small" type="primary" @click="loadOverview">重试</IosButton>
-        <IosButton size="small" plain @click="clearPrivateSpaceToken(); wipeAllPrivateMemory()">重新验证</IosButton>
+        <IosButton size="small" plain @click="clearPrivateSpaceToken(); wipeAllPrivateMemory(); refreshVaultStatus()">重新验证</IosButton>
       </template>
     </div>
+
+    <!-- 初次使用：未设置私密空间独立密码 -->
+    <div v-else-if="!unlocked && vaultStatus && !vaultStatus.configured" class="m-vault-lock flex-1 flex items-center justify-center px-5 py-10">
+      <form class="m-vault-form w-full max-w-sm space-y-5" @submit.prevent="handleSetupSubmit">
+        <div class="m-vault-intro flex flex-col items-center text-center gap-2">
+          <CloudIllustration kind="vault" class="size-20" />
+          <p class="m-eyebrow">FIRST-TIME SETUP</p>
+          <h2 class="font-semibold text-foreground">
+            {{ setupStep === 1 ? '设置私密空间密码' : '再次输入以确认' }}
+          </h2>
+          <p>
+            {{ setupStep === 1 ? '独立于账号登录密码（4–32 位），后续可在设置中随时修改。' : '请再次输入刚才设置的私密空间密码。' }}
+          </p>
+        </div>
+
+        <div class="m-vault-controls space-y-4">
+          <VaultPasscodeInput
+            v-if="setupStep === 1"
+            ref="setupPasscodeRef"
+            v-model="setupPassword"
+            placeholder="输入 4–32 位私密密码"
+            :disabled="setupBusy"
+            :autofocus="true"
+            :shake-key="passcodeShakeKey"
+            aria-label="设置私密空间密码"
+            @submit="handleSetupSubmit"
+          />
+          <VaultPasscodeInput
+            v-else
+            ref="setupPasscodeRef"
+            v-model="setupConfirm"
+            placeholder="再次输入私密密码"
+            :disabled="setupBusy"
+            :autofocus="true"
+            :shake-key="passcodeShakeKey"
+            aria-label="确认私密空间密码"
+            @submit="handleSetupSubmit"
+          />
+
+          <p v-if="setupError" class="text-xs text-destructive text-center">{{ setupError }}</p>
+
+          <div class="space-y-2.5 pt-0.5">
+            <IosButton
+              block
+              round
+              type="primary"
+              native-type="submit"
+              :loading="setupBusy"
+              :disabled="setupStep === 1 ? setupPassword.length < 4 : !setupConfirm"
+            >
+              {{ setupStep === 1 ? '下一步' : '完成设置并进入' }}
+            </IosButton>
+            <div v-if="setupStep === 2" class="flex justify-center">
+              <button
+                type="button"
+                class="px-2 py-1 text-xs text-muted-foreground active:text-foreground"
+                :disabled="setupBusy"
+                @click="setupStep = 1; setupConfirm = ''; setupError = ''"
+              >
+                返回上一步
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="m-vault-notice">私密密码独立加密存储，遗忘时可通过登录密码重置</p>
+      </form>
+    </div>
+
+    <!-- 超过 5 次失败进入限制 -->
+    <div v-else-if="!unlocked && vaultStatus?.locked" class="m-vault-lock flex-1 flex items-center justify-center px-5 py-10">
+      <div class="m-vault-form w-full max-w-sm space-y-5 text-center">
+        <div class="m-vault-intro flex flex-col items-center gap-2.5">
+          <span class="inline-flex h-16 w-16 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+            <Lock :size="28" />
+          </span>
+          <p class="m-eyebrow">TEMPORARILY LOCKED</p>
+          <h2 class="font-semibold text-foreground">私密密码尝试次数过多</h2>
+          <p class="leading-relaxed">
+            已连续输入错误 {{ vaultStatus.maxAttempts }} 次，请
+            <span class="font-medium text-foreground tabular-nums">{{ lockoutRemainingText }}</span>
+            后再试，或使用账号登录密码重置。
+          </p>
+        </div>
+
+        <div class="space-y-2.5">
+          <IosButton block round type="primary" @click="resetSheetOpen = true">
+            使用登录密码重置私密密码
+          </IosButton>
+        </div>
+        <p class="m-vault-notice">重置后将立即解除限制并清除旧设备快速解锁凭证</p>
+      </div>
+    </div>
+
+    <!-- 常规解锁：默认面容自动触发 / 失败后或密码模式使用居中向外扩散输入 -->
     <div v-else-if="!unlocked" class="m-vault-lock flex-1 flex items-center justify-center px-5 py-10">
       <form
         class="m-vault-form w-full max-w-sm space-y-4"
@@ -1162,57 +1442,81 @@ function previewHiddenItem(item: PrivateNodeItem) {
       >
         <div class="m-vault-intro flex flex-col items-center text-center gap-2">
           <CloudIllustration kind="vault" class="size-20" />
-          <p class="m-eyebrow">ONLY YOU CAN OPEN</p><h2 class="font-semibold text-foreground">只属于你的安心空间</h2><p>独立身份验证，为珍贵内容多一层保护。</p>
+          <p class="m-eyebrow">ONLY YOU CAN OPEN</p>
+          <h2 class="font-semibold text-foreground">只属于你的安心空间</h2>
+          <p>独立私密密码保护，为珍贵内容多一层安心。</p>
         </div>
 
         <div class="m-vault-controls space-y-4">
-        <div v-if="activeUnlockMode === 'password'">
-          <input
-            v-model="password"
-            type="password"
-            autocomplete="current-password"
-            placeholder="请输入账号登录密码"
-            class="w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none"
-          />
-        </div>
-        <p v-if="unlockError" class="text-xs text-destructive text-center">{{ unlockError }}</p>
-
-        <div class="space-y-2.5 pt-0.5">
-          <IosButton
-            v-if="activeUnlockMode === 'biometric'"
-            block
-            round
-            type="primary"
-            :loading="unlocking"
-            @click="handleBiometricVaultCheck"
-          >
-            <span class="inline-flex items-center gap-1.5">
-              <Fingerprint :size="16" />
-              <span>使用{{ biometricInfo.label }}解锁</span>
-            </span>
-          </IosButton>
-          <IosButton
-            v-else
-            block
-            round
-            type="primary"
-            native-type="submit"
-            :loading="unlocking"
-          >
-            验证并进入
-          </IosButton>
-
-          <div v-if="canUseBiometric" class="flex justify-center">
+          <div v-if="activeUnlockMode === 'biometric'" class="flex flex-col items-center py-2">
             <button
               type="button"
-              class="px-2 py-1 text-xs text-muted-foreground active:text-foreground"
+              class="group flex flex-col items-center gap-2.5 rounded-3xl px-6 py-3 transition-transform active:scale-95 disabled:opacity-60"
               :disabled="unlocking"
-              @click="switchUnlockMethod(activeUnlockMode === 'biometric' ? 'password' : 'biometric')"
+              @click="handleBiometricVaultCheck"
             >
-              {{ activeUnlockMode === 'biometric' ? '改用账号密码验证' : `改用${biometricInfo.label}验证` }}
+              <span class="inline-flex h-20 w-20 items-center justify-center rounded-full border border-primary/25 bg-primary/10 text-primary shadow-sm transition-colors group-active:bg-primary/20">
+                <Fingerprint v-if="biometricInfo.biometryType === 'fingerprint'" :size="36" :stroke-width="1.6" />
+                <ScanFace v-else :size="36" :stroke-width="1.6" />
+              </span>
+              <span class="text-sm font-medium text-primary">
+                {{ unlocking ? `正在验证${biometricInfo.label}…` : `轻点使用${biometricInfo.label}解锁` }}
+              </span>
             </button>
           </div>
-        </div>
+
+          <VaultPasscodeInput
+            v-else
+            ref="passcodeInputRef"
+            v-model="password"
+            placeholder="输入私密空间密码"
+            :disabled="unlocking"
+            :autofocus="true"
+            :shake-key="passcodeShakeKey"
+            @submit="handleUnlock"
+          />
+
+          <p v-if="unlockError" class="text-xs text-destructive text-center">{{ unlockError }}</p>
+          <p
+            v-else-if="activeUnlockMode === 'password' && vaultStatus && vaultStatus.failedAttempts > 0"
+            class="text-xs text-amber-600 dark:text-amber-400 text-center"
+          >
+            已错误 {{ vaultStatus.failedAttempts }} 次，还可尝试 {{ Math.max(0, vaultStatus.maxAttempts - vaultStatus.failedAttempts) }} 次
+          </p>
+
+          <div class="space-y-2.5 pt-0.5">
+            <IosButton
+              v-if="activeUnlockMode === 'password'"
+              block
+              round
+              type="primary"
+              native-type="submit"
+              :loading="unlocking"
+              :disabled="!password"
+            >
+              验证并进入
+            </IosButton>
+
+            <div class="flex items-center justify-center gap-4">
+              <button
+                v-if="canUseBiometric"
+                type="button"
+                class="px-2 py-1 text-xs text-muted-foreground active:text-foreground"
+                :disabled="unlocking"
+                @click="activeUnlockMode === 'biometric' ? switchUnlockMethod('password') : (forcePasswordFallback = false, handleBiometricVaultCheck())"
+              >
+                {{ activeUnlockMode === 'biometric' ? '改用私密密码验证' : `使用${biometricInfo.label}验证` }}
+              </button>
+              <button
+                type="button"
+                class="px-2 py-1 text-xs text-muted-foreground active:text-foreground"
+                :disabled="unlocking"
+                @click="resetSheetOpen = true"
+              >
+                忘记私密密码？
+              </button>
+            </div>
+          </div>
         </div>
         <p class="m-vault-notice">私密内容不会混入普通搜索与普通浏览</p>
       </form>

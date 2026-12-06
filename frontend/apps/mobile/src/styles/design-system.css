@@ -144,9 +144,6 @@ body { font-family:'PingFang SC',-apple-system,BlinkMacSystemFont,'Microsoft YaH
 .mobile-app .m-root-page > .ios-navbar .m-nav-title { font-size:28px; font-weight:750; letter-spacing:-.035em; }
 .mobile-app .m-root-page > .ios-navbar .m-navbar-row { height:72px; }
 .mobile-app .ios-back { color:var(--m-sub); }
-.mobile-app .ios-tabbar { border-radius:24px; padding:5px 8px; left:max(20px,var(--safe-left)); right:max(20px,var(--safe-right)); }
-.mobile-app .ios-tabbar .ios-tab-item { border-radius:18px; }
-.mobile-app .ios-tabbar [aria-current='page'] { box-shadow:inset 0 1px 0 var(--m-highlight); }
 :is(.mobile-app,.ios-sheet) :is(.m-panel,.m-record,.m-record-group,.ios-card),.ios-list-group > ul {
   background:var(--m-card-bg); border-color:color-mix(in srgb,var(--border) 60%,var(--card)); box-shadow:var(--soft-shadow-card);
 }

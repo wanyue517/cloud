@@ -399,9 +399,10 @@ export function acquireCachedNodeThumbnail(node: ThumbIdentity, preferredWidth: 
   return null
 }
 // Reuse the exact same list resource without borrowing its revocable object URL.
-export function cachedNodeThumbnail(node: ThumbIdentity): Blob | undefined {
+export function cachedNodeThumbnail(node: ThumbIdentity, ephemeral = false): Blob | undefined {
+  const cache = ephemeral ? privateThumbCache : mobileThumbCache
   for (const key of thumbnailCandidateKeys(node)) {
-    const blob = mobileThumbCache.getBlob(key)
+    const blob = cache.getBlob(key)
     if (blob) return blob
   }
   return undefined

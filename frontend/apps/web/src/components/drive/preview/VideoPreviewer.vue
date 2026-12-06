@@ -688,7 +688,7 @@ onBeforeUnmount(() => {
         playsinline
         preload="metadata"
         controlslist="nodownload"
-        class="relative z-[2] h-full w-full object-contain transition-opacity duration-150"
+        class="absolute inset-0 z-[2] h-full w-full object-contain transition-opacity duration-150"
         :class="firstFrame ? 'opacity-100' : 'opacity-0'"
         @loadedmetadata="onVideoLoadedMetadata"
         @loadeddata="onVideoLoadedData"
@@ -717,18 +717,22 @@ onBeforeUnmount(() => {
       <!-- 极简不可播重试卡片 -->
       <div
         v-else-if="phase === 'error'"
-        class="relative z-20 flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/75 p-6 text-center text-white backdrop-blur"
-        @click.stop
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
-        <p class="text-sm font-medium text-white/95">暂时无法播放</p>
-        <p v-if="playbackError" class="text-xs text-white/80">{{ playbackError }}</p>
-        <div class="flex items-center gap-2">
-          <Button variant="outline" size="sm" class="border-white/20 bg-white/10 text-white hover:bg-white/20" :disabled="retrying" @click="handleRetryPlayback">
-            <RefreshCw :size="14" :class="{ 'animate-spin': retrying }" /> 重试
-          </Button>
-          <Button size="sm" @click="emit('download')">
-            <Download :size="14" /> 下载原件
-          </Button>
+        <div
+          class="pointer-events-auto flex w-full max-w-sm max-h-full overflow-y-auto flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/75 p-6 text-center text-white backdrop-blur"
+          @click.stop
+        >
+          <p class="text-sm font-medium text-white/95">暂时无法播放</p>
+          <p v-if="playbackError" class="text-xs text-white/80 break-words">{{ playbackError }}</p>
+          <div class="flex items-center gap-2">
+            <Button variant="outline" size="sm" class="border-white/20 bg-white/10 text-white hover:bg-white/20" :disabled="retrying" @click="handleRetryPlayback">
+              <RefreshCw :size="14" :class="{ 'animate-spin': retrying }" /> 重试
+            </Button>
+            <Button size="sm" @click="emit('download')">
+              <Download :size="14" /> 下载原件
+            </Button>
+          </div>
         </div>
       </div>
 

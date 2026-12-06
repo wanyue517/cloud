@@ -123,60 +123,10 @@ html.ios-overlay-locked .ios-page { overflow-y: hidden !important; }
   }
 }
 .ios-tabbar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  position: fixed;
-  z-index: 30;
-  bottom: calc(12px + var(--safe-bottom));
-  left: max(16px, var(--safe-left));
-  right: max(16px, var(--safe-right));
-  max-width: 480px;
-  margin-inline: auto;
-  padding: 5px 8px;
-  border-radius: 30px;
-  border: 1px solid var(--soft-glass-border, rgba(255, 255, 255, 0.65));
-  background: var(--soft-glass-bg, var(--glass));
-  box-shadow:
-    var(--soft-shadow-float, 0 8px 28px rgba(31, 41, 55, 0.08)),
-    inset 0 1px 0 rgba(255, 255, 255, 0.55);
-  backdrop-filter: var(--soft-glass-blur, blur(24px) saturate(160%));
-  -webkit-backdrop-filter: var(--soft-glass-blur, blur(24px) saturate(160%));
+  --k-safe-area-bottom: var(--safe-bottom);
+  --k-safe-area-left: var(--safe-left);
+  --k-safe-area-right: var(--safe-right);
 }
-.dark .ios-tabbar {
-  box-shadow:
-    var(--soft-shadow-float, 0 10px 34px rgba(0, 0, 0, 0.44)),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-@supports not (backdrop-filter: blur(1px)) {
-  .ios-tabbar {
-    background: var(--card);
-  }
-}
-.ios-tabbar .ios-tab-item {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: 3px;
-  background: transparent;
-  color: var(--muted-foreground);
-  min-width: 0;
-  min-height: 48px;
-  height: 48px;
-  flex: 1;
-  border-radius: 24px;
-  cursor: pointer;
-  transition: background-color 180ms var(--motion-ease), color 180ms var(--motion-ease), transform 120ms ease;
-}
-.ios-tabbar .ios-tab-item:active {
-  transform: scale(0.95);
-}
-.ios-tabbar [aria-current='page'] {
-  background: color-mix(in srgb, var(--primary) 11%, transparent);
-  color: var(--primary);
-}
-.ios-tab-label { font-size: 11px; line-height: 14px; font-weight: 500; }
 .ios-badge {
   position: absolute;
   top: -5px;

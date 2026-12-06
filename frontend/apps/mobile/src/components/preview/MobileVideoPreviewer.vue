@@ -152,8 +152,9 @@ function clearPoster() {
 async function ensurePoster() {
   const seq = ++posterSeq
   clearPoster()
-  if (props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
-  const immediate = props.initialPreview ?? cachedNodeThumbnail(props.node)
+  if (props.versionId && props.versionId !== props.node.currentVersionId) return
+  const isPrivate = Boolean(props.privateMode || props.node.hidden)
+  const immediate = props.initialPreview ?? cachedNodeThumbnail(props.node, isPrivate)
   if (immediate && immediate.size > 0) {
     posterUrl.value = URL.createObjectURL(immediate)
     return
@@ -867,7 +868,7 @@ onBeforeUnmount(() => {
         preload="metadata"
         disablepictureinpicture
         controlslist="nodownload noplaybackrate noremoteplayback"
-        class="viewer-video-element relative z-[2] h-full w-full object-contain transition-opacity duration-150"
+        class="viewer-video-element absolute inset-0 z-[2] h-full w-full object-contain transition-opacity duration-150"
         :class="firstFrame ? 'opacity-100' : 'opacity-0'"
         @loadedmetadata="onVideoLoadedMetadata"
         @loadeddata="onVideoLoadedData"
@@ -886,18 +887,22 @@ onBeforeUnmount(() => {
       <!-- 蜂窝流量提醒 -->
       <div
         v-if="active && needsCellularConfirm"
-        class="relative z-20 mx-6 rounded-2xl border border-white/15 bg-black/75 p-5 text-center max-w-xs space-y-3 backdrop-blur"
-        @click.stop
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
-        <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
-          <WifiOff :size="20" />
-        </div>
-        <p class="text-sm font-semibold">当前处于移动网络</p>
-        <p class="text-xs text-white/75">
-          该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
-        </p>
-        <div class="flex gap-2 pt-1">
-          <IosButton block size="small" round type="primary" @click="startPlaybackFlow(true)">继续播放</IosButton>
+        <div
+          class="pointer-events-auto w-full max-w-xs max-h-full overflow-y-auto rounded-2xl border border-white/15 bg-black/75 p-5 text-center space-y-3 backdrop-blur"
+          @click.stop
+        >
+          <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
+            <WifiOff :size="20" />
+          </div>
+          <p class="text-sm font-semibold">当前处于移动网络</p>
+          <p class="text-xs text-white/75">
+            该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
+          </p>
+          <div class="flex gap-2 pt-1">
+            <IosButton block size="small" round type="primary" @click="startPlaybackFlow(true)">继续播放</IosButton>
+          </div>
         </div>
       </div>
 
@@ -914,37 +919,41 @@ onBeforeUnmount(() => {
       <!-- 极简不可播重试卡片（仅在最优直连失败时出现，明确区分网络与格式原因） -->
       <div
         v-else-if="active && phase === 'error'"
-        class="relative z-20 mx-6 rounded-2xl border border-white/15 bg-black/70 p-5 text-center max-w-xs space-y-3 backdrop-blur"
-        @click.stop
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
-        <p class="text-sm font-medium text-white/90">暂时无法播放</p>
-        <p v-if="playbackError" class="text-xs text-white/80">{{ playbackError }}</p>
-        <IosButton
-          v-if="nativePlayerAvailable"
-          block
-          size="small"
-          round
-          type="primary"
-          :loading="launchingNative"
-          @click="launchNativePlayback()"
+        <div
+          class="pointer-events-auto w-full max-w-xs max-h-full overflow-y-auto rounded-2xl border border-white/15 bg-black/70 p-5 text-center space-y-3 backdrop-blur"
+          @click.stop
         >
-          系统播放器播放
-        </IosButton>
-        <IosButton
-          block
-          size="small"
-          round
-          plain
-          type="primary"
-          :loading="retrying"
-          @click="handleRetryPlayback"
-        >
-          <span class="inline-flex items-center gap-1">
-            <RefreshCw :size="13" />
-            <span>重试</span>
-          </span>
-        </IosButton>
-        <IosButton block plain size="small" :disabled="retrying" @click="emit('download')">下载原件</IosButton>
+          <p class="text-sm font-medium text-white/90">暂时无法播放</p>
+          <p v-if="playbackError" class="text-xs text-white/80 break-words">{{ playbackError }}</p>
+          <IosButton
+            v-if="nativePlayerAvailable"
+            block
+            size="small"
+            round
+            type="primary"
+            :loading="launchingNative"
+            @click="launchNativePlayback()"
+          >
+            系统播放器播放
+          </IosButton>
+          <IosButton
+            block
+            size="small"
+            round
+            plain
+            type="primary"
+            :loading="retrying"
+            @click="handleRetryPlayback"
+          >
+            <span class="inline-flex items-center gap-1">
+              <RefreshCw :size="13" />
+              <span>重试</span>
+            </span>
+          </IosButton>
+          <IosButton block plain size="small" :disabled="retrying" @click="emit('download')">下载原件</IosButton>
+        </div>
       </div>
 
       <!-- 中央播放/暂停键（仅在视频已就绪可播或已暂停/展示控件时出现，加载中绝不出现） -->

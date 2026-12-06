@@ -30,6 +30,8 @@ public class PersonalAndBatchService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final tools.jackson.databind.json.JsonMapper JSON = new tools.jackson.databind.json.JsonMapper();
     private static final long MAX_ZIP_BYTES = 500L * 1024 * 1024;
+    private static final int MAX_VAULT_FAILED_ATTEMPTS = 5;
+    private static final int VAULT_LOCKOUT_MINUTES = 15;
 
     private final JdbcTemplate db;
     private final DriveService drive;
@@ -57,14 +59,79 @@ public class PersonalAndBatchService {
     public record VaultBiometricInput(@NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{43}") String credential, @NotBlank @Pattern(regexp = "[0-9a-fA-F-]{36}") String deviceId, @Min(1) @Max(120) Integer idleMinutes) {}
     public record VaultEnrollment(UnlockPrivateResult session, String credential) {}
     public record RevokeVaultInput(@NotBlank @Pattern(regexp = "[0-9a-fA-F-]{36}") String deviceId) {}
+    public record VaultPasswordStatus(boolean configured, int failedAttempts, int maxAttempts, boolean locked, String lockedUntil) {}
+    public record SetupVaultPasswordInput(@NotBlank @Size(min = 4, max = 32) String password) {}
+    public record ChangeVaultPasswordInput(@NotBlank @Size(max = 128) String currentPassword, @NotBlank @Size(min = 4, max = 32) String newPassword) {}
+    public record ResetVaultPasswordInput(@NotBlank @Size(max = 128) String loginPassword, @NotBlank @Size(min = 4, max = 32) String newPassword) {}
+
+    public VaultPasswordStatus vaultPasswordStatus(long user) {
+        var rows = db.queryForList("SELECT failed_attempts, locked_until FROM vault_password_credential WHERE user_id=? LIMIT 1", user);
+        if (rows.isEmpty()) {
+            return new VaultPasswordStatus(false, 0, MAX_VAULT_FAILED_ATTEMPTS, false, null);
+        }
+        int failed = ((Number) rows.get(0).get("failed_attempts")).intValue();
+        LocalDateTime lockedUntil = toLocalDateTime(rows.get(0).get("locked_until"));
+        Instant now = Instant.now();
+        if (lockedUntil != null && lockedUntil.toInstant(ZoneOffset.UTC).isAfter(now)) {
+            return new VaultPasswordStatus(true, failed, MAX_VAULT_FAILED_ATTEMPTS, true, lockedUntil.toInstant(ZoneOffset.UTC).toString());
+        }
+        int effectiveFailed = lockedUntil != null ? 0 : failed;
+        return new VaultPasswordStatus(true, effectiveFailed, MAX_VAULT_FAILED_ATTEMPTS, false, null);
+    }
+
+    @Transactional
+    public VaultPasswordStatus setupVaultPassword(long user, SetupVaultPasswordInput input) {
+        var existing = db.queryForList("SELECT user_id FROM vault_password_credential WHERE user_id=? FOR UPDATE", user);
+        if (!existing.isEmpty()) {
+            throw new BizException(HttpStatus.CONFLICT, 409, "私密空间密码已设置，请前往设置中修改");
+        }
+        db.update(
+                "INSERT INTO vault_password_credential(user_id, password_hash, failed_attempts, locked_until) VALUES (?, ?, 0, NULL)",
+                user, passwordEncoder.encode(input.password()));
+        return new VaultPasswordStatus(true, 0, MAX_VAULT_FAILED_ATTEMPTS, false, null);
+    }
+
+    @Transactional(noRollbackFor = BizException.class)
+    public VaultPasswordStatus changeVaultPassword(long user, ChangeVaultPasswordInput input) {
+        verifyVaultPassword(user, input.currentPassword());
+        db.update(
+                "UPDATE vault_password_credential SET password_hash=?, failed_attempts=0, locked_until=NULL WHERE user_id=?",
+                passwordEncoder.encode(input.newPassword()), user);
+        revokeVaultSessionsAndBiometrics(user);
+        return new VaultPasswordStatus(true, 0, MAX_VAULT_FAILED_ATTEMPTS, false, null);
+    }
+
+    @Transactional
+    public VaultPasswordStatus resetVaultPassword(long user, ResetVaultPasswordInput input) {
+        String loginHash = currentLoginPasswordHash(user);
+        if (!passwordEncoder.matches(input.loginPassword(), loginHash)) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "登录密码错误，无法重置私密空间密码");
+        }
+        db.update(
+                "INSERT INTO vault_password_credential(user_id, password_hash, failed_attempts, locked_until) VALUES (?, ?, 0, NULL) "
+                        + "ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), failed_attempts=0, locked_until=NULL",
+                user, passwordEncoder.encode(input.newPassword()));
+        revokeVaultSessionsAndBiometrics(user);
+        return new VaultPasswordStatus(true, 0, MAX_VAULT_FAILED_ATTEMPTS, false, null);
+    }
+
+    private void revokeVaultSessionsAndBiometrics(long user) {
+        db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", user);
+        db.update("DELETE FROM vault_biometric_credential WHERE user_id=?", user);
+    }
+
+    private static LocalDateTime toLocalDateTime(Object raw) {
+        if (raw == null) return null;
+        if (raw instanceof LocalDateTime ldt) return ldt;
+        if (raw instanceof java.sql.Timestamp ts) return ts.toLocalDateTime();
+        return null;
+    }
 
     // A dedicated high-entropy credential, never a password or a general login token.
-    // Bind to the account's current password hash and session generation.
-    @Transactional
+    // Bind to the vault's current password hash and session generation.
+    @Transactional(noRollbackFor = BizException.class)
     public VaultEnrollment enrollVault(long user, EnrollVaultInput input) {
-        String passwordHash = currentPasswordHash(user);
-        if (!passwordEncoder.matches(input.password(), passwordHash))
-            throw new BizException(HttpStatus.FORBIDDEN, 403, "密码错误，无法解锁私密内容");
+        String passwordHash = verifyVaultPassword(user, input.password());
         Integer version = db.queryForObject("SELECT session_version FROM auth_user_security WHERE user_id=? AND deleted=0", Integer.class, user);
         byte[] raw = new byte[32];
         RANDOM.nextBytes(raw);
@@ -80,8 +147,9 @@ public class PersonalAndBatchService {
         var rows = db.queryForList("SELECT c.password_fingerprint FROM vault_biometric_credential c JOIN auth_user_security s ON s.user_id=c.user_id AND s.deleted=0 AND s.session_version=c.session_version "
                 + "WHERE c.user_id=? AND c.device_id=? AND c.credential_hash=? AND c.expires_at>UTC_TIMESTAMP(3) FOR UPDATE",
                 user, input.deviceId(), ShareLinkService.sha256Hex(input.credential()));
-        if (rows.isEmpty() || !ShareLinkService.sha256Hex(currentPasswordHash(user)).equals(rows.get(0).get("password_fingerprint")))
-            throw new BizException(HttpStatus.FORBIDDEN, 403, "快速解锁凭证已失效，请重新输入密码");
+        String vaultHash = currentVaultPasswordHash(user);
+        if (rows.isEmpty() || vaultHash == null || !ShareLinkService.sha256Hex(vaultHash).equals(rows.get(0).get("password_fingerprint")))
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "快速解锁凭证已失效，请重新输入私密密码");
         return issueVerifiedPrivateSession(user, 0L, input.idleMinutes());
     }
 
@@ -90,10 +158,56 @@ public class PersonalAndBatchService {
         db.update("DELETE FROM vault_biometric_credential WHERE user_id=? AND device_id=?", user, deviceId);
     }
 
-    private String currentPasswordHash(long user) {
+    private String currentLoginPasswordHash(long user) {
         var rows = db.queryForList("SELECT password_hash FROM auth_password_credential WHERE user_id=? AND deleted=0 LIMIT 1", user);
-        if (rows.isEmpty()) throw new BizException(HttpStatus.BAD_REQUEST, 400, "当前账号未设置密码");
+        if (rows.isEmpty()) throw new BizException(HttpStatus.BAD_REQUEST, 400, "当前账号未设置登录密码");
         return String.valueOf(rows.get(0).get("password_hash"));
+    }
+
+    private String currentVaultPasswordHash(long user) {
+        var rows = db.queryForList("SELECT password_hash FROM vault_password_credential WHERE user_id=? LIMIT 1", user);
+        return rows.isEmpty() ? null : String.valueOf(rows.get(0).get("password_hash"));
+    }
+
+    private String verifyVaultPassword(long user, String rawPassword) {
+        var rows = db.queryForList(
+                "SELECT password_hash, failed_attempts, locked_until FROM vault_password_credential WHERE user_id=? FOR UPDATE",
+                user);
+        if (rows.isEmpty()) {
+            throw new BizException(HttpStatus.PRECONDITION_REQUIRED, 428, "尚未设置私密空间密码，请先设置");
+        }
+        String hash = String.valueOf(rows.get(0).get("password_hash"));
+        int failedAttempts = ((Number) rows.get(0).get("failed_attempts")).intValue();
+        LocalDateTime lockedUntil = toLocalDateTime(rows.get(0).get("locked_until"));
+        Instant now = Instant.now();
+
+        if (lockedUntil != null && lockedUntil.toInstant(ZoneOffset.UTC).isAfter(now)) {
+            long remSec = Math.max(1, lockedUntil.toInstant(ZoneOffset.UTC).getEpochSecond() - now.getEpochSecond());
+            long remMin = (remSec + 59) / 60;
+            throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429,
+                    "私密密码错误次数过多，请 " + remMin + " 分钟后再试，或使用登录密码重置");
+        }
+        if (lockedUntil != null) {
+            failedAttempts = 0;
+        }
+        if (!passwordEncoder.matches(rawPassword, hash)) {
+            int nextFailed = failedAttempts + 1;
+            if (nextFailed >= MAX_VAULT_FAILED_ATTEMPTS) {
+                LocalDateTime until = LocalDateTime.ofInstant(now.plusSeconds(VAULT_LOCKOUT_MINUTES * 60L), ZoneOffset.UTC);
+                db.update("UPDATE vault_password_credential SET failed_attempts=?, locked_until=? WHERE user_id=?",
+                        nextFailed, until, user);
+                throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429,
+                        "私密密码连续错误 " + MAX_VAULT_FAILED_ATTEMPTS + " 次，已限制尝试 " + VAULT_LOCKOUT_MINUTES + " 分钟，可使用登录密码重置");
+            }
+            db.update("UPDATE vault_password_credential SET failed_attempts=?, locked_until=NULL WHERE user_id=?",
+                    nextFailed, user);
+            throw new BizException(HttpStatus.FORBIDDEN, 403,
+                    "私密密码错误，还可尝试 " + (MAX_VAULT_FAILED_ATTEMPTS - nextFailed) + " 次");
+        }
+        if (failedAttempts > 0 || lockedUntil != null) {
+            db.update("UPDATE vault_password_credential SET failed_attempts=0, locked_until=NULL WHERE user_id=?", user);
+        }
+        return hash;
     }
 
     public record BatchExecuteInput(
@@ -143,7 +257,7 @@ public class PersonalAndBatchService {
             double positionValue,
             String updatedAt) {}
 
-    @Transactional
+    @Transactional(noRollbackFor = BizException.class)
     public UnlockPrivateResult unlockPrivateSpace(long user, long spaceId, UnlockPrivateInput input) {
         var spaceRows = db.queryForList(
                 "SELECT id FROM space WHERE id=? AND owner_user_id=? AND kind='PRIVATE' AND deleted=0 AND status='ACTIVE'",
@@ -152,8 +266,8 @@ public class PersonalAndBatchService {
         return issuePrivateSession(user, spaceId, input);
     }
 
-    /** 个人中心「私密设置」全局解锁：验证登录密码后签发 space_id=0 的短期会话，可访问全部私密空间与私密条目。 */
-    @Transactional
+    /** 个人中心「私密设置」全局解锁：验证私密空间独立密码后签发 space_id=0 的短期会话，可访问全部私密空间与私密条目。 */
+    @Transactional(noRollbackFor = BizException.class)
     public UnlockPrivateResult unlockVault(long user, UnlockPrivateInput input) {
         return issuePrivateSession(user, 0L, input);
     }
@@ -236,11 +350,7 @@ public class PersonalAndBatchService {
     }
 
     private UnlockPrivateResult issuePrivateSession(long user, long spaceId, UnlockPrivateInput input) {
-        var credRows = db.queryForList("SELECT password_hash FROM auth_password_credential WHERE user_id=? AND deleted=0 LIMIT 1", user);
-        if (credRows.isEmpty()) throw new BizException(HttpStatus.BAD_REQUEST, 400, "当前账号未设置密码");
-        if (!passwordEncoder.matches(input.password(), String.valueOf(credRows.get(0).get("password_hash")))) {
-            throw new BizException(HttpStatus.FORBIDDEN, 403, "密码错误，无法解锁私密内容");
-        }
+        verifyVaultPassword(user, input.password());
         return issueVerifiedPrivateSession(user, spaceId, input.idleMinutes());
     }
 
