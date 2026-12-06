@@ -17,8 +17,8 @@ import {
   User,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { Input } from '@repo/ui/input'
+import PreviewModalShell from '@/components/drive/preview/PreviewModalShell.vue'
 import { shareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
 import { request } from '@/utils/request'
 import '@/styles/drive.css'
@@ -84,6 +84,50 @@ const previewText = ref('')
 const previewTextLoading = ref(false)
 const previewImageLoading = ref(false)
 const previewImageError = ref(false)
+const previewImageScale = ref(1)
+
+const previewFileNodes = computed(() => nodes.value.filter(n => n.nodeType === 'FILE'))
+const previewFileIndex = computed(() =>
+  previewTarget.value?.nodeId ? previewFileNodes.value.findIndex(n => n.id === previewTarget.value?.nodeId) : -1,
+)
+const canPreviewPrev = computed(() => previewFileIndex.value > 0)
+const canPreviewNext = computed(() => previewFileIndex.value >= 0 && previewFileIndex.value < previewFileNodes.value.length - 1)
+const previewKind = computed(() =>
+  previewTarget.value ? detectPreviewType(previewTarget.value.name, previewTarget.value.mimeType) : 'none',
+)
+const previewKindText = computed(() => {
+  switch (previewKind.value) {
+    case 'image': return '图片'
+    case 'pdf': return 'PDF'
+    case 'video': return '视频'
+    case 'audio': return '音频'
+    case 'html': return 'HTML'
+    case 'text': return '文本'
+    default: return '文件'
+  }
+})
+
+function onPreviewImageWheel(event: WheelEvent) {
+  event.preventDefault()
+  const delta = event.deltaY < 0 ? 0.2 : -0.2
+  previewImageScale.value = Math.min(4, Math.max(0.5, Number((previewImageScale.value + delta).toFixed(2))))
+}
+
+function togglePreviewImageZoom() {
+  previewImageScale.value = previewImageScale.value === 1 ? 2 : 1
+}
+
+function goPreviewPrev() {
+  if (!canPreviewPrev.value) return
+  const target = previewFileNodes.value[previewFileIndex.value - 1]
+  if (target) void openPreview(target)
+}
+
+function goPreviewNext() {
+  if (!canPreviewNext.value) return
+  const target = previewFileNodes.value[previewFileIndex.value + 1]
+  if (target) void openPreview(target)
+}
 
 function formatSize(bytes: number) {
   if (!bytes) return '0 B'
@@ -160,6 +204,7 @@ async function openPreview(node: PublicNode) {
   previewTarget.value = { nodeId: node.id, name: node.name, mimeType: node.mimeType, size: node.size }
   previewText.value = ''
   previewImageError.value = false
+  previewImageScale.value = 1
   modalHtmlMode.value = 'render'
   const ptype = detectPreviewType(node.name, node.mimeType)
   previewImageLoading.value = ptype === 'image'
@@ -510,134 +555,137 @@ onMounted(() => {
       </div>
     </main>
 
-    <!-- 文件夹内文件预览弹窗 -->
-    <Dialog :open="!!previewTarget" @update:open="v => { if (!v) previewTarget = null }">
-      <DialogContent class="luminous-preview-glass !flex !flex-col !gap-0 !p-0 overflow-hidden !h-[min(86vh,820px)] !w-[min(1040px,94vw)] !max-w-[min(1040px,94vw)]">
-        <template v-if="previewTarget">
-          <DialogHeader class="shrink-0 border-b border-border/70 px-5 py-3.5 pr-12 text-left">
-            <div class="flex items-center justify-between gap-3 min-w-0">
-              <div class="min-w-0 flex-1">
-                <DialogTitle class="flex items-center gap-2 min-w-0">
-                  <CloudIllustration :name="previewTarget.name" :mime-type="previewTarget.mimeType" class="size-7 shrink-0" />
-                  <span class="truncate">{{ previewTarget.name }}</span>
-                </DialogTitle>
-                <DialogDescription class="mt-0.5 text-xs">{{ formatSize(previewTarget.size) }} · 只读预览</DialogDescription>
-              </div>
-              <Button
-                v-if="meta?.allowDownload && previewTarget.nodeId"
-                size="sm"
-                variant="outline"
-                class="shrink-0"
-                @click="downloadFile(previewTarget.nodeId)"
-              >
-                <Download :size="14" /> 下载
+    <!-- 文件夹内文件预览弹窗（复用公共预览视图壳层 PreviewModalShell） -->
+    <PreviewModalShell
+      :open="!!previewTarget"
+      :title="previewTarget?.name || ''"
+      :kind-label="previewKindText"
+      :size-text="previewTarget ? formatSize(previewTarget.size) : ''"
+      :dark-canvas="previewKind === 'video'"
+      :floating-header="previewKind === 'video' || previewKind === 'image'"
+      :can-prev="canPreviewPrev"
+      :can-next="canPreviewNext"
+      :allow-download="Boolean(meta?.allowDownload && previewTarget?.nodeId)"
+      @close="previewTarget = null"
+      @prev="goPreviewPrev"
+      @next="goPreviewNext"
+      @download="previewTarget?.nodeId && downloadFile(previewTarget.nodeId)"
+    >
+      <template v-if="previewTarget">
+        <div
+          v-if="previewKind === 'image'"
+          class="relative flex flex-1 min-h-0 select-none touch-none items-center justify-center overflow-hidden p-4 pt-14"
+          @wheel="onPreviewImageWheel"
+          @dblclick="togglePreviewImageZoom"
+        >
+          <div
+            v-if="previewImageLoading"
+            class="pointer-events-none absolute inset-0 flex items-center justify-center"
+          >
+            <span class="size-7 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
+          </div>
+          <div v-if="previewImageError" class="flex flex-col items-center gap-2 text-center text-sm text-muted-foreground">
+            <CloudIllustration kind="error" class="size-16" />
+            <span>图片加载失败</span>
+          </div>
+          <img
+            v-else
+            :src="publicImageUrl(previewTarget.nodeId)"
+            :alt="previewTarget.name"
+            draggable="false"
+            class="max-h-full max-w-full rounded-lg object-contain transition-transform duration-150"
+            :class="previewImageLoading ? 'opacity-0' : 'opacity-100'"
+            :style="{ transform: `scale(${previewImageScale})` }"
+            @load="previewImageLoading = false"
+            @error="previewImageLoading = false; previewImageError = true"
+          />
+          <button
+            v-if="!previewImageLoading && !previewImageError && previewImageScale !== 1"
+            type="button"
+            class="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/65 px-3 py-1 text-xs font-medium text-white backdrop-blur hover:bg-black/80"
+            @click="previewImageScale = 1"
+          >
+            {{ Math.round(previewImageScale * 100) }}% · 点击还原
+          </button>
+        </div>
+
+        <div v-else-if="previewKind === 'pdf'" class="flex flex-1 min-h-0 p-3">
+          <iframe
+            :src="contentUrl(previewTarget.nodeId, false)"
+            class="h-full min-h-0 flex-1 w-full rounded-xl border border-border/80 bg-white"
+            title="PDF 预览"
+          />
+        </div>
+
+        <div
+          v-else-if="previewKind === 'video'"
+          class="flex flex-1 min-h-0 items-center justify-center bg-black p-2 pt-12"
+        >
+          <video
+            :key="previewTarget.nodeId"
+            :src="mediaUrl(previewTarget.nodeId)"
+            preload="metadata"
+            playsinline
+            controls
+            :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
+            class="max-h-full max-w-full rounded-lg"
+          />
+        </div>
+
+        <div
+          v-else-if="previewKind === 'audio'"
+          class="flex flex-1 min-h-0 flex-col items-center justify-center gap-4 p-6"
+        >
+          <CloudIllustration kind="audio" class="size-20" />
+          <p class="max-w-full truncate text-sm font-medium">{{ previewTarget.name }}</p>
+          <audio
+            :key="previewTarget.nodeId"
+            :src="mediaUrl(previewTarget.nodeId)"
+            preload="metadata"
+            controls
+            :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
+            class="w-full max-w-md"
+          />
+        </div>
+
+        <div v-else-if="previewKind === 'html'" class="flex flex-1 min-h-0 flex-col gap-3 p-4">
+          <div class="flex shrink-0 justify-end">
+            <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="HTML 预览模式">
+              <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'render' ? 'default' : 'ghost'" @click="modalHtmlMode = 'render'">
+                <Eye :size="13" /> 效果预览
               </Button>
-            </div>
-          </DialogHeader>
-
-          <div class="flex flex-1 min-h-0 min-w-0 flex-col overflow-auto p-4 sm:p-5">
-            <div
-              v-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'image'"
-              class="relative flex flex-1 min-h-0 select-none touch-none items-center justify-center rounded-xl border border-border/75 bg-muted/30 p-3"
-            >
-              <div
-                v-if="previewImageLoading"
-                class="pointer-events-none absolute inset-0 flex items-center justify-center"
-              >
-                <span class="size-7 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
-              </div>
-              <div v-if="previewImageError" class="flex flex-col items-center gap-2 text-center text-sm text-muted-foreground">
-                <CloudIllustration kind="error" class="size-16" />
-                <span>图片加载失败</span>
-              </div>
-              <img
-                v-else
-                :src="publicImageUrl(previewTarget.nodeId)"
-                :alt="previewTarget.name"
-                class="max-h-full max-w-full rounded-lg object-contain transition-opacity duration-150"
-                :class="previewImageLoading ? 'opacity-0' : 'opacity-100'"
-                @load="previewImageLoading = false"
-                @error="previewImageLoading = false; previewImageError = true"
-              />
-            </div>
-
-            <iframe
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'pdf'"
-              :src="contentUrl(previewTarget.nodeId, false)"
-              class="h-full min-h-0 flex-1 w-full rounded-xl border border-border/80 bg-white"
-              title="PDF 预览"
-            />
-
-            <div
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'video'"
-              class="flex flex-1 min-h-0 items-center justify-center rounded-xl bg-black p-2"
-            >
-              <video
-                :src="mediaUrl(previewTarget.nodeId)"
-                preload="metadata"
-                playsinline
-                controls
-                :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
-                class="max-h-full max-w-full rounded-lg"
-              />
-            </div>
-
-            <div
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'audio'"
-              class="my-auto flex flex-col items-center gap-4 rounded-xl border border-border/75 bg-muted/25 px-6 py-12"
-            >
-              <CloudIllustration kind="audio" class="size-20" />
-              <p class="max-w-full truncate text-sm font-medium">{{ previewTarget.name }}</p>
-              <audio
-                :src="mediaUrl(previewTarget.nodeId)"
-                preload="metadata"
-                controls
-                :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
-                class="w-full max-w-md"
-              />
-            </div>
-
-            <div v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'html'" class="flex flex-1 min-h-0 flex-col gap-3">
-              <div class="flex shrink-0 justify-end">
-                <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="HTML 预览模式">
-                  <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'render' ? 'default' : 'ghost'" @click="modalHtmlMode = 'render'">
-                    <Eye :size="13" /> 效果预览
-                  </Button>
-                  <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'source' ? 'default' : 'ghost'" @click="modalHtmlMode = 'source'">
-                    <Code2 :size="13" /> 源码模式
-                  </Button>
-                </div>
-              </div>
-              <p v-if="previewTextLoading" class="my-auto text-center text-xs text-muted-foreground">正在加载…</p>
-              <iframe
-                v-else-if="modalHtmlMode === 'render'"
-                :srcdoc="previewText"
-                sandbox="allow-scripts allow-forms allow-popups"
-                referrerpolicy="no-referrer"
-                title="HTML 渲染预览"
-                class="flex-1 min-h-0 w-full rounded-xl border border-border/80 bg-white"
-              />
-              <pre v-else class="flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6">{{ previewText }}</pre>
-            </div>
-
-            <pre
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'text'"
-              class="flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6"
-            >{{ previewTextLoading ? '正在加载…' : previewText }}</pre>
-
-            <div v-else class="my-auto flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/25 px-6 py-16 text-center">
-              <CloudIllustration kind="unsupported" class="size-20" />
-              <p class="text-sm text-muted-foreground">
-                {{ meta?.allowDownload ? '该文件格式暂不支持在线预览，点击下方按钮即可下载查看。' : '该文件格式暂不支持在线预览，且分享者已关闭下载权限。' }}
-              </p>
-              <Button v-if="meta?.allowDownload && previewTarget.nodeId" size="sm" @click="downloadFile(previewTarget.nodeId)">
-                <Download :size="14" /> 下载文件
+              <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'source' ? 'default' : 'ghost'" @click="modalHtmlMode = 'source'">
+                <Code2 :size="13" /> 源码模式
               </Button>
             </div>
           </div>
-        </template>
-      </DialogContent>
-    </Dialog>
+          <p v-if="previewTextLoading" class="my-auto text-center text-xs text-muted-foreground">正在加载…</p>
+          <iframe
+            v-else-if="modalHtmlMode === 'render'"
+            :srcdoc="previewText"
+            sandbox="allow-scripts allow-forms allow-popups"
+            referrerpolicy="no-referrer"
+            title="HTML 渲染预览"
+            class="flex-1 min-h-0 w-full rounded-xl border border-border/80 bg-white"
+          />
+          <pre v-else class="flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6">{{ previewText }}</pre>
+        </div>
+
+        <div v-else-if="previewKind === 'text'" class="flex flex-1 min-h-0 p-4">
+          <pre class="flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6">{{ previewTextLoading ? '正在加载…' : previewText }}</pre>
+        </div>
+
+        <div v-else class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 p-6 text-center">
+          <CloudIllustration kind="unsupported" class="size-20" />
+          <p class="text-sm text-muted-foreground">
+            {{ meta?.allowDownload ? '该文件格式暂不支持在线预览，点击下方按钮即可下载查看。' : '该文件格式暂不支持在线预览，且分享者已关闭下载权限。' }}
+          </p>
+          <Button v-if="meta?.allowDownload && previewTarget.nodeId" size="sm" @click="downloadFile(previewTarget.nodeId)">
+            <Download :size="14" /> 下载文件
+          </Button>
+        </div>
+      </template>
+    </PreviewModalShell>
   </div>
 </template>
 
