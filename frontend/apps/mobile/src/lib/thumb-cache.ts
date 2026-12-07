@@ -17,10 +17,13 @@ export interface PersistentThumbStore {
 }
 
 export const THUMB_SUPPORTED_EXTS: ReadonlySet<string> = new Set([
-  // 图片
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif',
+  // 图片（含 iOS HEIC/HEIF/ProRAW DNG/相机 RAW/TIFF/JP2）
+  'png', 'jpg', 'jpeg', 'jpe', 'gif', 'webp', 'bmp', 'avif',
+  'heic', 'heif', 'hif', 'heics',
+  'dng', 'raw', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2', 'raf',
+  'tif', 'tiff', 'jp2',
   // 视频抽帧封面
-  'mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'flv', 'ts', 'wmv', 'ogv',
+  'mp4', 'webm', 'mov', 'qt', 'mkv', 'avi', 'm4v', '3gp', '3g2', 'flv', 'ts', 'mts', 'm2ts', 'wmv', 'ogv',
   // 音频内嵌专辑封面
   'mp3', 'flac', 'm4a', 'ogg', 'opus', 'aac', 'wav',
   // 文档与表格

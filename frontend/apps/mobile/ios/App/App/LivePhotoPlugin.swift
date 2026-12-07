@@ -621,9 +621,10 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                         throw Self.failure("找不到照片或视频原件")
                     }
                     let type = UTType(original.uniformTypeIdentifier)
-                    let url = directory.appendingPathComponent("media." + (type?.preferredFilenameExtension ?? "bin"))
+                    let ext = Self.resolveMediaExtension(type: type, originalFilename: original.originalFilename, isVideo: asset.mediaType == .video)
+                    let url = directory.appendingPathComponent("media." + ext)
                     try await export(original, to: url)
-                    var file = resource(url, type?.preferredMIMEType ?? "application/octet-stream")
+                    var file = resource(url, Self.resolveMediaMimeType(type: type, ext: ext, isVideo: asset.mediaType == .video))
                     file["name"] = (original.originalFilename as NSString).lastPathComponent
                     call.resolve(["kind": "file", "sessionId": session, "file": file,
                                   "metadata": self.backupMetadata(asset, filename: original.originalFilename, includeLocation: includeLocation)])
@@ -884,14 +885,61 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         return 0
     }
 
+    static func resolveMediaExtension(type: UTType?, originalFilename: String, isVideo: Bool) -> String {
+        if let preferred = type?.preferredFilenameExtension?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !preferred.isEmpty {
+            return preferred
+        }
+        let origExt = (originalFilename as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !origExt.isEmpty { return origExt }
+        return isVideo ? "mov" : "heic"
+    }
+
+    static func resolveMediaMimeType(type: UTType?, ext: String, isVideo: Bool) -> String {
+        if let preferred = type?.preferredMIMEType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !preferred.isEmpty, preferred != "application/octet-stream" {
+            return preferred
+        }
+        switch ext.lowercased() {
+        case "heic", "heics": return "image/heic"
+        case "heif", "hif": return "image/heif"
+        case "dng": return "image/x-adobe-dng"
+        case "raw": return "image/raw"
+        case "cr2": return "image/x-canon-cr2"
+        case "cr3": return "image/x-canon-cr3"
+        case "nef": return "image/x-nikon-nef"
+        case "arw": return "image/x-sony-arw"
+        case "orf": return "image/x-olympus-orf"
+        case "rw2": return "image/x-panasonic-rw2"
+        case "raf": return "image/x-fuji-raf"
+        case "tif", "tiff": return "image/tiff"
+        case "jp2": return "image/jp2"
+        case "jpg", "jpeg", "jpe": return "image/jpeg"
+        case "png": return "image/png"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "bmp": return "image/bmp"
+        case "avif": return "image/avif"
+        case "mov", "qt": return "video/quicktime"
+        case "mp4": return "video/mp4"
+        case "m4v": return "video/x-m4v"
+        case "3gp": return "video/3gpp"
+        case "3g2": return "video/3gpp2"
+        case "mkv": return "video/x-matroska"
+        case "webm": return "video/webm"
+        case "avi": return "video/x-msvideo"
+        default: return isVideo ? "video/quicktime" : "image/heic"
+        }
+    }
+
     private func describePickedAsset(_ asset: PHAsset, assetId: String) -> [String: Any]? {
         guard let picked = pickPrimaryResources(for: asset) else { return nil }
         let type = UTType(picked.primary.uniformTypeIdentifier)
-        let ext = type?.preferredFilenameExtension ?? (asset.mediaType == .video ? "mov" : "heic")
-        let fallbackName = "Media-\(assetId.prefix(8)).\(ext)"
+        let isVideo = asset.mediaType == .video
         let rawName = picked.primary.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ext = Self.resolveMediaExtension(type: type, originalFilename: rawName, isVideo: isVideo)
+        let fallbackName = "Media-\(assetId.prefix(8)).\(ext)"
         let name = rawName.isEmpty ? fallbackName : rawName
-        let mime = type?.preferredMIMEType ?? (asset.mediaType == .video ? "video/quicktime" : "image/heic")
+        let mime = Self.resolveMediaMimeType(type: type, ext: ext, isVideo: isVideo)
         var size = resourceFileSize(picked.primary)
         if let paired = picked.pairedVideo {
             size += resourceFileSize(paired)
@@ -943,12 +991,13 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                         DispatchQueue.main.async { call.resolve(payload) }
                     } else {
                         let type = UTType(picked.primary.uniformTypeIdentifier)
-                        let ext = type?.preferredFilenameExtension ?? (asset.mediaType == .video ? "mov" : "bin")
+                        let isVideo = asset.mediaType == .video
+                        let rawName = picked.primary.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let ext = Self.resolveMediaExtension(type: type, originalFilename: rawName, isVideo: isVideo)
                         let url = directory.appendingPathComponent("media.\(ext)")
                         try await self.export(picked.primary, to: url)
                         _ = try Self.checkedFile(directory, url.lastPathComponent)
-                        var file = self.resource(url, type?.preferredMIMEType ?? "application/octet-stream")
-                        let rawName = picked.primary.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+                        var file = self.resource(url, Self.resolveMediaMimeType(type: type, ext: ext, isVideo: isVideo))
                         if !rawName.isEmpty {
                             let nsName = rawName as NSString
                             file["name"] = nsName.deletingPathExtension + "." + ext
@@ -2129,11 +2178,12 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     throw NSError(domain: "CloudlaneBackup", code: 1, userInfo: [NSLocalizedDescriptionKey: "找不到原件"])
                 }
                 let type = UTType(original.uniformTypeIdentifier)
-                let ext = type?.preferredFilenameExtension ?? "bin"
+                let isVideo = asset.mediaType == .video
+                let fileName = (original.originalFilename as NSString).lastPathComponent
+                let ext = LivePhotoPlugin.resolveMediaExtension(type: type, originalFilename: fileName, isVideo: isVideo)
                 let url = sessionDir.appendingPathComponent("media." + ext)
                 try await exportResource(original, to: url)
-                let fileName = (original.originalFilename as NSString).lastPathComponent
-                let mime = type?.preferredMIMEType ?? "application/octet-stream"
+                let mime = LivePhotoPlugin.resolveMediaMimeType(type: type, ext: ext, isVideo: isVideo)
                 metadata = buildMetadata(asset, filename: original.originalFilename, includeLocation: config.includeLocation)
                 let (sha, size) = try sha256File(url)
                 state = NativePendingUpload(

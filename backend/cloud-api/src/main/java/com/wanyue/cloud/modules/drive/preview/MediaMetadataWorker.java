@@ -43,7 +43,7 @@ public class MediaMetadataWorker {
                         +"JOIN file_version v ON v.id=n.current_version_id JOIN blob_object b ON b.id=v.blob_id LEFT JOIN media_metadata m ON m.version_id=v.id "
                         +"WHERE n.node_type='FILE' AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL "
                         +"AND NOT EXISTS (SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND (a.hidden=TRUE OR a.deleted_at IS NOT NULL)) "
-                        +"AND (v.mime_type LIKE 'image/%' OR v.mime_type LIKE 'video/%' OR (n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','png','webp','gif','bmp','heic','heif','avif','mp4','mov','mkv','webm','avi','m4v','3gp'))) "
+                        +"AND (v.mime_type LIKE 'image/%' OR v.mime_type LIKE 'video/%' OR (n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','jpe','png','webp','gif','bmp','heic','heif','hif','heics','avif','dng','raw','cr2','cr3','nef','arw','orf','rw2','raf','tif','tiff','jp2','mp4','mov','qt','mkv','webm','avi','m4v','3gp','3g2','mts','m2ts','flv','wmv','ogv'))) "
                         +"AND (m.version_id IS NULL OR (m.metadata_status='PENDING' AND (m.next_retry_at IS NULL OR m.next_retry_at<=UTC_TIMESTAMP(3)))) ORDER BY v.id LIMIT 1");
                 if(rows.isEmpty())return false;
                 var row=rows.get(0);
@@ -52,7 +52,7 @@ public class MediaMetadataWorker {
                 if(type==null)return false;
                 db.update("INSERT IGNORE INTO media_metadata(version_id,node_id,space_id,media_type) VALUES (?,?,?,?)",version,node,space,type);
                 try {
-                    if(((Number)row.get("size_bytes")).longValue()>("IMAGE".equals(type)?Math.min(maxBytes,64L*1024*1024):maxBytes)) {
+                    if(((Number)row.get("size_bytes")).longValue()>("IMAGE".equals(type)?Math.min(maxBytes,150L*1024*1024):maxBytes)) {
                         db.update("UPDATE media_metadata SET metadata_status='TOO_LARGE' WHERE version_id=?",version);return true;
                     }
                     if(drive.isProtectedMedia(space,node))return true;

@@ -18,88 +18,37 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let cover = UIView(frame: window.bounds)
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         cover.backgroundColor = .systemBackground
-        cover.accessibilityLabel = "挽月云盘 隐私保护"
-
-        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        blurView.frame = cover.bounds
-        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        cover.addSubview(blurView)
-
-        let logoContainer = UIView()
-        logoContainer.translatesAutoresizingMaskIntoConstraints = false
-        logoContainer.backgroundColor = .white
-        logoContainer.layer.cornerRadius = 22
-        logoContainer.layer.cornerCurve = .continuous
-        logoContainer.layer.shadowColor = UIColor.black.cgColor
-        logoContainer.layer.shadowOpacity = 0.08
-        logoContainer.layer.shadowRadius = 18
-        logoContainer.layer.shadowOffset = CGSize(width: 0, height: 8)
+        cover.accessibilityLabel = "挽月云盘"
 
         let logoView = UIImageView()
         logoView.translatesAutoresizingMaskIntoConstraints = false
         logoView.contentMode = .scaleAspectFit
-        logoView.layer.cornerRadius = 22
-        logoView.layer.cornerCurve = .continuous
-        logoView.clipsToBounds = true
         if let brandImage = UIImage(named: "BrandLogo") {
             logoView.image = brandImage
         } else {
             logoView.image = UIImage(systemName: "cloud.fill")
             logoView.tintColor = .systemBlue
         }
-        logoContainer.addSubview(logoView)
         NSLayoutConstraint.activate([
-            logoContainer.widthAnchor.constraint(equalToConstant: 88),
-            logoContainer.heightAnchor.constraint(equalToConstant: 88),
-            logoView.topAnchor.constraint(equalTo: logoContainer.topAnchor, constant: 6),
-            logoView.bottomAnchor.constraint(equalTo: logoContainer.bottomAnchor, constant: -6),
-            logoView.leadingAnchor.constraint(equalTo: logoContainer.leadingAnchor, constant: 6),
-            logoView.trailingAnchor.constraint(equalTo: logoContainer.trailingAnchor, constant: -6),
+            logoView.widthAnchor.constraint(equalToConstant: 80),
+            logoView.heightAnchor.constraint(equalToConstant: 80),
         ])
 
         let titleLabel = UILabel()
         titleLabel.text = "挽月云盘"
-        titleLabel.font = .systemFont(ofSize: 21, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 20, weight: .semibold)
         titleLabel.textColor = .label
         titleLabel.textAlignment = .center
 
-        let shieldPill = UIStackView()
-        shieldPill.axis = .horizontal
-        shieldPill.alignment = .center
-        shieldPill.spacing = 6
-        shieldPill.isLayoutMarginsRelativeArrangement = true
-        shieldPill.layoutMargins = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
-        shieldPill.backgroundColor = UIColor.secondarySystemFill.withAlphaComponent(0.75)
-        shieldPill.layer.cornerRadius = 14
-        shieldPill.layer.cornerCurve = .continuous
-
-        let shieldIcon = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
-        shieldIcon.tintColor = .secondaryLabel
-        shieldIcon.contentMode = .scaleAspectFit
-        shieldIcon.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            shieldIcon.widthAnchor.constraint(equalToConstant: 14),
-            shieldIcon.heightAnchor.constraint(equalToConstant: 14),
-        ])
-
-        let shieldLabel = UILabel()
-        shieldLabel.text = "隐私保护中"
-        shieldLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        shieldLabel.textColor = .secondaryLabel
-
-        shieldPill.addArrangedSubview(shieldIcon)
-        shieldPill.addArrangedSubview(shieldLabel)
-
-        let stack = UIStackView(arrangedSubviews: [logoContainer, titleLabel, shieldPill])
+        let stack = UIStackView(arrangedSubviews: [logoView, titleLabel])
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 14
-        stack.setCustomSpacing(10, after: titleLabel)
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         cover.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: cover.centerYAnchor, constant: -16),
+            stack.centerYAnchor.constraint(equalTo: cover.centerYAnchor, constant: -12),
         ])
 
         window.addSubview(cover)

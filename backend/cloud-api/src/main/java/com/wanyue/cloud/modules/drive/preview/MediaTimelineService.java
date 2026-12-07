@@ -10,8 +10,15 @@ import java.util.*;
 
 @Service
 public class MediaTimelineService {
-    private static final Set<String> IMAGE_EXTS = Set.of("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif");
-    private static final Set<String> VIDEO_EXTS = Set.of("mp4", "mov", "mkv", "webm", "avi", "m4v", "3gp");
+    private static final Set<String> IMAGE_EXTS = Set.of(
+            "jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "avif",
+            "heic", "heif", "hif", "heics",
+            "dng", "raw", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
+            "tif", "tiff", "jp2"
+    );
+    private static final Set<String> VIDEO_EXTS = Set.of(
+            "mp4", "mov", "qt", "mkv", "webm", "avi", "m4v", "3gp", "3g2", "mts", "m2ts", "flv", "wmv", "ogv"
+    );
 
     private final JdbcTemplate db;
     public MediaTimelineService(JdbcTemplate db, DriveService drive) {
@@ -85,8 +92,8 @@ public class MediaTimelineService {
         List<Object> args = new ArrayList<>(List.of(user,user));
         if (spaceId != null && spaceId > 0) { from += "AND n.space_id=? "; args.add(spaceId); }
         String detected = "COALESCE(m.media_type,CASE WHEN v.mime_type LIKE 'image/%' THEN 'IMAGE' WHEN v.mime_type LIKE 'video/%' THEN 'VIDEO' "
-                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','png','webp','gif','bmp','heic','heif','avif') THEN 'IMAGE' "
-                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('mp4','mov','mkv','webm','avi','m4v','3gp') THEN 'VIDEO' END)";
+                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','jpe','png','webp','gif','bmp','heic','heif','hif','heics','avif','dng','raw','cr2','cr3','nef','arw','orf','rw2','raf','tif','tiff','jp2') THEN 'IMAGE' "
+                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('mp4','mov','qt','mkv','webm','avi','m4v','3gp','3g2','mts','m2ts','flv','wmv','ogv') THEN 'VIDEO' END)";
         String image = detected + "='IMAGE'";
         String video = detected + "='VIDEO'";
         from += "AND " + ("IMAGE".equals(typeFilter) ? image : "VIDEO".equals(typeFilter) ? video : "(" + image + " OR " + video + ")") + " ";

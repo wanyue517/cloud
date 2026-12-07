@@ -171,19 +171,38 @@ public class LivePhotoService {
         return java.util.Optional.of(new Part(preview, 0, preview.size(), preview.name(), preview.mimeType()));
     }
 
+    private static final long MAX_PREVIEW_IMAGE_BYTES = 150L * 1024 * 1024;
+
+    private static boolean requiresServerImageTranscode(String name, String mimeType) {
+        String lowerName = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        String lowerMime = mimeType == null ? "" : mimeType.toLowerCase(java.util.Locale.ROOT);
+        if (lowerName.matches(".*\\.(hei[cf]|hif|heics|dng|raw|cr2|cr3|nef|arw|orf|rw2|raf|tiff?|jp2)$")) {
+            return true;
+        }
+        return lowerMime.startsWith("image/hei")
+                || lowerMime.equals("image/x-adobe-dng")
+                || lowerMime.equals("image/dng")
+                || lowerMime.equals("image/tiff")
+                || lowerMime.equals("image/jp2")
+                || lowerMime.startsWith("image/x-canon-")
+                || lowerMime.startsWith("image/x-nikon-")
+                || lowerMime.startsWith("image/x-sony-")
+                || lowerMime.equals("image/raw");
+    }
+
     /** A preview never transfers the video trailer of a Motion JPEG to the image decoder. */
     public Part imagePreview(long user, long space, long node, Long version) throws IOException {
         var source = drive.mediaSource(user, space, node, version);
         if (!"IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))
                 && !source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.(svg|ico)$")) throw BizException.notFound("文件不是照片");
-        if (source.size() > 64L * 1024 * 1024) throw BizException.conflict("图片超过 64 MB，请下载后查看");
+        if (source.size() > MAX_PREVIEW_IMAGE_BYTES) throw BizException.conflict("图片超过 150 MB，请下载后查看");
         var poster = posterSource(user, space, node, source.versionId());
         if (poster.isPresent()) {
             var content = poster.get();
             return new Part(content, 0, content.size(), content.name(), content.mimeType());
         }
         var content = drive.materializeMediaSource(source);
-        if (source.name().toLowerCase(java.util.Locale.ROOT).matches(".*\\.hei[cf]$") || source.mimeType().matches("image/hei[cf]")) {
+        if (requiresServerImageTranscode(source.name(), source.mimeType())) {
             var path = thumbnails.getOrGenerate(source.versionId(), content, 2048).orElseThrow(() -> BizException.conflict("此照片暂时无法生成兼容预览，请检查后端图像解码支持"));
             var preview = new DriveModels.Content(path, java.nio.file.Files.size(path), "preview.jpg", "image/jpeg");
             return new Part(preview, 0, preview.size(), preview.name(), preview.mimeType());
