@@ -75,8 +75,8 @@
   opacity: 0.6;
 }
 .viewer-image-stage {
-  padding: calc(76px + var(--safe-top)) max(12px, var(--safe-right)) calc(144px + var(--safe-bottom))
-    max(12px, var(--safe-left));
+  padding: calc(76px + var(--safe-top)) max(0px, var(--safe-right)) calc(144px + var(--safe-bottom))
+    max(0px, var(--safe-left));
 }
 .viewer-video-stage {
   padding: calc(68px + var(--safe-top)) max(0px, var(--safe-right)) calc(76px + var(--safe-bottom))

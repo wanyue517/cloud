@@ -778,6 +778,16 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
           draggable="false"
           @error="onImageElementError(url)"
         />
+      <LivePhotoOverlay
+        v-if="active"
+        :enabled="liveInspectReady"
+        :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
+        :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
+        :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"
+        :load-video-blob="loadLiveVideoBlob"
+        controls-offset="0.5rem"
+        @gesture="(until) => { liveGestureUntil = until; clearSingleTapTimer() }"
+      />
     </div>
 
     <button v-if="active && canViewOriginal && imageUrl && chromeVisible && !errorText"
@@ -786,16 +796,6 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
       @click.stop="loadImage(true)" @touchstart.stop @touchend.stop>
       {{ loading && originalRequested ? '正在加载原图…' : '查看原图' }}
     </button>
-    <LivePhotoOverlay
-      v-if="active"
-      :enabled="liveInspectReady"
-      :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
-      :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
-      :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"
-      :load-video-blob="loadLiveVideoBlob"
-      controls-offset="calc(var(--safe-top) + 4rem)"
-      @gesture="(until) => { liveGestureUntil = until; clearSingleTapTimer() }"
-    />
 
   </div>
 </template>
