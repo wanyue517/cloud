@@ -87,7 +87,7 @@ const tabs = computed<{ key: TaskTab; label: string; count: number }[]>(() => [
   { key: 'active', label: '进行中', count: activeUploadItems.value.length },
   { key: 'completed', label: '已完成', count: completedUploadItems.value.length },
   { key: 'paused', label: '暂停/失败', count: pausedOrFailedUploadItems.value.length },
-  { key: 'server', label: '服务端', count: serverSummary.value.ALL ?? serverTotal.value },
+  { key: 'server', label: '云端记录', count: serverSummary.value.ALL ?? serverTotal.value },
 ])
 
 async function loadServerSessions(append = false) {
@@ -108,7 +108,7 @@ async function loadServerSessions(append = false) {
     serverTotal.value = Number(res.total ?? res.items.length)
     serverSessions.value = append ? [...serverSessions.value, ...(res.items || [])] : (res.items || [])
   } catch (err) {
-    serverError.value = normalizeErrorMessage(err, '加载服务端上传记录失败')
+    serverError.value = normalizeErrorMessage(err, '加载云端上传记录失败')
   } finally {
     serverLoading.value = false
     serverLoadingMore.value = false
@@ -141,7 +141,7 @@ async function cancelServerSession(session: UploadSession) {
   try {
     await showConfirmDialog({
       title: '清理未完成上传',
-      message: `确定取消「${safeTaskName(session)}」的服务端断点记录并释放临时分片吗？`,
+      message: `确定取消「${safeTaskName(session)}」的未完成上传并清理临时文件吗？`,
       confirmButtonText: '确认清理',
       confirmButtonColor: 'var(--destructive)',
     })
@@ -152,7 +152,7 @@ async function cancelServerSession(session: UploadSession) {
   cancellingId.value = session.id
   try {
     await mobileDriveApi.cancelUploadSession(session.id)
-    showToast('已清理服务端上传会话')
+    showToast('已清理该上传记录')
     await loadServerSessions()
   } catch (err) {
     showToast(normalizeErrorMessage(err, '清理失败'))
@@ -171,7 +171,7 @@ function ringDashOffset(percent: number): number {
 }
 
 const sessionLabels: Record<string, string> = {
-  UPLOADING: '上传中', QUEUED: '等待合并', PROCESSING: '合并校验中',
+  UPLOADING: '上传中', QUEUED: '等待处理', PROCESSING: '正在完成处理',
   FAILED: '处理失败', COMPLETED: '已完成', CANCELLED: '已取消', EXPIRED: '已过期',
 }
 
@@ -629,8 +629,8 @@ defineExpose({
       <ErrorState v-else-if="serverError" :message="serverError" @retry="() => loadServerSessions(false)" />
       <EmptyState
         v-else-if="serverSessions.length === 0"
-        title="服务端无上传会话记录"
-        description="当前筛选条件下没有服务端上传会话记录"
+        title="暂无云端上传记录"
+        description="当前筛选条件下没有云端上传记录"
       />
       <div v-else class="m-record-list" :class="props.compact ? 'pb-4' : 'm-page pb-16'">
         <div
@@ -642,10 +642,9 @@ defineExpose({
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(session) }}</p>
             <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words tabular-nums">
               {{ formatBytes(session.sizeBytes ?? session.size ?? 0) }}
-              <template v-if="session.status !== 'COMPLETED'">
-                · {{ session.uploadMode === 'DIRECT' ? `共 ${session.chunkCount} 片 (直传)` : `分片 ${session.receivedCount ?? session.received?.length ?? 0}/${session.chunkCount}` }}
+              <template v-if="session.status !== 'COMPLETED' && session.uploadMode !== 'DIRECT' && session.chunkCount > 0">
+                · {{ Math.min(100, Math.round(((session.receivedCount ?? session.received?.length ?? 0) / session.chunkCount) * 100)) }}%
               </template>
-              <template v-if="session.clientType"> · {{ session.clientType }}</template>
             </p>
             <p
               v-if="session.lastActivityAt || session.createdAt"

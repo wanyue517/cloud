@@ -195,7 +195,7 @@ onBeforeUnmount(closeLocalPreview)
         </div>
 
         <p class="text-xs text-muted-foreground">
-          离线副本保存在应用私有沙箱中，无网飞行模式下可直接打开；私密空间与隐藏文件严格禁止离线缓存。
+          离线文件仅保存在本机应用内，无网环境下可直接查看；私密空间与隐藏文件不支持离线保存。
         </p>
       </section>
 

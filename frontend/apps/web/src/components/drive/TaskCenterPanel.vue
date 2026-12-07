@@ -13,9 +13,10 @@ import {
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { DataPagination } from '@repo/ui/pagination'
+import { Progress } from '@repo/ui/progress'
 import { Separator } from '@repo/ui/separator'
 import { statusLabel, type UploadQueueItem } from '@/lib/upload-queue'
-import { formatTransferEta, formatTransferSpeed } from '@repo/drive-core/format'
+import { formatBytes, formatDateTime, formatTransferEta, formatTransferSpeed } from '@repo/drive-core/format'
 import { request } from '@/utils/request'
 import UploadConflictDialog, { type PcConflictDecision } from './UploadConflictDialog.vue'
 
@@ -129,9 +130,9 @@ watch(
 )
 
 const serverStatusLabels: Record<string, string> = {
-  UPLOADING: '断点续传中',
-  QUEUED: '等待合并',
-  PROCESSING: '合并校验中',
+  UPLOADING: '上传中',
+  QUEUED: '等待处理',
+  PROCESSING: '正在完成处理',
   FAILED: '处理失败',
   COMPLETED: '已完成',
   CANCELLED: '已取消',
@@ -194,22 +195,21 @@ function localProgressBarClass(status: UploadQueueItem['status']): string {
   }
 }
 
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`
+function clientSourceLabel(raw?: string | null): string {
+  switch ((raw || '').toUpperCase()) {
+    case 'IOS':
+    case 'ANDROID':
+      return '手机端'
+    case 'WEB':
+      return '网页端'
+    default:
+      return ''
+  }
 }
 
 function chunkPercent(item: ServerUploadSession): number {
   if (!item.chunkCount) return item.status === 'COMPLETED' ? 100 : 0
   return Math.min(100, Math.round((item.receivedCount / item.chunkCount) * 100))
-}
-
-function formatDateTime(raw?: string | null) {
-  if (!raw) return '—'
-  const date = new Date(raw)
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString('zh-CN')
 }
 
 async function loadServerSessions() {
@@ -225,7 +225,7 @@ async function loadServerSessions() {
     serverSummary.value = res.summary || { ALL: 0, ACTIVE: 0, STALE: 0, COMPLETED: 0, FAILED: 0 }
     serverTotal.value = Number(res.total ?? serverSessions.value.length)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载服务端上传记录失败'
+    error.value = e instanceof Error ? e.message : '加载云端上传记录失败'
   } finally {
     serverLoading.value = false
   }
@@ -242,10 +242,10 @@ async function cancelServerSession(id: string) {
   notice.value = ''
   try {
     await request.delete(`/v1/uploads/${id}`)
-    notice.value = '已取消该上传会话并清理临时分片'
+    notice.value = '已取消该上传任务并清理未完成文件'
     await loadServerSessions()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '取消会话失败'
+    error.value = e instanceof Error ? e.message : '取消任务失败'
   }
 }
 
@@ -257,7 +257,7 @@ onMounted(() => { void loadServerSessions() })
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-xl font-semibold">传输与任务中心</h1>
-        <p class="mt-0.5 text-xs text-muted-foreground">统一管理当前上传队列、实时速率与服务端持久化上传会话。</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">统一查看当前上传进度、传输速度与云端未完成的上传记录。</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <Button v-if="uploading" variant="outline" size="sm" @click="emit('pause-all')">
@@ -336,7 +336,7 @@ onMounted(() => { void loadServerSessions() })
     <!-- 分类切换栏 -->
     <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="任务筛选">
       <Button size="sm" :variant="activeTab === 'all' ? 'default' : 'outline'" @click="activeTab = 'all'">
-        全部队列 ({{ tasks.length }})
+        全部任务 ({{ tasks.length }})
       </Button>
       <Button size="sm" :variant="activeTab === 'active' ? 'default' : 'outline'" @click="activeTab = 'active'">
         进行中 ({{ activeCount }})
@@ -352,7 +352,7 @@ onMounted(() => { void loadServerSessions() })
         :variant="activeTab === 'server' ? 'default' : 'outline'"
         @click="activeTab = 'server'; loadServerSessions()"
       >
-        <ArrowUpDown :size="14" /> 服务端会话记录 ({{ serverSummary.ALL ?? serverTotal }})
+        <ArrowUpDown :size="14" /> 云端上传记录 ({{ serverSummary.ALL ?? serverTotal }})
         <span
           v-if="(serverSummary.STALE || 0) > 0"
           class="ml-1 rounded-full bg-orange-500/20 px-1.5 py-0.2 text-[11px] font-medium text-orange-700 dark:text-orange-300"
@@ -367,7 +367,7 @@ onMounted(() => { void loadServerSessions() })
       <div v-if="!filteredLocalTasks.length" class="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
         <UploadCloud :size="28" class="text-muted-foreground/60" />
         <p class="text-sm font-medium text-foreground">当前分类下暂无本地传输任务</p>
-        <p class="text-xs text-muted-foreground">在文件工作台上传文件后，可在此集中查看速率、进度与断点续传控制。</p>
+        <p class="text-xs text-muted-foreground">上传文件后，可在此查看传输进度、速度，并随时暂停或继续。</p>
       </div>
 
       <template v-else>
@@ -439,19 +439,10 @@ onMounted(() => { void loadServerSessions() })
               </div>
             </div>
 
-            <div
-              role="progressbar"
-              :aria-valuenow="task.percent"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              class="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-            >
-              <div
-                class="h-full rounded-full transition-[width] duration-200"
-                :class="localProgressBarClass(task.status)"
-                :style="{ width: `${Math.min(100, Math.max(0, task.percent))}%` }"
-              />
-            </div>
+            <Progress
+              :model-value="task.percent"
+              :indicator-class="localProgressBarClass(task.status)"
+            />
           </div>
         </div>
 
@@ -510,19 +501,19 @@ onMounted(() => { void loadServerSessions() })
             失败 / 取消 / 过期 ({{ serverSummary.FAILED || 0 }})
           </Button>
         </div>
-        <span class="text-xs text-muted-foreground">超过 15 分钟无活动标记为已中断，超过 2 小时自动过期清理</span>
+        <span class="text-xs text-muted-foreground">长时间未继续的上传记录将自动清理</span>
       </header>
       <Separator />
 
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[860px] text-left text-sm">
+        <table class="w-full min-w-[820px] text-left text-sm">
           <thead class="bg-muted/50 text-xs text-muted-foreground">
             <tr>
               <th class="min-w-[220px] px-4 py-2.5 font-medium">文件名</th>
-              <th class="w-28 min-w-28 whitespace-nowrap px-4 py-2.5 font-medium">大小 / 模式</th>
-              <th class="w-36 min-w-36 whitespace-nowrap px-4 py-2.5 font-medium">分片进度</th>
+              <th class="w-28 min-w-28 whitespace-nowrap px-4 py-2.5 font-medium">文件大小</th>
+              <th class="w-32 min-w-32 whitespace-nowrap px-4 py-2.5 font-medium">上传进度</th>
               <th class="w-32 min-w-32 whitespace-nowrap px-4 py-2.5 font-medium">状态</th>
-              <th class="w-48 min-w-48 whitespace-nowrap px-4 py-2.5 font-medium">创建 / 最后活跃</th>
+              <th class="w-48 min-w-48 whitespace-nowrap px-4 py-2.5 font-medium">上传时间</th>
               <th class="w-32 min-w-32 whitespace-nowrap px-4 py-2.5 text-right font-medium">操作</th>
             </tr>
           </thead>
@@ -531,7 +522,7 @@ onMounted(() => { void loadServerSessions() })
               <td colspan="6" class="px-4 py-10 text-center text-xs text-muted-foreground">加载中…</td>
             </tr>
             <tr v-else-if="!serverSessions.length" class="border-t border-border">
-              <td colspan="6" class="px-4 py-10 text-center text-xs text-muted-foreground">当前筛选条件下暂无服务端上传会话记录</td>
+              <td colspan="6" class="px-4 py-10 text-center text-xs text-muted-foreground">当前筛选条件下暂无云端上传记录</td>
             </tr>
             <tr
               v-for="item in serverSessions"
@@ -551,19 +542,20 @@ onMounted(() => { void loadServerSessions() })
               </td>
               <td class="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground tabular-nums">
                 <div>{{ formatBytes(item.sizeBytes) }}</div>
-                <div class="mt-0.5 text-[11px] text-muted-foreground/80">
-                  {{ item.uploadMode === 'DIRECT' ? '对象直传' : '中转' }}
-                  <template v-if="item.clientType"> · {{ item.clientType }}</template>
+                <div v-if="clientSourceLabel(item.clientType)" class="mt-0.5 text-[11px] text-muted-foreground/80">
+                  {{ clientSourceLabel(item.clientType) }}
                 </div>
               </td>
               <td class="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground tabular-nums">
-                <template v-if="item.uploadMode === 'DIRECT' && item.status !== 'COMPLETED'">
-                  <span>共 {{ item.chunkCount }} 片 (直传)</span>
+                <template v-if="item.status === 'COMPLETED'">
+                  <span>100%</span>
                 </template>
-                <div v-else class="flex items-center gap-2">
-                  <span>{{ item.receivedCount }} / {{ item.chunkCount }} 片</span>
-                  <span class="text-[11px] text-muted-foreground/80">({{ chunkPercent(item) }}%)</span>
-                </div>
+                <template v-else-if="item.uploadMode === 'DIRECT'">
+                  <span>{{ item.isStale ? '已中断' : '上传中' }}</span>
+                </template>
+                <template v-else>
+                  <span>{{ chunkPercent(item) }}%</span>
+                </template>
               </td>
               <td class="whitespace-nowrap px-4 py-3">
                 <span
@@ -575,8 +567,8 @@ onMounted(() => { void loadServerSessions() })
               </td>
               <td class="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground tabular-nums">
                 <div>{{ formatDateTime(item.createdAt) }}</div>
-                <div v-if="item.lastActivityAt" class="mt-0.5 text-[11px] text-muted-foreground/75">
-                  活跃 {{ formatDateTime(item.lastActivityAt) }}
+                <div v-if="item.lastActivityAt && item.status === 'UPLOADING'" class="mt-0.5 text-[11px] text-muted-foreground/75">
+                  最近更新 {{ formatDateTime(item.lastActivityAt) }}
                 </div>
               </td>
               <td class="whitespace-nowrap px-4 py-3 text-right">

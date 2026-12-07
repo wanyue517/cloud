@@ -347,21 +347,25 @@ async function loadImage(original = false) {
     // Cache authorization is separate from bytes. Never treat a cached blob
     // as proof that a previously shared/hidden resource is still accessible.
     let allowed = false
+    let offlineCacheHit = false
     if (screenKey && originalKey) {
       try { allowed = await mobileDriveApi.imageCacheAllowed(node, version, abort.signal) }
       catch (err) {
         if (stale()) return
         if (err instanceof RequestError && [401, 403, 404].some(status => status === err.httpStatus || status === err.code)) throw err
-        // If authorization cannot be revalidated, fetch a fresh resource instead.
+        // 网络不可用时保留本地已缓存的非私密图片，允许离线查看
+        if (displayedQuality === 'screen' || displayedQuality === 'original') {
+          offlineCacheHit = true
+        }
       }
       if (stale()) return
-      if (!allowed) {
+      if (!allowed && !offlineCacheHit) {
         imagePreviewCache.remove(screenKey)
         originalImageCache.remove(originalKey)
         if (displayedQuality === 'screen' || displayedQuality === 'original') revokeCurrentUrl()
       }
     }
-    if (allowed && (displayedQuality === 'original' || !original && displayedQuality === 'screen')) {
+    if (offlineCacheHit || (allowed && (displayedQuality === 'original' || !original && displayedQuality === 'screen'))) {
       liveInspectReady.value = true
       if (!props.versionId) void prefetchNeighbors()
       return

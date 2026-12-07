@@ -34,7 +34,7 @@ public class DirectUploadService {
     }
 
     private void writable(Map<String, Object> row) {
-        if (!"DIRECT".equals(row.get("upload_mode"))) throw BizException.conflict("此任务使用后端中转");
+        if (!"DIRECT".equals(row.get("upload_mode"))) throw BizException.conflict("当前上传方式不匹配，请重试");
         if (!Set.of("UPLOADING", "FAILED").contains(row.get("status"))) throw BizException.conflict("上传任务当前不可写入");
     }
 
@@ -43,7 +43,7 @@ public class DirectUploadService {
         var row = owned(user, id, true);
         writable(row);
         var profile = storage.getProfile(number(row, "storage_profile_id"));
-        if (!"S3".equals(profile.provider())) throw BizException.conflict("存储实例不再支持直传");
+        if (!"S3".equals(profile.provider())) throw BizException.conflict("当前存储暂不支持该上传方式，请重试");
         String secret = cipher.decrypt(profile.secretCipher());
         String key = (String) row.get("direct_key");
         String uploadId = (String) row.get("direct_upload_id");
@@ -81,7 +81,7 @@ public class DirectUploadService {
         var row = owned(user, id, false);
         writable(row);
         if (index < 0 || index >= number(row, "chunk_count")) throw BizException.conflict("分片编号无效");
-        if (row.get("direct_upload_id") == null) throw BizException.conflict("请先初始化直传任务");
+        if (row.get("direct_upload_id") == null) throw BizException.conflict("上传任务尚未就绪，请重试");
         var profile = storage.getProfile(number(row, "storage_profile_id"));
         String url = s3.presignPart(profile, cipher.decrypt(profile.secretCipher()), (String) row.get("direct_key"),
                 (String) row.get("direct_upload_id"), index + 1, (int) number(row, "direct_url_ttl"));
@@ -100,22 +100,22 @@ public class DirectUploadService {
         String secret = cipher.decrypt(profile.secretCipher());
         String key = (String) row.get("direct_key");
         String uploadId = (String) row.get("direct_upload_id");
-        if (key == null || uploadId == null) throw BizException.conflict("直传任务尚未初始化");
+        if (key == null || uploadId == null) throw BizException.conflict("上传任务尚未就绪，请重试");
         drive.checkUploadPolicy((String) row.get("name"), number(row, "size_bytes"));
-        if (profile.maxFileBytes() != null && number(row, "size_bytes") > profile.maxFileBytes()) throw BizException.conflict("文件超过存储实例大小限制");
+        if (profile.maxFileBytes() != null && number(row, "size_bytes") > profile.maxFileBytes()) throw BizException.conflict("文件大小超出存储上限");
         try {
             var parts = new ArrayList<>(s3.listParts(profile, secret, key, uploadId));
             parts.sort(Comparator.comparingInt(S3StorageProvider.RemotePart::number));
-            if (parts.size() != number(row, "chunk_count")) throw BizException.conflict("直传分片不完整，请继续上传");
+            if (parts.size() != number(row, "chunk_count")) throw BizException.conflict("文件尚未上传完整，请继续上传");
             for (int i = 0; i < parts.size(); i++) {
-                if (parts.get(i).number() != i + 1 || parts.get(i).size() != partSize(row, i)) throw BizException.conflict("直传分片大小或编号不匹配");
+                if (parts.get(i).number() != i + 1 || parts.get(i).size() != partSize(row, i)) throw BizException.conflict("上传内容校验不一致，请重新上传");
             }
             s3.completeMultipart(profile, secret, key, uploadId, parts);
         } catch (S3StorageProvider.S3ResponseException e) {
             // Completion may have succeeded before a crash or a lost response. HEAD makes retry idempotent.
             if (e.status != 404) throw e;
         }
-        if (s3.headObjectSize(profile, secret, key) != number(row, "size_bytes")) throw BizException.conflict("直传文件大小不匹配");
+        if (s3.headObjectSize(profile, secret, key) != number(row, "size_bytes")) throw BizException.conflict("上传文件大小校验不一致，请重试");
         // Only backup uploads require verified content hashes. Never treat a client claim or multipart ETag as proof.
         String sha = null;
         if (row.get("backup_conflict") != null) {
@@ -132,7 +132,7 @@ public class DirectUploadService {
             }
             sha = HexFormat.of().formatHex(digest.digest());
             if (read != size || row.get("completion_sha256") != null && !sha.equalsIgnoreCase(row.get("completion_sha256").toString()))
-                throw BizException.conflict("备份文件 SHA-256 校验失败");
+                throw BizException.conflict("备份文件内容校验失败，请重试");
         }
         return new DriveService.PreparedUpload(profileId, new StorageProvider.StoredObject(key, number(row, "size_bytes"), sha), true);
     }
@@ -149,7 +149,7 @@ public class DirectUploadService {
     public void fallback(long user, long id, int chunkSize) throws IOException {
         var row = owned(user, id, true);
         writable(row);
-        if (!enabled(row.get("direct_fallback"))) throw BizException.conflict("管理员未允许直传失败回退");
+        if (!enabled(row.get("direct_fallback"))) throw BizException.conflict("当前不允许自动切换上传线路，请稍后重试");
         abort(row);
         long count = Math.max(1, (number(row, "size_bytes") + chunkSize - 1) / chunkSize);
         db.update("UPDATE upload_session SET upload_mode='PROXY',status='UPLOADING',chunk_size=?,chunk_count=?,direct_key=NULL,direct_upload_id=NULL,completion_error=NULL WHERE id=?", chunkSize, count, id);

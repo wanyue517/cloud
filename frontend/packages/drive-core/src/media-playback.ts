@@ -130,7 +130,7 @@ export function createMediaPlaybackSession(deps: {
       await load()
       return
     }
-    fail(reason === 'media' ? '视频加载或解码失败，请重试；也可尝试兼容转码或下载原件' : '视频数据长时间未到达，请检查网络或存储连接后重试', reason)
+    fail(reason === 'media' ? '视频暂时无法播放，请重试、切换兼容模式或下载原件观看' : '视频加载超时，请检查网络后重试', reason)
   }
 
   return {
@@ -228,7 +228,7 @@ export const COMPLETE_VIDEO_FALLBACK_MAX_BYTES = 200 * 1024 * 1024
 export function canUseCompleteVideoFallback(size: number | null | undefined): boolean {
   return typeof size === 'number' && Number.isFinite(size) && size > 0 && size <= COMPLETE_VIDEO_FALLBACK_MAX_BYTES
 }
-export const COMPLETE_VIDEO_FALLBACK_MESSAGE = '流式兼容播放暂不可用。为避免长时间下载和转码，大文件或未知大小的历史版本不会生成完整 MP4，请重试原件、流式兼容播放或下载原件。'
+export const COMPLETE_VIDEO_FALLBACK_MESSAGE = '兼容播放暂不可用。该视频体积较大，暂不支持在线转换播放，请尝试播放原件或下载后观看。'
 
 /** An unspecified player error is not enough to conclude that decoding failed. */
 export function classifyMediaFailure(code?: number): 'media' | 'network' {

@@ -100,7 +100,7 @@ async function copyLink() {
     <DialogContent>
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2"><Link2 :size="18" /> 创建公开分享链接</DialogTitle>
-        <DialogDescription>为「{{ node.name }}」生成受控公开访问链接，令牌仅展示一次且服务端仅存摘要。</DialogDescription>
+        <DialogDescription>为「{{ node.name }}」生成公开访问链接，可设置有效期、提取码与下载权限。</DialogDescription>
       </DialogHeader>
 
       <div v-if="created" class="space-y-4">

@@ -223,7 +223,7 @@ async function loadPdf() {
       if (seq !== loadSeq) return
 
       if (ticket?.streamUrl) {
-        loadingHint.value = '正在按需流式加载首页…'
+        loadingHint.value = '正在加载文档首页…'
         loadingTask = pdfjsLib.getDocument({
           url: ticket.streamUrl,
           rangeChunkSize: 131_072, // 128 KB Range 分片
@@ -520,10 +520,10 @@ function stepMatch(delta: number) {
           v-for="p in pageNumbers"
           :key="p"
           :ref="el => setPageEl(p, el)"
-          class="mx-auto flex flex-col items-center rounded-lg bg-white shadow-xs overflow-hidden min-h-[240px] justify-center"
+          class="mx-auto flex flex-col items-center rounded-lg bg-white shadow-xs overflow-x-auto max-w-full min-h-[240px] justify-center"
           :class="matchedPages.includes(p) ? 'ring-2 ring-amber-400' : ''"
         >
-          <canvas :ref="el => setCanvasEl(p, el)" class="block max-w-full" />
+          <canvas :ref="el => setCanvasEl(p, el)" class="block shrink-0" />
         </div>
       </template>
     </div>

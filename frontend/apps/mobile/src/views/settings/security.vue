@@ -66,8 +66,8 @@ function updateLockPref(key: 'biometricVaultEnabled' | 'appStartupLockEnabled' |
   if (key === 'biometricVaultEnabled') {
     lockPrefs.biometricVaultOptOut = !val
     saveSecurityLockPrefs({ biometricVaultEnabled: val, biometricVaultOptOut: !val })
-    if (val) toast.success('已开启，下一次密码解锁时自动授权面容凭证')
-    else void revokeVaultEnrollment().then(() => toast.success('已关闭面容解锁')).catch(() => toast.error('撤销凭证未完全成功，请检查网络'))
+    if (val) toast.success('已开启，下一次密码解锁后即可使用面容解锁')
+    else void revokeVaultEnrollment().then(() => toast.success('已关闭面容解锁')).catch(() => toast.error('关闭未完全成功，请检查网络'))
   } else {
     saveSecurityLockPrefs({ [key]: val })
     toast.success('安全锁设置已保存')
@@ -193,7 +193,7 @@ async function handleChangePassword() {
     pwdForm.newPassword = ''
     pwdForm.confirmPassword = ''
     passwordOpen.value = false
-    toast.success('密码修改成功，旧设备会话已失效')
+    toast.success('密码修改成功，其他设备已自动退出登录')
     await loadSessions()
   } catch (err) {
     toast.error(normalizeErrorMessage(err, '修改密码失败'))
@@ -253,7 +253,7 @@ function clientBadge(clientType: string): string {
         <div class="flex items-center justify-between gap-3 py-1">
           <div class="min-w-0">
             <p class="text-sm font-medium text-foreground">后台隐私保护</p>
-            <p class="text-xs text-muted-foreground">切换后台时使用原生不透明遮罩；旧版 Android 开启后也会限制截图。</p>
+            <p class="text-xs text-muted-foreground">切换到后台时自动隐藏界面内容，防止他人窥屏。</p>
           </div>
           <IosSwitch
             :model-value="lockPrefs.backgroundBlurEnabled"
@@ -297,7 +297,7 @@ function clientBadge(clientType: string): string {
       <section class="m-panel space-y-3.5">
         <div class="flex items-center gap-2">
           <Clock :size="16" class="text-primary" />
-          <h2 class="text-sm font-semibold text-foreground">私密空间锁定策略</h2>
+          <h2 class="text-sm font-semibold text-foreground">私密空间保护</h2>
         </div>
 
         <div class="flex items-center justify-between gap-3 py-1">
@@ -359,7 +359,7 @@ function clientBadge(clientType: string): string {
           </button>
         </div>
       </section>
-      <p class="m-page-description">管理密码与登录设备，及时下线不再使用的会话。</p>
+      <p class="m-page-description">管理密码与登录设备，及时下线不再使用的设备。</p>
     </div>
     <BottomSheet
       v-model:open="vaultPwdOpen"
@@ -508,7 +508,7 @@ function clientBadge(clientType: string): string {
         </div>
 
         <DirectoryLoading v-if="sessionsLoading && sessions.length === 0" label="正在加载设备" />
-        <EmptyState v-else-if="sessions.length === 0" title="暂无活跃会话" />
+        <EmptyState v-else-if="sessions.length === 0" title="暂无已登录设备" />
 
         <div v-else class="space-y-2.5">
           <div

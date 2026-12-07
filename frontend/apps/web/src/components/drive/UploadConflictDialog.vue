@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { File as FileIcon, Folder, Loader2 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
+import { Checkbox } from '@repo/ui/checkbox'
+import { formatBytes } from '@repo/drive-core/format'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { drive, type DriveNode } from '@/api/drive'
 import type { UploadQueueItem } from '@/lib/upload-queue'
@@ -26,13 +28,6 @@ const remoteError = ref('')
 const localPreviewUrl = ref('')
 const applyToAll = ref(false)
 let loadSeq = 0
-
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const idx = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** idx).toFixed(idx ? 1 : 0)} ${units[idx]}`
-}
 
 function cleanupUrls() {
   if (remoteThumbUrl.value) {
@@ -164,7 +159,7 @@ function choose(decision: PcConflictDecision) {
           class="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 cursor-pointer select-none"
         >
           <span class="text-xs font-medium text-foreground">为所有 {{ totalConflicts }} 个同名冲突项目执行此决定</span>
-          <input v-model="applyToAll" type="checkbox" class="h-4 w-4 rounded border-border accent-primary" />
+          <Checkbox :model-value="applyToAll" @update:model-value="v => { applyToAll = Boolean(v) }" />
         </label>
 
         <div class="flex flex-wrap justify-end gap-2 pt-1">

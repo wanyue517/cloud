@@ -197,7 +197,7 @@ const categoryRows = computed(() => [
   {
     key: 'temp' as CacheRowKey,
     label: '临时缓存',
-    desc: '上传文件、相册导入、备份分片、下载导出与系统临时产生的残留文件',
+    desc: '上传文件、相册导入、自动备份与下载过程中产生的临时文件',
     bytes: tempStats.value.bytes,
     count: tempStats.value.count,
     colorClass: 'bg-amber-500',
@@ -385,7 +385,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p class="px-1 text-[11px] text-muted-foreground leading-relaxed">
-          私密空间与隐藏文件绝不写入本地持久化缓存；退出登录时会自动清空全部缓存。
+          私密空间与隐藏文件不会保存到本地缓存；退出登录时会自动清空全部缓存。
         </p>
       </section>
     </div>

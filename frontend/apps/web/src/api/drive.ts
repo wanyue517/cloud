@@ -226,7 +226,7 @@ export async function uploadFile(
         }
         progress(Math.min(99, Math.round((index + 1) / totalChunks * 100)))
       }
-      progress(99, '正在合并与校验')
+      progress(99, '正在完成处理')
       fileId = await waitForUploadCompletion({
         initial: upload,
         signal,

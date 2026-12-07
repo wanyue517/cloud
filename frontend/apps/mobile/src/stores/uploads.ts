@@ -868,8 +868,12 @@ export async function resolveUploadConflict(
         skippedLocked++
         continue
       }
-      manualConflictOverrides.set(item.file, decision)
-      queue.resume(item.id)
+      if (isAlbumTaskId(item.id)) {
+        resumeUploadTask(item.id)
+      } else {
+        manualConflictOverrides.set(item.file, decision)
+        queue.resume(item.id)
+      }
       resumed++
     }
   } else {
@@ -880,6 +884,9 @@ export async function resolveUploadConflict(
     }
     if (isNativeTaskId(item.id)) {
       await resumeNativeManualUpload(item.id, getPrivateSpaceToken(item.spaceId), decision).catch(() => {})
+      resumed = 1
+    } else if (isAlbumTaskId(item.id)) {
+      resumeUploadTask(item.id)
       resumed = 1
     } else {
       manualConflictOverrides.set(item.file, decision)

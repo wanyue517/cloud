@@ -28,7 +28,7 @@ const saving = ref(false)
 const testResult = ref<{ ok: boolean; text: string } | null>(null)
 const platformLabel = isNativeApp()
   ? `${getDefaultDeviceName()} (${getNativePlatform().toUpperCase()})`
-  : 'Web H5 / PWA'
+  : '浏览器网页版'
 
 async function handleTestConnection() {
   testResult.value = null
@@ -77,7 +77,7 @@ async function handleSave() {
     await syncServerOriginToNative(normalized)
     setApiBaseUrl(buildApiBaseUrl(normalized))
     serverInput.value = normalized
-    showToast(normalized ? `已切换到 ${normalized}` : '已恢复默认同源地址')
+    showToast(normalized ? `已切换到 ${normalized}` : '已恢复默认服务器地址')
     if (normalized !== previous) window.location.replace(router.resolve('/auth/login').href)
     else router.back()
   } catch (err) {
@@ -106,11 +106,11 @@ async function handleReset() {
         </div>
 
         <p class="text-xs text-muted-foreground leading-relaxed">
-          输入您自托管部署的 挽月云盘 域名或局域网 IP（支持 HTTP 与 HTTPS）。Web H5 留空则默认连接当前同源服务。
+          输入您部署的挽月云盘域名或局域网地址（支持 http:// 与 https://）。浏览器访问时留空将自动连接当前网址。
         </p>
 
         <div class="space-y-1.5">
-          <label class="block text-xs font-medium text-foreground">服务器地址（Origin）</label>
+          <label class="block text-xs font-medium text-foreground">服务器地址</label>
           <div class="relative">
             <Globe :size="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -170,7 +170,7 @@ async function handleReset() {
           @click="handleReset"
         >
           <RotateCcw :size="13" />
-          <span>恢复默认同源地址</span>
+          <span>恢复默认地址</span>
         </button>
       </section>
     </div>

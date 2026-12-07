@@ -134,7 +134,7 @@ export async function waitForUploadCompletion(deps: {
     if (deps.signal?.aborted) throw new Error('已停止等待上传处理')
     if (state.status === 'SKIPPED' && deps.allowSkipped) return ''
     if (state.status === 'COMPLETED') {
-      if (!state.fileId) throw new Error('上传已完成，但缺少文件标识')
+      if (!state.fileId) throw new Error('上传已完成，但获取文件信息失败，请刷新列表查看')
       return state.fileId
     }
     if (state.status === 'FAILED') throw new Error(state.errorMessage || '文件处理失败，请重试')
@@ -209,7 +209,7 @@ export function createUploadQueue(
       const totalBytes = next.file?.size || 0
       const loadedBytes = Math.round((Math.max(0, Math.min(100, percent)) / 100) * totalBytes)
       next.loadedBytes = loadedBytes
-      if (percent >= 100 || (next.message && next.message.includes('合并'))) {
+      if (percent >= 100 || (next.message && (next.message.includes('合并') || next.message.includes('完成处理')))) {
         next.speedBps = 0
         next.etaSeconds = null
       } else if (totalBytes > 0) {
@@ -283,7 +283,7 @@ export function createUploadQueue(
       if (!item) return
       if (item.status === 'uploading' || item.status === 'queued') {
         item.status = 'paused'
-        item.message = item.message === '正在合并与校验' ? '已停止等待，服务器仍在处理，可点击继续查看' : '已暂停，可点击继续续传'
+        item.message = (item.message === '正在完成处理' || item.message === '正在合并与校验') ? '已停止等待，云端仍在处理，可点击继续查看' : '已暂停，可点击继续上传'
         controllers.get(id)?.abort('paused')
         notify()
       }
@@ -316,7 +316,7 @@ export function createUploadQueue(
       for (const item of items) {
         if (item.status === 'uploading' || item.status === 'queued') {
           item.status = 'paused'
-          item.message = item.message === '正在合并与校验' ? '已停止等待，服务器仍在处理，可点击继续查看' : '已暂停，可点击继续续传'
+          item.message = (item.message === '正在完成处理' || item.message === '正在合并与校验') ? '已停止等待，云端仍在处理，可点击继续查看' : '已暂停，可点击继续上传'
           controllers.get(item.id)?.abort('paused')
         }
       }

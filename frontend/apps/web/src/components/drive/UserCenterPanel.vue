@@ -17,6 +17,7 @@ import { toast } from '@repo/ui/toast'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { accentColors, theme, type ColorMode, type LayoutStyle } from '@repo/ui/theme'
 import { clearPrivateSpaceToken, hasVaultToken, request, RequestError, setVaultToken } from '@/utils/request'
+import { formatBytes } from '@repo/drive-core/format'
 import { drive, type DriveNode, type Space } from '@/api/drive'
 import { opsApi, type PrivateNodeItem, type PrivateSpaceItem } from '@/api/ops'
 
@@ -117,7 +118,7 @@ async function onAvatarSelected(event: Event) {
     await request.put('/v1/me', { displayName: displayName.value || props.profile.displayName, avatarUrl: uploaded.url })
     const me = await request.get<UserProfile>('/v1/me')
     emit('profile-updated', me)
-    feedback.value = '头像已上传至当前存储方案并保存'
+    feedback.value = '头像已上传并保存'
   } catch (e) {
     error.value = e instanceof Error ? e.message : '上传头像失败'
   } finally {
@@ -163,7 +164,7 @@ async function saveVersionPolicy() {
     systemMaxVersions.value = res.systemMaxVersions
     feedback.value = `个人历史版本保留上限已更新为 ${res.maxVersions} 个`
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存版本策略失败'
+    error.value = e instanceof Error ? e.message : '保存版本设置失败'
   } finally {
     versionPolicySaving.value = false
   }
@@ -175,13 +176,6 @@ const quotaPercent = computed(() => {
   if (!quota) return 0
   return Math.min(100, Math.round((used / quota) * 1000) / 10)
 })
-
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
-}
 
 async function changePassword() {
   if (passwordSaving.value) return
@@ -204,7 +198,7 @@ async function changePassword() {
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
-    feedback.value = '登录密码已修改，其他设备会话已自动失效。'
+    feedback.value = '登录密码已修改，其他设备已自动退出登录。'
   } catch (e) {
     error.value = e instanceof Error ? e.message : '修改密码失败'
   } finally {
@@ -253,7 +247,7 @@ async function loadSessions() {
 async function revokeSession(id: string) {
   const ok = await confirm({
     title: '下线登录设备',
-    description: '确定强制下线该设备会话吗？该设备需要重新登录才能访问网盘。',
+    description: '确定要让该设备退出登录吗？退出后该设备需重新登录才能访问网盘。',
     confirmText: '确认下线',
     variant: 'destructive',
   })
@@ -264,7 +258,7 @@ async function revokeSession(id: string) {
   try {
     await request.delete(`/v1/auth/sessions/${id}`)
     sessions.value = sessions.value.filter(item => item.id !== id)
-    toast.success('已下线指定设备会话')
+    toast.success('已让该设备退出登录')
   } catch (e) {
     const msg = e instanceof Error ? e.message : '下线设备失败'
     error.value = msg
@@ -725,7 +719,7 @@ onMounted(() => {
         <div class="settings-card-icon"><Shield :size="18" /></div>
         <div class="flex-1">
           <h2>账户与安全</h2>
-          <p>查看当前账号的所有活跃登录设备与刷新会话，发现异常可立即下线。</p>
+          <p>查看当前账号的所有已登录设备，发现异常可立即强制下线。</p>
         </div>
         <Button variant="outline" size="sm" :disabled="sessionsLoading" @click="loadSessions">
           <RefreshCw :size="14" :class="{ 'animate-spin': sessionsLoading }" /> 刷新
@@ -735,7 +729,7 @@ onMounted(() => {
       <Separator />
 
       <div v-if="sessionsLoading" class="settings-empty">正在加载活跃设备列表…</div>
-      <div v-else-if="!sessions.length" class="settings-empty">当前没有记录到其他活跃会话。</div>
+      <div v-else-if="!sessions.length" class="settings-empty">当前没有其他已登录设备。</div>
       <div v-else class="session-list">
         <div v-for="item in sessions" :key="item.id" class="session-row">
           <div class="session-icon"><Laptop :size="18" /></div>
@@ -780,7 +774,7 @@ onMounted(() => {
       <div class="settings-danger-row">
         <div>
           <strong>退出当前账号</strong>
-          <p>将立即撤销当前浏览器的登录凭证并返回登录页。</p>
+          <p>退出当前浏览器的登录状态并返回登录页。</p>
         </div>
         <Button variant="outline" class="text-destructive" @click="emit('logout')">
           <LogOut :size="15" /> 退出登录
@@ -884,7 +878,7 @@ onMounted(() => {
         <div class="settings-card-icon"><SlidersHorizontal :size="18" /></div>
         <div>
           <h2>文件工作台偏好</h2>
-          <p>调整文件列表的默认展示方式、排序规则与历史版本保留策略。</p>
+          <p>调整文件列表的默认展示方式、排序规则与历史版本保留数量。</p>
         </div>
       </header>
 

@@ -190,9 +190,9 @@ const CATEGORY_LABELS: Record<string, string> = {
 }
 const SETTINGS_NAV: { key: SettingsSection; label: string; description: string }[] = [
   { key: 'profile', label: '个人资料', description: '昵称、头像与基础信息' },
-  { key: 'security', label: '账户与安全', description: '活跃登录设备与会话管理' },
+  { key: 'security', label: '账户与安全', description: '登录设备与密码管理' },
   { key: 'appearance', label: '显示与外观', description: '主题模式、强调色与密度' },
-  { key: 'files', label: '文件偏好', description: '默认视图、排序与版本策略' },
+  { key: 'files', label: '文件偏好', description: '默认视图、排序与历史版本' },
   { key: 'private', label: '私密设置', description: '需密码进入，管理私密空间与文件' },
   { key: 'trash', label: '回收站', description: '恢复或彻底清理已删除资源' },
 ]
@@ -2085,19 +2085,17 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
               <File v-else :size="20" class="shrink-0 text-primary" />
               <span>{{ detailNode.name }}</span>
             </DialogTitle>
-            <DialogDescription>文件与文件夹元信息详情</DialogDescription>
+            <DialogDescription>文件与文件夹详细信息</DialogDescription>
           </DialogHeader>
           <dl class="grid grid-cols-[88px_1fr] gap-y-2.5 rounded-lg bg-muted/40 p-4 text-sm">
             <dt class="text-muted-foreground">类型</dt>
             <dd>{{ detailNode.nodeType === 'FOLDER' ? '文件夹' : detailNode.mimeType || '文件' }}</dd>
             <dt class="text-muted-foreground">大小</dt>
             <dd>{{ detailNode.nodeType === 'FOLDER' ? '—' : size(detailNode.size) }}</dd>
-            <dt class="text-muted-foreground">修订版本</dt>
-            <dd>r{{ detailNode.revision }}</dd>
+            <dt class="text-muted-foreground">版本</dt>
+            <dd>第 {{ detailNode.revision }} 版</dd>
             <dt class="text-muted-foreground">更新时间</dt>
             <dd>{{ new Date(detailNode.updatedAt).toLocaleString('zh-CN') }}</dd>
-            <dt class="text-muted-foreground">节点 ID</dt>
-            <dd class="font-mono text-xs text-muted-foreground">{{ detailNode.id }}</dd>
           </dl>
           <DialogFooter>
             <Button v-if="detailNode.nodeType === 'FILE'" variant="outline" @click="previewDetailNode">
@@ -2250,7 +2248,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
       <DialogContent>
         <DialogHeader>
           <DialogTitle>解锁私密空间</DialogTitle>
-          <DialogDescription>私密空间受二次密码验证保护，请输入当前账号登录密码解锁短期会话。</DialogDescription>
+          <DialogDescription>私密空间受密码保护，请输入当前账号登录密码以解锁访问。</DialogDescription>
         </DialogHeader>
         <form class="space-y-4 mt-2" @submit.prevent="submitPrivateUnlock">
           <label class="block space-y-1.5 text-sm">
