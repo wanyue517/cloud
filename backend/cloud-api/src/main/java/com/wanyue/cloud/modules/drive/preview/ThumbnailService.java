@@ -256,7 +256,7 @@ public class ThumbnailService {
     private Optional<Path> generate(String fileName, Path localPath, String input, Path cached, int width) {
         String ext = extensionOf(fileName);
         if (IMAGE_EXTS.contains(ext)) {
-            return localPath == null ? Optional.empty() : generateImageThumb(localPath, cached, width, ext);
+            return localPath == null ? Optional.empty() : generateImageThumb(localPath, cached, width);
         }
         if (VIDEO_EXTS.contains(ext)) {
             return generateVideoPoster(input, cached, width);
@@ -289,15 +289,12 @@ public class ThumbnailService {
     }
 
     Optional<Path> generateImageThumb(Path src, Path target, int maxWidth) {
-        return generateImageThumb(src, target, maxWidth, extensionOf(src.getFileName().toString()));
-    }
-
-    Optional<Path> generateImageThumb(Path src, Path target, int maxWidth, String ext) {
-        if (RAW_IMAGE_EXTS.contains(ext)) {
+        String ext = src.getFileName() == null ? "" : extensionOf(src.getFileName().toString());
+        if (RAW_IMAGE_EXTS.contains(ext) || isTiffOrRawContainer(src)) {
             Optional<Path> rawPreview = generateRawPreview(src, target, maxWidth);
             if (rawPreview.isPresent()) return rawPreview;
         }
-        if (HEIF_IMAGE_EXTS.contains(ext)) {
+        if (HEIF_IMAGE_EXTS.contains(ext) || isHeifContainer(src)) {
             Optional<Path> heifPreview = generateHeifPreview(src, target, maxWidth);
             if (heifPreview.isPresent()) return heifPreview;
         }
@@ -305,11 +302,7 @@ public class ThumbnailService {
             if (input == null) return Optional.empty();
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) {
-                // ImageIO 不原生支持 webp / heic / avif 等格式时，先尝试 heif-convert（若未按扩展名命中），再回退 FFmpeg
-                if (!HEIF_IMAGE_EXTS.contains(ext) && isHeifContainer(src)) {
-                    Optional<Path> heifPreview = generateHeifPreview(src, target, maxWidth);
-                    if (heifPreview.isPresent()) return heifPreview;
-                }
+                // ImageIO 不原生支持 webp / heic / avif 等格式时，回退到 FFmpeg 转换
                 int orientation = jpegOrientation(src);
                 if (orientation == 1) return runFfmpegFrame(src, target, List.of(
                         ffmpegBin, "-loglevel", "error", "-y", "-i", src.toAbsolutePath().toString(),
@@ -546,6 +539,22 @@ public class ThumbnailService {
             cur += n;
         }
         return 0;
+    }
+
+    private static boolean isTiffOrRawContainer(Path src) {
+        try (var in = Files.newInputStream(src)) {
+            byte[] header = in.readNBytes(12);
+            if (header.length < 4) return false;
+            boolean tiffLe = header[0] == 'I' && header[1] == 'I' && header[2] == 0x2a && header[3] == 0x00;
+            boolean tiffBe = header[0] == 'M' && header[1] == 'M' && header[2] == 0x00 && header[3] == 0x2a;
+            boolean olympus = header[0] == 'I' && header[1] == 'I' && header[2] == 0x52 && header[3] == 0x4f;
+            boolean panasonic = header[0] == 'I' && header[1] == 'I' && header[2] == 0x55 && header[3] == 0x00;
+            boolean cr3 = header.length >= 12 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p'
+                    && header[8] == 'c' && header[9] == 'r' && header[10] == 'x' && header[11] == ' ';
+            return tiffLe || tiffBe || olympus || panasonic || cr3;
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
     private static boolean isHeifContainer(Path src) {
