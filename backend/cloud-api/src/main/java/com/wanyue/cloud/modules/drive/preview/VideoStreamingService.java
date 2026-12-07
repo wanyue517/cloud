@@ -51,25 +51,45 @@ public class VideoStreamingService {
                 r -> { var t = new Thread(r, "video-streaming"); t.setDaemon(true); return t; });
     }
 
-    public synchronized State getOrStart(MediaSource source, boolean retry) {
-        Job job = jobs.get(source.versionId());
-        if (job != null && "READY".equals(job.status) && !complete(source.versionId())) {
-            jobs.remove(source.versionId(), job);
-            job = null;
-        }
-        if (job == null && complete(source.versionId())) return state(source.versionId(), "READY", null);
-        if (job == null || (retry && "FAILED".equals(job.status))) {
-            if (jobs.size() >= 256) jobs.entrySet().removeIf(e -> Set.of("READY", "FAILED").contains(e.getValue().status));
-            job = new Job();
-            jobs.put(source.versionId(), job);
-            Job submitted = job;
-            try { executor.execute(() -> produce(source, submitted)); }
-            catch (RejectedExecutionException busy) {
+    private final ConcurrentHashMap<Long, Object> versionLocks = new ConcurrentHashMap<>();
+
+    public State getOrStart(MediaSource source, boolean retry) {
+        Object lock = versionLocks.computeIfAbsent(source.versionId(), k -> new Object());
+        synchronized (lock) {
+            Job job = jobs.get(source.versionId());
+            if (job != null && "READY".equals(job.status) && !complete(source.versionId())) {
                 jobs.remove(source.versionId(), job);
-                throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "视频处理队列繁忙，请稍后重试");
+                job = null;
             }
+            if (job == null && complete(source.versionId())) return state(source.versionId(), "READY", null);
+            if (job == null || (retry && "FAILED".equals(job.status))) {
+                if (jobs.size() >= 256) {
+                    jobs.entrySet().removeIf(e -> Set.of("READY", "FAILED").contains(e.getValue().status));
+                    versionLocks.keySet().removeIf(k -> !jobs.containsKey(k));
+                }
+                job = new Job();
+                jobs.put(source.versionId(), job);
+                Job submitted = job;
+                try { executor.execute(() -> produce(source, submitted)); }
+                catch (RejectedExecutionException busy) {
+                    jobs.remove(source.versionId(), job);
+                    throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "视频处理队列繁忙，请稍后重试");
+                }
+            }
+            return state(source.versionId(), job.status, job.error);
         }
-        return state(source.versionId(), job.status, job.error);
+    }
+
+    /** 终止指定版本的转码进程并清理磁盘 HLS 分片缓存 */
+    public void cancelAndCleanup(long versionId) {
+        Job job = jobs.remove(versionId);
+        if (job != null && job.process != null && job.process.isAlive()) {
+            job.process.destroyForcibly();
+        }
+        versionLocks.remove(versionId);
+        if (versionId > 0) {
+            deleteDirectoryQuietly(directory(versionId));
+        }
     }
 
     public boolean hasPlayable(long version) {

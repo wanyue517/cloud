@@ -1383,6 +1383,7 @@ public class DriveService {
 
     /** Validate every Range/HLS request without extending the private idle deadline. */
     public void validateMediaTicket(long user, long space, long id, Long sessionId) {
+        requireActiveUser(user);
         boolean protectedMedia = isProtectedMedia(space, id);
         if (!protectedMedia && sessionId == null) {
             resolveNodeAccess(user, space, id, false, false);
@@ -1396,7 +1397,7 @@ public class DriveService {
         if (count == null || count == 0) throw new BizException(HttpStatus.LOCKED, 423, "私密媒体会话已失效");
     }
 
-    private void requireHiddenRead(long user, long space, Node node) {
+    public void requireHiddenRead(long user, long space, Node node) {
         if (!node.hidden() && !isProtectedMedia(space, Long.parseLong(node.id()))) return;
         if ("PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) return;
         requireSpaceOwner(user, space, false);

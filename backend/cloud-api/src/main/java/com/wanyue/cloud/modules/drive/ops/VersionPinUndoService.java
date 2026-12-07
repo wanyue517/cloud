@@ -172,7 +172,11 @@ public class VersionPinUndoService {
                 String oldName = payload.get("oldName").asString();
                 long oldParentId = payload.get("oldParentId").asLong();
                 DriveModels.Node current = drive.getNode(spaceId, nodeId, false);
-                drive.change(user, spaceId, nodeId, new DriveModels.ChangeInput(oldName, oldParentId, current.revision()));
+                long expectedRev = payload.has("expectedRevision") ? payload.get("expectedRevision").asLong() : current.revision();
+                if (current.revision() != expectedRev) {
+                    throw BizException.conflict("文件已被后续修改，无法撤销");
+                }
+                drive.change(user, spaceId, nodeId, new DriveModels.ChangeInput(oldName, oldParentId, expectedRev));
             }
             case "TRASH" -> {
                 long nodeId = payload.get("nodeId").asLong();
@@ -181,11 +185,26 @@ public class VersionPinUndoService {
             case "BATCH_RENAME" -> {
                 var items = payload.get("items");
                 if (items != null && items.isArray()) {
+                    // 两阶段临时名回滚，避免链式/交换批量重命名撤销时撞同名冲突
+                    List<long[]> staged = new ArrayList<>();
+                    List<String> oldNames = new ArrayList<>();
                     for (var item : items) {
                         long nodeId = item.get("nodeId").asLong();
                         String oldName = item.get("oldName").asString();
                         DriveModels.Node current = drive.getNode(spaceId, nodeId, false);
-                        drive.change(user, spaceId, nodeId, new DriveModels.ChangeInput(oldName, Long.parseLong(current.parentId()), current.revision()));
+                        long expectedRev = item.has("expectedRevision") ? item.get("expectedRevision").asLong() : current.revision();
+                        if (current.revision() != expectedRev) {
+                            throw BizException.conflict("部分文件已被后续修改，无法撤销批量重命名");
+                        }
+                        String tmpName = ".undo_" + IdWorker.getId() + "_" + nodeId;
+                        DriveModels.Node afterTmp = drive.change(user, spaceId, nodeId,
+                                new DriveModels.ChangeInput(tmpName, Long.parseLong(current.parentId()), expectedRev));
+                        staged.add(new long[]{nodeId, Long.parseLong(afterTmp.parentId()), afterTmp.revision()});
+                        oldNames.add(oldName);
+                    }
+                    for (int i = 0; i < staged.size(); i++) {
+                        long[] st = staged.get(i);
+                        drive.change(user, spaceId, st[0], new DriveModels.ChangeInput(oldNames.get(i), st[1], st[2]));
                     }
                 }
             }
@@ -201,17 +220,22 @@ public class VersionPinUndoService {
         for (String rawId : req.nodeIds()) {
             long nid = Long.parseLong(rawId);
             if (selectedIds.add(nid)) {
-                targets.add(drive.getNode(spaceId, nid, false));
+                drive.resolveNodeAccess(user, spaceId, nid, true, false);
+                DriveModels.Node node = drive.getNode(spaceId, nid, false);
+                drive.requireHiddenRead(user, spaceId, node);
+                targets.add(node);
             }
         }
         if (targets.isEmpty()) return List.of();
 
-        // Map existing sibling names per parentId (excluding the selected nodes themselves)
+        // Map existing sibling names per parentId (excluding the selected nodes themselves; filter hidden for non-unlocked users)
+        boolean canSeeHidden = "OWNER".equals(drive.resolveSpaceRole(user, spaceId, false)) && drive.hasValidVaultSession(user);
         Map<String, Set<String>> existingByParent = new HashMap<>();
         for (DriveModels.Node n : targets) {
             existingByParent.computeIfAbsent(n.parentId(), pid -> {
                 var rows = db.queryForList(
-                        "SELECT id, name FROM file_node WHERE space_id=? AND parent_id=? AND deleted_at IS NULL",
+                        "SELECT id, name FROM file_node WHERE space_id=? AND parent_id=? AND deleted_at IS NULL"
+                                + (canSeeHidden ? "" : " AND hidden=FALSE"),
                         spaceId, Long.parseLong(pid));
                 Set<String> names = new HashSet<>();
                 for (var r : rows) {

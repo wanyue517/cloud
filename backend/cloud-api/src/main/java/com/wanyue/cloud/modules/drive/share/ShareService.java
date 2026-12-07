@@ -87,6 +87,8 @@ public class ShareService {
                 "SELECT user_id FROM space_member WHERE space_id=? AND user_id<>? AND deleted=0",
                 Long.class, spaceId, user);
         db.update("UPDATE space SET kind='PERSONAL', access_version=access_version+1, version=version+1 WHERE id=?", spaceId);
+        // 转为个人空间时，级联停用所有非所有者协作者在该空间创建的公开外链
+        db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND creator_user_id<>? AND disabled_at IS NULL", spaceId, user);
         db.update(
                 "UPDATE share_invitation SET status='CANCELLED', responded_at=UTC_TIMESTAMP(3) "
                         + "WHERE space_id=? AND target_type='SPACE' AND status='PENDING'",
@@ -172,6 +174,13 @@ public class ShareService {
 
     @Transactional
     public void acceptInvitation(long user, long invitationId) {
+        // 先读取 space_id 再按 space -> share_invitation 统一加锁顺序，避免与 convertToPersonalSpace 发生死锁
+        var pre = db.queryForList("SELECT space_id FROM share_invitation WHERE id=? AND invitee_user_id=?", invitationId, user);
+        if (pre.isEmpty()) throw BizException.notFound("邀请不存在");
+        long spaceId = ((Number) pre.get(0).get("space_id")).longValue();
+        var spRows = db.queryForList("SELECT id FROM space WHERE id=? AND deleted=0 AND status='ACTIVE' FOR UPDATE", spaceId);
+        if (spRows.isEmpty()) throw BizException.notFound("目标共享空间不存在或已停用");
+
         var rows = db.queryForList("SELECT * FROM share_invitation WHERE id=? AND invitee_user_id=? FOR UPDATE", invitationId, user);
         if (rows.isEmpty()) throw BizException.notFound("邀请不存在");
         var inv = rows.get(0);
@@ -181,10 +190,6 @@ public class ShareService {
             db.update("UPDATE share_invitation SET status='EXPIRED' WHERE id=?", invitationId);
             throw BizException.conflict("该邀请已过期");
         }
-
-        long spaceId = ((Number) inv.get("space_id")).longValue();
-        var spRows = db.queryForList("SELECT id FROM space WHERE id=? AND deleted=0 AND status='ACTIVE' FOR UPDATE", spaceId);
-        if (spRows.isEmpty()) throw BizException.notFound("目标共享空间不存在或已停用");
         String role = String.valueOf(inv.get("role"));
         String targetType = String.valueOf(inv.get("target_type"));
         long inviterId = ((Number) inv.get("inviter_user_id")).longValue();
@@ -221,7 +226,7 @@ public class ShareService {
         long inviter = ((Number) rows.get(0).get("inviter_user_id")).longValue();
         long invitee = ((Number) rows.get(0).get("invitee_user_id")).longValue();
         String myRole = drive.resolveSpaceRole(user, spaceId, false);
-        if (user != inviter && !"OWNER".equals(myRole) && !"MANAGER".equals(myRole)) {
+        if (!"OWNER".equals(myRole) && !"MANAGER".equals(myRole)) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "无权取消该邀请");
         }
         db.update("UPDATE share_invitation SET status='CANCELLED', responded_at=UTC_TIMESTAMP(3) WHERE id=?", invitationId);
@@ -243,6 +248,9 @@ public class ShareService {
         }
         db.update("UPDATE space_member SET role=?, updated_by=?, version=version+1 WHERE space_id=? AND user_id=? AND deleted=0",
                 input.role(), user, spaceId, memberUserId);
+        if ("VIEWER".equals(input.role())) {
+            db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND creator_user_id=? AND disabled_at IS NULL", spaceId, memberUserId);
+        }
         db.update("UPDATE space SET access_version=access_version+1 WHERE id=?", spaceId);
         eventHub.notifyAccessChanged(memberUserId, "ROLE_UPDATED", String.valueOf(spaceId));
     }
@@ -266,6 +274,8 @@ public class ShareService {
         }
         db.update("UPDATE space_member SET deleted=id, updated_by=?, version=version+1 WHERE space_id=? AND user_id=? AND deleted=0",
                 user, spaceId, memberUserId);
+        // 移除成员时级联停用其在该空间创建的全部公开外链
+        db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND creator_user_id=? AND disabled_at IS NULL", spaceId, memberUserId);
         db.update("UPDATE space SET access_version=access_version+1 WHERE id=?", spaceId);
         eventHub.notifyAccessChanged(memberUserId, "MEMBER_REMOVED", String.valueOf(spaceId));
     }
@@ -289,8 +299,8 @@ public class ShareService {
         var existing = db.queryForList("SELECT id FROM resource_share WHERE node_id=? AND target_user_id=?", nodeId, targetUser);
         if (!existing.isEmpty()) {
             long shareId = ((Number) existing.get(0).get("id")).longValue();
-            db.update("UPDATE resource_share SET permission=?, revoked_at=NULL, granted_by=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
-                    input.permission(), user, shareId);
+            db.update("UPDATE resource_share SET space_id=?, owner_user_id=?, permission=?, revoked_at=NULL, granted_by=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                    spaceId, ownerUserId, input.permission(), user, shareId);
             eventHub.notifyAccessChanged(targetUser, "FOLDER_SHARED", String.valueOf(nodeId));
             return String.valueOf(shareId);
         }
@@ -317,10 +327,17 @@ public class ShareService {
         long targetUserId = ((Number) row.get("target_user_id")).longValue();
         long grantedBy = ((Number) row.get("granted_by")).longValue();
         String role = drive.resolveSpaceRole(user, spaceId, false);
-        if (user != ownerId && user != grantedBy && user != targetUserId && !"OWNER".equals(role) && !"MANAGER".equals(role)) {
+        if (user != ownerId && user != targetUserId && !"OWNER".equals(role) && !"MANAGER".equals(role)) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "无权撤销该共享");
         }
         db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE id=?", shareId);
+        // 撤销文件夹共享时，级联停用被共享用户在该子树下创建的全部公开外链
+        long sharedNodeId = ((Number) row.get("node_id")).longValue();
+        db.update(
+                "UPDATE share_link sl JOIN file_node_closure c ON c.space_id=sl.space_id AND c.descendant_id=sl.node_id "
+                        + "SET sl.disabled_at=UTC_TIMESTAMP(3) "
+                        + "WHERE sl.space_id=? AND c.ancestor_id=? AND sl.creator_user_id=? AND sl.disabled_at IS NULL",
+                spaceId, sharedNodeId, targetUserId);
         eventHub.notifyAccessChanged(targetUserId, "FOLDER_SHARE_REVOKED", String.valueOf(row.get("node_id")));
     }
 

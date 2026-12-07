@@ -41,40 +41,43 @@ public class ExcelPreviewService {
     }
 
     public ExcelMetadata readMetadata(Path path, String fileName) throws IOException {
-        if (isCsv(fileName)) {
-            int rows = 0;
-            int cols = 0;
-            try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-                String line;
-                while ((line = reader.readLine()) != null && rows < 100_000) {
-                    rows++;
-                    if (rows <= 20) {
-                        cols = Math.max(cols, splitCsvLine(line).size());
-                    }
-                }
-            }
-            return new ExcelMetadata(List.of(new ExcelSheetInfo(0, "Sheet1", rows, Math.min(cols, MAX_COLS))));
-        }
         checkWorkbookSize(path);
         acquireParseSlot();
-        try (InputStream in = Files.newInputStream(path);
-             Workbook workbook = WorkbookFactory.create(in)) {
-            List<ExcelSheetInfo> sheets = new ArrayList<>();
-            int count = workbook.getNumberOfSheets();
-            for (int i = 0; i < count; i++) {
-                Sheet sheet = workbook.getSheetAt(i);
-                int lastRow = sheet.getPhysicalNumberOfRows() == 0 ? 0 : sheet.getLastRowNum() + 1;
-                int maxCols = 0;
-                int probeLimit = Math.min(lastRow, 50);
-                for (int r = 0; r < probeLimit; r++) {
-                    Row row = sheet.getRow(r);
-                    if (row != null && row.getLastCellNum() > 0) {
-                        maxCols = Math.max(maxCols, Math.min(row.getLastCellNum(), MAX_COLS));
+        try {
+            if (isCsv(fileName)) {
+                int rows = 0;
+                int cols = 0;
+                try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                    String line;
+                    while ((line = reader.readLine()) != null && rows < 100_000) {
+                        rows++;
+                        if (rows <= 20) {
+                            String safeLine = line.length() > 65536 ? line.substring(0, 65536) : line;
+                            cols = Math.max(cols, splitCsvLine(safeLine).size());
+                        }
                     }
                 }
-                sheets.add(new ExcelSheetInfo(i, sheet.getSheetName(), lastRow, maxCols));
+                return new ExcelMetadata(List.of(new ExcelSheetInfo(0, "Sheet1", rows, Math.min(cols, MAX_COLS))));
             }
-            return new ExcelMetadata(sheets);
+            try (InputStream in = Files.newInputStream(path);
+                 Workbook workbook = WorkbookFactory.create(in)) {
+                List<ExcelSheetInfo> sheets = new ArrayList<>();
+                int count = workbook.getNumberOfSheets();
+                for (int i = 0; i < count; i++) {
+                    Sheet sheet = workbook.getSheetAt(i);
+                    int lastRow = sheet.getPhysicalNumberOfRows() == 0 ? 0 : sheet.getLastRowNum() + 1;
+                    int maxCols = 0;
+                    int probeLimit = Math.min(lastRow, 50);
+                    for (int r = 0; r < probeLimit; r++) {
+                        Row row = sheet.getRow(r);
+                        if (row != null && row.getLastCellNum() > 0) {
+                            maxCols = Math.max(maxCols, Math.min(row.getLastCellNum(), MAX_COLS));
+                        }
+                    }
+                    sheets.add(new ExcelSheetInfo(i, sheet.getSheetName(), lastRow, maxCols));
+                }
+                return new ExcelMetadata(sheets);
+            }
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -87,29 +90,31 @@ public class ExcelPreviewService {
     public ExcelRowsPage readRows(Path path, String fileName, int sheetIndex, int rowOffset, int rowLimit) throws IOException {
         int safeOffset = Math.max(0, rowOffset);
         int safeLimit = Math.max(1, Math.min(MAX_ROW_LIMIT, rowLimit));
-        if (isCsv(fileName)) {
-            List<List<String>> pageRows = new ArrayList<>();
-            int total = 0;
-            int maxCols = 0;
-            try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (total >= safeOffset && pageRows.size() < safeLimit) {
-                        List<String> cells = splitCsvLine(line);
-                        if (cells.size() > MAX_COLS) cells = cells.subList(0, MAX_COLS);
-                        maxCols = Math.max(maxCols, cells.size());
-                        pageRows.add(cells);
-                    }
-                    total++;
-                }
-            }
-            return new ExcelRowsPage(0, "Sheet1", safeOffset, safeLimit, total, maxCols, safeOffset + pageRows.size() < total, pageRows);
-        }
-
         checkWorkbookSize(path);
         acquireParseSlot();
-        try (InputStream in = Files.newInputStream(path);
-             Workbook workbook = WorkbookFactory.create(in)) {
+        try {
+            if (isCsv(fileName)) {
+                List<List<String>> pageRows = new ArrayList<>();
+                int total = 0;
+                int maxCols = 0;
+                try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                    String line;
+                    while ((line = reader.readLine()) != null && total < 100_000) {
+                        if (total >= safeOffset && pageRows.size() < safeLimit) {
+                            String safeLine = line.length() > 65536 ? line.substring(0, 65536) : line;
+                            List<String> cells = splitCsvLine(safeLine);
+                            if (cells.size() > MAX_COLS) cells = cells.subList(0, MAX_COLS);
+                            maxCols = Math.max(maxCols, cells.size());
+                            pageRows.add(cells);
+                        }
+                        total++;
+                    }
+                }
+                return new ExcelRowsPage(0, "Sheet1", safeOffset, safeLimit, total, maxCols, safeOffset + pageRows.size() < total, pageRows);
+            }
+
+            try (InputStream in = Files.newInputStream(path);
+                 Workbook workbook = WorkbookFactory.create(in)) {
             if (sheetIndex < 0 || sheetIndex >= workbook.getNumberOfSheets()) {
                 throw new BizException(HttpStatus.BAD_REQUEST, 400, "所选工作表不存在");
             }
@@ -135,6 +140,7 @@ public class ExcelPreviewService {
                 rows.add(cells);
             }
             return new ExcelRowsPage(sheetIndex, sheet.getSheetName(), safeOffset, safeLimit, totalRows, maxCols, endRow < totalRows, rows);
+            }
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {

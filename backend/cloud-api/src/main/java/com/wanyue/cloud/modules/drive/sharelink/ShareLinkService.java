@@ -108,7 +108,8 @@ public class ShareLinkService {
         return db.query(
                 "SELECT sl.*, COALESCE(n.name, '(已删除)') node_name, COALESCE(n.node_type, 'FILE') node_type "
                         + "FROM share_link sl LEFT JOIN file_node n ON n.id=sl.node_id "
-                        + "WHERE sl.creator_user_id=? ORDER BY sl.created_at DESC LIMIT 200",
+                        + "LEFT JOIN space s ON s.id=sl.space_id AND s.deleted=0 "
+                        + "WHERE sl.creator_user_id=? OR s.owner_user_id=? ORDER BY sl.created_at DESC LIMIT 200",
                 (r, i) -> new ShareLinkItem(
                         r.getString("id"),
                         r.getString("space_id"),
@@ -124,13 +125,16 @@ public class ShareLinkService {
                         toIso(r.getObject("expires_at")),
                         toIso(r.getObject("disabled_at")),
                         toIso(r.getObject("created_at"))),
-                user);
+                user, user);
     }
 
     public CreatedShareLink recoverLink(long user, long linkId) {
         var rows = db.queryForList("SELECT * FROM share_link WHERE id=? AND creator_user_id=?", linkId, user);
         if (rows.isEmpty()) throw BizException.notFound("分享链接不存在");
         var row = rows.get(0);
+        if (row.get("disabled_at") != null) throw BizException.conflict("该分享链接已停用");
+        // 找回明文链接前校验当前用户仍对该节点有读权限
+        drive.resolveNodeAccess(user, ((Number) row.get("space_id")).longValue(), ((Number) row.get("node_id")).longValue(), false, false);
         String encrypted = (String) row.get("token_encrypted");
         if (encrypted == null || encrypted.isBlank()) throw BizException.conflict("旧版分享链接无法恢复，请重新创建分享链接");
         String token = secretCipher.decrypt(encrypted);
@@ -147,9 +151,18 @@ public class ShareLinkService {
 
     @Transactional
     public void disable(long user, long linkId) {
-        int updated = db.update(
-                "UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE id=? AND creator_user_id=? AND disabled_at IS NULL",
-                linkId, user);
+        var rows = db.queryForList("SELECT id, space_id, creator_user_id FROM share_link WHERE id=? AND disabled_at IS NULL", linkId);
+        if (rows.isEmpty()) throw BizException.notFound("分享链接不存在或已停用");
+        var row = rows.get(0);
+        long creatorId = ((Number) row.get("creator_user_id")).longValue();
+        long spaceId = ((Number) row.get("space_id")).longValue();
+        if (creatorId != user) {
+            String role = drive.resolveSpaceRole(user, spaceId, false);
+            if (!"OWNER".equals(role) && !"MANAGER".equals(role)) {
+                throw BizException.notFound("分享链接不存在或无权停用");
+            }
+        }
+        int updated = db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE id=? AND disabled_at IS NULL", linkId);
         if (updated != 1) throw BizException.notFound("分享链接不存在或已停用");
     }
 
@@ -161,7 +174,7 @@ public class ShareLinkService {
         var rows = db.queryForList(
                 "SELECT sl.*, n.name node_name, n.node_type, n.hidden, n.current_version_id, "
                         + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, "
-                        + "COALESCE(u.display_name, '') owner_name "
+                        + "COALESCE(u.display_name, '') owner_name, u.status creator_status, u.deleted creator_deleted "
                         + "FROM share_link sl "
                         + "JOIN space s ON s.id=sl.space_id AND s.deleted=0 AND s.status='ACTIVE' "
                         + "JOIN file_node n ON n.id=sl.node_id AND n.deleted_at IS NULL "
@@ -172,6 +185,12 @@ public class ShareLinkService {
                 hash);
         if (rows.isEmpty()) throw BizException.notFound("分享链接无效或已失效");
         var row = rows.get(0);
+        // 创建者被禁用或删除时，外链立即失效
+        Object creatorStatus = row.get("creator_status");
+        Object creatorDeleted = row.get("creator_deleted");
+        if ((creatorStatus instanceof Number st && st.intValue() != 1) || (creatorDeleted instanceof Number del && del.intValue() != 0)) {
+            throw BizException.notFound("该分享链接已失效");
+        }
         if (row.get("disabled_at") != null || Boolean.TRUE.equals(row.get("hidden")) || drive.isProtectedMedia(((Number)row.get("space_id")).longValue(), ((Number)row.get("node_id")).longValue())) {
             throw BizException.notFound("该分享链接已停用");
         }
@@ -201,7 +220,16 @@ public class ShareLinkService {
         var link = loadActiveLink(token);
         String pwdHash = (String) link.get("password_hash");
         boolean requiresPwd = pwdHash != null;
-        boolean unlocked = !requiresPwd || (password != null && BCRYPT.matches(password.strip(), pwdHash));
+        boolean unlocked = !requiresPwd;
+        if (requiresPwd && password != null && !password.isBlank()) {
+            String linkId = String.valueOf(link.get("id"));
+            if (BCRYPT.matches(password.strip(), pwdHash)) {
+                unlocked = true;
+                if (rateLimiter != null) rateLimiter.reset("share_pwd", linkId);
+            } else if (rateLimiter != null) {
+                rateLimiter.checkAndRecord("share_pwd", linkId, 10, 300, "提取码错误次数过多，请 5 分钟后再试");
+            }
+        }
         db.update("UPDATE share_link SET view_count=view_count+1 WHERE id=?", ((Number) link.get("id")).longValue());
         return new PublicShareMeta(
                 String.valueOf(link.get("node_id")),
@@ -232,9 +260,10 @@ public class ShareLinkService {
         }
         long targetParent = parentId == null ? rootNodeId : parentId;
         Integer inside = db.queryForObject(
-                "SELECT COUNT(*) FROM file_node_closure WHERE space_id=? AND ancestor_id=? AND descendant_id=?",
+                "SELECT COUNT(*) FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
+                        + "WHERE c.space_id=? AND c.ancestor_id=? AND c.descendant_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE",
                 Integer.class, spaceId, rootNodeId, targetParent);
-        if (inside == null || inside == 0) {
+        if (inside == null || inside == 0 || drive.isProtectedMedia(spaceId, targetParent)) {
             throw BizException.notFound("目录不存在或超出分享范围");
         }
         int safePage = Math.max(1, page);
@@ -319,22 +348,44 @@ public class ShareLinkService {
             throw BizException.notFound("文件内容不存在");
         }
         SharedBlobMeta meta = rows.get(0);
-        Path path = storageRouter.resolveReadablePath(meta.profileId(), meta.storageKey());
-        if (!Files.isRegularFile(path)) {
-            throw BizException.notFound("文件内容不存在");
-        }
+        // 先原子扣减下载次数（含过期时间校验），避免并发撞击 maxDownloads 时反复回源拉取 S3 大文件
         if (download) {
             int updated = db.update(
                     "UPDATE share_link SET download_count=download_count+1 "
-                            + "WHERE id=? AND disabled_at IS NULL AND (max_downloads IS NULL OR download_count < max_downloads)",
+                            + "WHERE id=? AND disabled_at IS NULL "
+                            + "AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3)) "
+                            + "AND (max_downloads IS NULL OR download_count < max_downloads)",
                     ((Number) link.get("id")).longValue());
             if (updated != 1) {
-                throw new BizException(HttpStatus.FORBIDDEN, 403, "已达到该分享链接的最大下载次数");
+                throw new BizException(HttpStatus.FORBIDDEN, 403, "已达到该分享链接的最大下载次数或链接已失效");
             }
             var pairs = db.queryForList("SELECT n.current_version_id FROM file_node n JOIN live_photo_pair p ON p.photo_version_id=n.current_version_id WHERE n.id=? AND n.space_id=?", targetFileId, spaceId);
             if (!pairs.isEmpty()) return drive.completeContentByVerifiedTicket(spaceId, targetFileId, ((Number) pairs.get(0).get("current_version_id")).longValue());
         }
+        Path path = storageRouter.resolveReadablePath(meta.profileId(), meta.storageKey());
+        if (!Files.isRegularFile(path)) {
+            throw BizException.notFound("文件内容不存在");
+        }
         return new DriveModels.Content(path, meta.sizeBytes(), meta.name(), meta.mimeType(), meta.sha256());
+    }
+
+    /** 轻量认领一次外链下载计数（用于实况照片分轨下载票据，避免白打包无用 ZIP） */
+    public void claimDownloadCount(String token, String password, Long fileNodeId) {
+        var link = loadActiveLink(token);
+        checkPasswordIfNeeded(link, password);
+        boolean allowDownload = Boolean.TRUE.equals(link.get("allow_download")) || Integer.valueOf(1).equals(link.get("allow_download"));
+        if (!allowDownload) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "分享者已禁止下载该资源");
+        }
+        int updated = db.update(
+                "UPDATE share_link SET download_count=download_count+1 "
+                        + "WHERE id=? AND disabled_at IS NULL "
+                        + "AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3)) "
+                        + "AND (max_downloads IS NULL OR download_count < max_downloads)",
+                ((Number) link.get("id")).longValue());
+        if (updated != 1) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "已达到该分享链接的最大下载次数或链接已失效");
+        }
     }
 
     @Transactional
@@ -347,6 +398,16 @@ public class ShareLinkService {
         boolean allowDownload = Boolean.TRUE.equals(link.get("allow_download")) || Integer.valueOf(1).equals(link.get("allow_download"));
         if (!allowDownload) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "分享者已禁止下载或转存该资源");
+        }
+        // 转存同样受 maxDownloads 限制，防止绕过下载次数上限
+        int claimed = db.update(
+                "UPDATE share_link SET download_count=download_count+1 "
+                        + "WHERE id=? AND disabled_at IS NULL "
+                        + "AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3)) "
+                        + "AND (max_downloads IS NULL OR download_count < max_downloads)",
+                ((Number) link.get("id")).longValue());
+        if (claimed != 1) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "已达到该分享链接的最大下载次数或链接已失效");
         }
 
         long sourceSpaceId = ((Number) link.get("space_id")).longValue();

@@ -165,6 +165,13 @@ public class AdminController {
         if (db.update("UPDATE sys_user SET status=? WHERE id=? AND deleted=0", input.status(), id) != 1)
             throw BizException.notFound("用户不存在");
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", id);
+        if (input.status() != 1) {
+            // 禁用/冻结账号时，全面撤销刷新令牌、私密会话、外链与在途上传，彻底封堵逃逸通道
+            db.update("UPDATE auth_refresh_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", id);
+            db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", id);
+            db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE creator_user_id=? AND disabled_at IS NULL", id);
+            db.update("UPDATE upload_session SET status='CANCELLED', completion_error='账号已被禁用', completion_private_token=NULL, last_activity_at=UTC_TIMESTAMP(3) WHERE user_id=? AND status IN ('UPLOADING','QUEUED','FAILED')", id);
+        }
         audit(auth, "UPDATE_USER_STATUS", "USER", String.valueOf(id), "修改用户 #" + id + " 状态为 " + input.status());
         return R.ok();
     }
@@ -329,8 +336,9 @@ public class AdminController {
     @PutMapping("/storage-profiles/{id}")
     @Transactional
     public R<Void> updateStorageProfile(@PathVariable long id, @Valid @RequestBody StorageProfileInput input) {
-        var existing = db.queryForList("SELECT id FROM storage_profile WHERE id=?", id);
+        var existing = db.queryForList("SELECT id, provider, root_path, bucket FROM storage_profile WHERE id=?", id);
         if (existing.isEmpty()) throw BizException.notFound("存储实例不存在");
+        var oldProfile = existing.get(0);
         String provider = input.provider();
         String root = input.rootPath() == null ? "" : input.rootPath().strip();
         if ("LOCAL".equals(provider)) {
@@ -344,6 +352,19 @@ public class AdminController {
             if (root.isEmpty()) root = "s3://" + input.bucket().strip();
         } else {
             if (root.isEmpty()) root = "db://blob_db_content";
+        }
+        // 已投产并关联对象或活跃上传的存储实例，禁止变更底层定位字段（provider / rootPath / bucket），防止历史文件全量 404
+        String newBucket = input.bucket() == null ? null : input.bucket().strip();
+        boolean locatorChanged = !Objects.equals(String.valueOf(oldProfile.get("provider")), provider)
+                || !Objects.equals(String.valueOf(oldProfile.get("root_path")), root)
+                || ("S3".equals(provider) && !Objects.equals(oldProfile.get("bucket"), newBucket));
+        if (locatorChanged) {
+            Long blobCount = db.queryForObject("SELECT COUNT(*) FROM blob_object WHERE storage_profile_id=?", Long.class, id);
+            Long assetCount = db.queryForObject("SELECT COUNT(*) FROM sys_asset WHERE storage_profile_id=?", Long.class, id);
+            Long activeUploads = db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE storage_profile_id=? AND status IN ('UPLOADING','QUEUED','PROCESSING')", Long.class, id);
+            if ((blobCount != null && blobCount > 0) || (assetCount != null && assetCount > 0) || (activeUploads != null && activeUploads > 0)) {
+                throw BizException.conflict("该存储实例已关联文件对象或活跃上传任务，禁止修改驱动类型、存储路径或 Bucket；如需切换请新建存储实例");
+            }
         }
         db.update(
                 "UPDATE storage_profile SET name=?, provider=?, root_path=?, endpoint=?, bucket=?, region=?, access_key=?, max_file_bytes=? WHERE id=?",

@@ -180,8 +180,8 @@ public class ShareLinkController {
     public R<java.util.Map<String,String>> publicLiveDownloadTicket(@PathVariable String token,
             @RequestParam(required=false) String password, @RequestParam(required=false) Long nodeId) {
         var access=service.publicLiveAccess(token,password,nodeId);
-        // Claim one download for the complete pair, not one count per internal track.
-        service.publicContent(token,password,nodeId,true);
+        // 轻量认领一次下载计数，避免白打包并丢弃 ZIP
+        service.claimDownloadCount(token,password,nodeId);
         String ticket=jwt.createMediaStreamTicket(access.user(),access.space(),access.node(),access.version(),"LIVE_PHOTO_ORIGINALS",600);
         return R.ok(java.util.Map.of("ticket",ticket));
     }

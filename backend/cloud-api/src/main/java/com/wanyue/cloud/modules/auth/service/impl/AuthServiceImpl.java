@@ -346,8 +346,15 @@ public class AuthServiceImpl extends ServiceImpl<IdentityMapper, IdentityDO> imp
             security.setSessionVersion((security.getSessionVersion() == null ? 0 : security.getSessionVersion()) + 1);
             userSecurityService.updateById(security);
         }
+        if (jdbcTemplate != null) {
+            jdbcTemplate.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", identity.getUserId());
+            jdbcTemplate.update("UPDATE auth_refresh_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", identity.getUserId());
+        }
         return true;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     private void requireSaved(boolean saved) {
         if (!saved) {
