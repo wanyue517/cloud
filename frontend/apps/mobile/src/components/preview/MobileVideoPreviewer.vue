@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { kPreloader } from 'konsta/vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { cachedNodeThumbnail } from '@/lib/thumb-cache'
-import { Loader2, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/vue'
+import { AlertCircle, Film, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/vue'
+import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
 import { isQuickTimeVideo } from '@repo/drive-core/media-playback'
@@ -17,6 +19,7 @@ import { getMobileThumbWidth, networkPrefs, networkStatus, shouldWarnVideoOnNetw
 import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 
 type PlaybackPhase = 'idle' | 'loading' | 'ready' | 'playing' | 'buffering' | 'paused' | 'error'
+type ErrorKind = 'network' | 'format' | 'auth' | 'unknown'
 
 const props = withDefaults(
   defineProps<{
@@ -45,6 +48,8 @@ const videoMounted = ref(false)
 const firstFrame = ref(false)
 const needsCellularConfirm = ref(false)
 const retrying = ref(false)
+const errorKind = ref<ErrorKind>('unknown')
+const errorTitle = ref('')
 const playbackError = ref('')
 const posterUrl = ref('')
 const controlsVisible = ref(true)
@@ -58,7 +63,6 @@ const rateMenuOpen = ref(false)
 const gestureBadge = ref('')
 const resumePromptSec = ref<number | null>(null)
 const launchingNative = ref(false)
-const loadingStatusText = ref('正在加载视频…')
 const qualityMode = ref<'AUTO' | 'ORIGINAL'>('AUTO')
 const hasPreviewVariant = ref(false)
 const nativeDirectOnly = ref(false)
@@ -67,6 +71,8 @@ let runSeq = 0
 let posterSeq = 0
 let posterAbort: AbortController | undefined
 let waitingTimer: ReturnType<typeof setTimeout> | undefined
+let stallTimer: ReturnType<typeof setTimeout> | undefined
+let offlineTimer: ReturnType<typeof setTimeout> | undefined
 let controlsHideTimer: ReturnType<typeof setTimeout> | undefined
 let longPressTimer: ReturnType<typeof setTimeout> | undefined
 let seekUnlockTimer: ReturnType<typeof setTimeout> | undefined
@@ -84,6 +90,8 @@ let pressTracking = false
 let pressStartX = 0
 let pressStartY = 0
 let suppressNextTap = false
+let lastProgressTime = 0
+let lastBufferedEdge = 0
 let progressNode = { spaceId: props.node.spaceId, id: props.node.id }
 
 const progressReporter = createProgressReporter(
@@ -94,7 +102,9 @@ const progressReporter = createProgressReporter(
 const displayedTime = computed(() => (scrubbing.value ? scrubPreviewTime.value : currentTime.value))
 const progressPercent = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (displayedTime.value / duration.value) * 100)) : 0))
 const bufferedPercent = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (bufferedEnd.value / duration.value) * 100)) : 0))
-const showSingleSpinner = computed(() => props.active && !needsCellularConfirm.value && (phase.value === 'loading' || phase.value === 'buffering'))
+const showSingleSpinner = computed(
+  () => props.active && !needsCellularConfirm.value && (launchingNative.value || phase.value === 'loading' || phase.value === 'buffering'),
+)
 const showCenterAction = computed(() => {
   if (!props.active || needsCellularConfirm.value || showSingleSpinner.value || phase.value === 'error' || phase.value === 'idle') return false
   if (phase.value === 'ready' || phase.value === 'paused') return true
@@ -117,11 +127,31 @@ function resolveVideoMime(name: string, mimeType?: string | null): string {
   return 'video/mp4'
 }
 
+function clearStallTimers() {
+  if (stallTimer) { clearTimeout(stallTimer); stallTimer = undefined }
+  if (offlineTimer) { clearTimeout(offlineTimer); offlineTimer = undefined }
+}
+
 function clearTimers() {
   if (waitingTimer) { clearTimeout(waitingTimer); waitingTimer = undefined }
+  clearStallTimers()
   if (controlsHideTimer) { clearTimeout(controlsHideTimer); controlsHideTimer = undefined }
   if (seekUnlockTimer) { clearTimeout(seekUnlockTimer); seekUnlockTimer = undefined }
   clearLongPress()
+}
+
+function armStallTimeout(seq: number, timeoutMs = 20_000) {
+  if (stallTimer) clearTimeout(stallTimer)
+  stallTimer = setTimeout(() => {
+    stallTimer = undefined
+    if (seq !== runSeq || !props.active) return
+    if (phase.value !== 'loading' && phase.value !== 'buffering') return
+    if (!networkStatus.online) {
+      failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+      return
+    }
+    failPlayback('network', '视频加载超时', '当前网络较慢或存储连接不稳定，请稍后重试')
+  }, timeoutMs)
 }
 
 function clearLongPress() {
@@ -208,6 +238,8 @@ function teardownVideo() {
   savedResumePosition = null
   resumePromptEvaluated = false
   speedBoosting = false
+  lastProgressTime = 0
+  lastBufferedEdge = 0
 }
 
 function evaluateResumePrompt() {
@@ -219,29 +251,58 @@ function evaluateResumePrompt() {
   }
 }
 
-function describeMediaError(code?: number): string {
+function failPlaybackFromMediaError(code?: number) {
+  if (!networkStatus.online) {
+    failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+    return
+  }
   switch (code) {
     case 1:
-      return '视频加载被中断，请重试'
+      failPlayback('unknown', '视频加载中断', '加载过程意外中断，请重新尝试')
+      return
     case 2:
-      return '网络连接不稳定，无法从存储读取该视频，请检查网络后重试'
+      failPlayback('network', '网络连接异常', '网络不稳定，无法从存储读取该视频，请检查网络后重试')
+      return
     case 3:
     case 4:
-      return nativePlayerAvailable
-        ? '内置播放器不支持该视频编码，请点击「系统播放器播放」'
-        : '当前浏览器暂不支持该视频格式或编码，建议下载原件观看'
+      failPlayback(
+        'format',
+        '暂不支持此视频格式',
+        nativePlayerAvailable
+          ? '内置播放器不支持该视频编码，可尝试系统播放器或下载原件'
+          : '当前浏览器暂不支持该视频格式或编码，建议下载原件观看',
+      )
+      return
     default:
-      return '视频加载失败，可能是当前网络或存储连接不稳定，请重试'
+      failPlayback('network', '视频加载失败', '可能是当前网络或存储连接不稳定，请稍后重试')
   }
 }
 
-function failPlayback(message: string) {
+function failPlayback(kind: ErrorKind, title: string, message: string) {
   clearTimers()
   disposeHls?.()
   disposeHls = undefined
+  errorKind.value = kind
+  errorTitle.value = title
   playbackError.value = message
   phase.value = 'error'
   controlsVisible.value = true
+}
+
+function classifyTicketError(err: unknown): [ErrorKind, string, string] {
+  if (!networkStatus.online) {
+    return ['network', '当前无网络连接', '请检查网络连接后重试']
+  }
+  const status = (err as { response?: { status?: number }; status?: number } | null)?.response?.status
+    ?? (err as { status?: number } | null)?.status
+  const rawMessage = normalizeErrorMessage(err, '')
+  if (status === 401 || status === 403 || status === 404) {
+    return ['auth', '无法加载视频', rawMessage || '视频访问权限已失效或文件不存在，请返回重试']
+  }
+  if (rawMessage && /网络|超时|连接|network|timeout|fetch/i.test(rawMessage)) {
+    return ['network', '网络连接异常', rawMessage]
+  }
+  return ['network', '视频加载失败', rawMessage || '获取播放地址失败，请检查网络后重试']
 }
 
 /**
@@ -252,6 +313,8 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
   const seq = ++runSeq
   teardownVideo()
   progressNode = { spaceId: props.node.spaceId, id: props.node.id }
+  errorKind.value = 'unknown'
+  errorTitle.value = ''
   playbackError.value = ''
   activeAsset = 'ORIGINAL'
   activeStreamUrl = ''
@@ -263,6 +326,12 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
     return
   }
 
+  if (!networkStatus.online) {
+    needsCellularConfirm.value = false
+    failPlayback('network', '当前无网络连接', '请检查网络连接后重试')
+    return
+  }
+
   if (!bypassCellular && shouldWarnVideoOnNetwork(networkPrefs, networkStatus)) {
     needsCellularConfirm.value = true
     phase.value = 'idle'
@@ -271,7 +340,6 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
 
   needsCellularConfirm.value = false
   phase.value = 'loading'
-  loadingStatusText.value = '正在加载视频…'
   controlsVisible.value = true
 
   if (startPos <= 0) {
@@ -294,9 +362,10 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
       forceProxy: false,
       quality: qualityMode.value,
     })
-  } catch {
+  } catch (err: unknown) {
     if (seq !== runSeq) return
-    failPlayback('获取视频播放地址失败，请检查网络后重试')
+    const [kind, title, message] = classifyTicketError(err)
+    failPlayback(kind, title, message)
     return
   }
   if (seq !== runSeq) return
@@ -330,11 +399,11 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
       el.removeAttribute('src')
       const dispose = await attachHlsPlayback(el, ticket.streamUrl, (reason) => {
         if (seq !== runSeq) return
-        failPlayback(
-          reason === 'media'
-            ? '当前设备暂不支持该视频编码，建议下载原件观看'
-            : '网络连接不稳定，无法加载视频流，请检查网络后重试',
-        )
+        if (reason === 'media') {
+          failPlayback('format', '暂不支持此视频格式', '当前设备暂不支持该视频编码，建议下载原件观看')
+        } else {
+          failPlayback('network', '网络连接异常', '网络连接不稳定，无法加载视频流，请检查网络后重试')
+        }
       })
       if (seq !== runSeq || videoRef.value !== el) {
         dispose()
@@ -343,13 +412,14 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
       disposeHls = dispose
     } catch {
       if (seq !== runSeq) return
-      failPlayback('当前浏览器暂不支持该流式视频格式，建议下载原件观看')
+      failPlayback('format', '暂不支持此视频格式', '当前浏览器暂不支持该流式视频格式，建议下载原件观看')
       return
     }
   } else {
     el.src = ticket.streamUrl
     el.load()
   }
+  armStallTimeout(seq, 25_000)
 }
 
 async function handleRetryPlayback() {
@@ -369,40 +439,55 @@ function playVideoNow() {
   }
   const el = videoRef.value
   if (!el) return
+  const seq = runSeq
   el.muted = false
   el.playbackRate = currentRate.value
+  if (el.readyState < 3 && phase.value !== 'loading') {
+    phase.value = 'buffering'
+  }
+  if (el.readyState < 3) {
+    armStallTimeout(seq, 20_000)
+  }
   const promise = el.play()
   if (promise && typeof promise.then === 'function') {
     promise.then(() => {
+      if (seq !== runSeq || videoRef.value !== el) return
+      if (el.paused || phase.value === 'error' || phase.value === 'paused') return
+      if (phase.value === 'playing') return
       if (el.readyState >= 3) {
+        clearWaitingTimer()
+        clearStallTimers()
         firstFrame.value = true
         phase.value = 'playing'
         scheduleHideControls()
-      } else {
-        loadingStatusText.value = '正在缓冲视频…'
-        phase.value = 'buffering'
       }
     }).catch((err: unknown) => {
+      if (seq !== runSeq || videoRef.value !== el) return
+      clearStallTimers()
       const name = (err as { name?: string } | null)?.name
       if (name === 'NotAllowedError') {
         phase.value = 'ready'
         controlsVisible.value = true
+      } else if (name === 'AbortError') {
+        if (el.paused && phase.value !== 'error') {
+          phase.value = 'paused'
+          controlsVisible.value = true
+        }
       } else if (el.error) {
-        failPlayback(describeMediaError(el.error.code))
+        failPlaybackFromMediaError(el.error.code)
+      } else if (!networkStatus.online) {
+        failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
       } else {
         phase.value = 'paused'
         controlsVisible.value = true
       }
     })
-  } else {
-    if (el.readyState >= 3) {
-      firstFrame.value = true
-      phase.value = 'playing'
-      scheduleHideControls()
-    } else {
-      loadingStatusText.value = '正在缓冲视频…'
-      phase.value = 'buffering'
-    }
+  } else if (el.readyState >= 3) {
+    clearWaitingTimer()
+    clearStallTimers()
+    firstFrame.value = true
+    phase.value = 'playing'
+    scheduleHideControls()
   }
 }
 
@@ -510,7 +595,12 @@ async function launchNativePlayback(seq = runSeq) {
       void mobileDriveApi.saveProgress(props.node.spaceId, props.node.id, 'VIDEO', nextPos).catch(() => undefined)
     }
     if (result.failed) {
-      failPlayback(result.error?.trim() || '系统播放器加载失败，可能是网络或存储连接不稳定，请重试')
+      const detail = result.error?.trim() || '可能是当前网络或存储连接不稳定，请稍后重试'
+      failPlayback(
+        !networkStatus.online ? 'network' : 'unknown',
+        !networkStatus.online ? '当前无网络连接' : '系统播放器加载失败',
+        detail,
+      )
       return
     }
     if (phase.value === 'playing') phase.value = 'paused'
@@ -519,7 +609,7 @@ async function launchNativePlayback(seq = runSeq) {
     if (seq !== runSeq) return
     const msg = err instanceof Error ? err.message : ''
     if (nativeDirectOnly.value) {
-      failPlayback(msg || '无法打开系统播放器，请重试或下载原件')
+      failPlayback('unknown', '无法打开系统播放器', msg || '请稍后重试或下载原件观看')
     }
   } finally {
     launchingNative.value = false
@@ -571,41 +661,61 @@ function onVideoLoadedData() {
   if (el.videoWidth > 0 && el.videoHeight > 0) {
     firstFrame.value = true
   }
-  if (phase.value === 'loading' && el.paused) {
-    phase.value = 'ready'
-    controlsVisible.value = true
+  if (phase.value === 'loading' && !el.paused && el.readyState >= 3) {
+    clearWaitingTimer()
+    clearStallTimers()
+    phase.value = 'playing'
+    scheduleHideControls()
   }
 }
 
 function onVideoPlaying() {
   clearWaitingTimer()
+  clearStallTimers()
   firstFrame.value = true
   phase.value = 'playing'
   scheduleHideControls()
 }
 
 function onVideoWaiting() {
-  if (phase.value === 'error' || phase.value === 'paused' || scrubbing.value) return
+  if (phase.value === 'error' || phase.value === 'paused' || phase.value === 'ready' || scrubbing.value) return
+  const seq = runSeq
   clearWaitingTimer()
+  const delay = firstFrame.value ? 180 : 0
   waitingTimer = setTimeout(() => {
     waitingTimer = undefined
     const el = videoRef.value
-    if (el && !el.paused && el.readyState < 3 && phase.value !== 'error') {
-      loadingStatusText.value = '正在缓冲…'
+    if (seq === runSeq && el && !el.paused && el.readyState < 3 && phase.value !== 'error') {
       phase.value = 'buffering'
+      armStallTimeout(seq, 18_000)
     }
-  }, 300)
+  }, delay)
+}
+
+function onVideoStalled() {
+  if (phase.value === 'error' || phase.value === 'paused' || phase.value === 'ready' || scrubbing.value) return
+  if (!networkStatus.online) {
+    failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+    return
+  }
+  const el = videoRef.value
+  if (el && !el.paused && el.readyState < 3) {
+    phase.value = 'buffering'
+    armStallTimeout(runSeq, 15_000)
+  }
 }
 
 function onVideoCanPlay() {
   clearWaitingTimer()
+  clearStallTimers()
   const el = videoRef.value
   if (!el || phase.value === 'error') return
   if (el.videoWidth > 0 && el.videoHeight > 0) firstFrame.value = true
-  if (phase.value === 'buffering' && !el.paused && !scrubbing.value) {
+  if ((phase.value === 'loading' || phase.value === 'buffering') && !el.paused && !scrubbing.value) {
+    firstFrame.value = true
     phase.value = 'playing'
     scheduleHideControls()
-  } else if (phase.value === 'loading' && el.paused) {
+  } else if (phase.value === 'loading' && el.paused && el.readyState >= 3) {
     phase.value = 'ready'
     controlsVisible.value = true
   }
@@ -613,6 +723,7 @@ function onVideoCanPlay() {
 
 function onVideoPause() {
   clearWaitingTimer()
+  clearStallTimers()
   progressReporter.flush()
   if (scrubbing.value) return
   if (phase.value === 'playing' || phase.value === 'buffering') {
@@ -624,6 +735,7 @@ function onVideoPause() {
 
 function onVideoEnded() {
   clearWaitingTimer()
+  clearStallTimers()
   progressReporter.flush()
   phase.value = 'paused'
   controlsVisible.value = true
@@ -633,6 +745,7 @@ function onVideoEnded() {
 function onVideoSeeking() {
   if (phase.value !== 'error' && !scrubbing.value) {
     phase.value = 'buffering'
+    armStallTimeout(runSeq, 18_000)
   }
 }
 
@@ -646,13 +759,22 @@ function onVideoSeeked() {
   if (!el) return
   if (Number.isFinite(el.currentTime)) {
     currentTime.value = el.currentTime
+    lastProgressTime = el.currentTime
   }
   updateBuffered(el)
   if (wasPlayingBeforeScrub) {
     wasPlayingBeforeScrub = false
     playVideoNow()
   } else if (phase.value === 'buffering') {
-    phase.value = el.paused ? 'paused' : 'playing'
+    if (el.paused) {
+      clearStallTimers()
+      phase.value = 'paused'
+    } else if (el.readyState >= 3) {
+      clearStallTimers()
+      firstFrame.value = true
+      phase.value = 'playing'
+      scheduleHideControls()
+    }
   }
 }
 
@@ -661,8 +783,12 @@ function onVideoTimeUpdate() {
   if (!el || scrubbing.value || seekLocked || el.seeking) return
   const sec = Number(el.currentTime)
   if (Number.isFinite(sec)) {
+    const advanced = sec > lastProgressTime + 0.01 || (lastProgressTime === 0 && sec > 0)
     currentTime.value = sec
-    if (sec > 0 && (phase.value === 'buffering' || phase.value === 'loading') && !el.paused) {
+    if (advanced) lastProgressTime = sec
+    if (advanced && (phase.value === 'buffering' || phase.value === 'loading') && !el.paused) {
+      clearWaitingTimer()
+      clearStallTimers()
       firstFrame.value = true
       phase.value = 'playing'
       scheduleHideControls()
@@ -676,7 +802,15 @@ function onVideoTimeUpdate() {
 }
 
 function onVideoProgress() {
-  if (videoRef.value) updateBuffered(videoRef.value)
+  const el = videoRef.value
+  if (!el) return
+  updateBuffered(el)
+  if (bufferedEnd.value > lastBufferedEdge + 0.5) {
+    lastBufferedEdge = bufferedEnd.value
+    if (phase.value === 'loading' || phase.value === 'buffering') {
+      armStallTimeout(runSeq, 20_000)
+    }
+  }
 }
 
 function updateBuffered(el: HTMLVideoElement) {
@@ -694,7 +828,7 @@ function updateBuffered(el: HTMLVideoElement) {
 function onVideoError() {
   const el = videoRef.value
   if (!el?.error) return
-  failPlayback(describeMediaError(el.error.code))
+  failPlaybackFromMediaError(el.error.code)
 }
 
 function seekToTarget(target: number, resumeAfterSeek: boolean) {
@@ -840,6 +974,26 @@ watch(
   },
 )
 
+watch(
+  () => networkStatus.online,
+  (online) => {
+    if (offlineTimer) {
+      clearTimeout(offlineTimer)
+      offlineTimer = undefined
+    }
+    if (!props.active) return
+    if (!online && (phase.value === 'loading' || phase.value === 'buffering')) {
+      const seq = runSeq
+      offlineTimer = setTimeout(() => {
+        offlineTimer = undefined
+        if (seq === runSeq && !networkStatus.online && (phase.value === 'loading' || phase.value === 'buffering')) {
+          failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+        }
+      }, 2000)
+    }
+  },
+)
+
 onBeforeUnmount(() => {
   runSeq += 1
   posterSeq += 1
@@ -892,7 +1046,9 @@ onBeforeUnmount(() => {
         @loadeddata="onVideoLoadedData"
         @playing="onVideoPlaying"
         @waiting="onVideoWaiting"
+        @stalled="onVideoStalled"
         @canplay="onVideoCanPlay"
+        @canplaythrough="onVideoCanPlay"
         @pause="onVideoPause"
         @ended="onVideoEnded"
         @seeking="onVideoSeeking"
@@ -908,74 +1064,108 @@ onBeforeUnmount(() => {
         class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
         <div
-          class="pointer-events-auto w-full max-w-xs max-h-full overflow-y-auto rounded-2xl border border-white/15 bg-black/75 p-5 text-center space-y-3 backdrop-blur"
+          class="pointer-events-auto w-full max-w-[300px] max-h-full overflow-y-auto rounded-[24px] border border-white/12 bg-[#161922]/85 p-5 text-center space-y-3 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-xl"
           @click.stop
         >
-          <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
+          <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-400/15 text-amber-300">
             <WifiOff :size="20" />
           </div>
-          <p class="text-sm font-semibold">当前处于移动网络</p>
-          <p class="text-xs text-white/75">
-            该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
-          </p>
-          <div class="flex gap-2 pt-1">
+          <div class="space-y-1">
+            <p class="text-[15px] font-semibold text-white">当前处于移动网络</p>
+            <p class="text-xs leading-relaxed text-white/70">
+              该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
+            </p>
+          </div>
+          <div class="pt-1">
             <IosButton block size="small" round type="primary" @click="startPlaybackFlow(true)">继续播放</IosButton>
           </div>
         </div>
       </div>
 
-      <!-- 唯一统一的加载/缓冲动效（带状态文案，真实出帧后才隐藏） -->
+      <!-- 纯图标加载态（无文字提示，未可播时始终展示，真实播放后立即消失） -->
       <div
         v-else-if="showSingleSpinner"
-        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-6"
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
       >
         <div
-          class="inline-flex items-center gap-2.5 rounded-full border border-white/15 bg-black/65 px-4 py-2.5 text-xs font-medium text-white/95 shadow-lg backdrop-blur-md"
+          class="inline-flex h-14 w-14 items-center justify-center rounded-full border border-white/12 bg-[#161922]/65 text-white shadow-[0_12px_32px_rgba(0,0,0,0.35)] backdrop-blur-xl"
           role="status"
-          :aria-label="loadingStatusText"
+          aria-label="加载中"
         >
-          <Loader2 :size="18" class="animate-spin text-white" />
-          <span>{{ loadingStatusText }}</span>
+          <k-preloader class="!h-6 !w-6 !text-white" />
         </div>
       </div>
 
-      <!-- 极简不可播重试卡片（仅在最优直连失败时出现，明确区分网络与格式原因） -->
+      <!-- 加载失败反馈卡片（与深色磨砂主题一致，区分网络/格式/其他原因） -->
       <div
         v-else-if="active && phase === 'error'"
         class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
         <div
-          class="pointer-events-auto w-full max-w-xs max-h-full overflow-y-auto rounded-2xl border border-white/15 bg-black/70 p-5 text-center space-y-3 backdrop-blur"
+          class="pointer-events-auto w-full max-w-[300px] max-h-full overflow-y-auto rounded-[24px] border border-white/12 bg-[#161922]/85 p-5 text-center space-y-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-xl"
+          role="alert"
           @click.stop
         >
-          <p class="text-sm font-medium text-white/90">暂时无法播放</p>
-          <p v-if="playbackError" class="text-xs text-white/80 break-words">{{ playbackError }}</p>
-          <IosButton
-            v-if="nativePlayerAvailable"
-            block
-            size="small"
-            round
-            type="primary"
-            :loading="launchingNative"
-            @click="launchNativePlayback()"
+          <div
+            class="mx-auto flex h-11 w-11 items-center justify-center rounded-full"
+            :class="
+              errorKind === 'network'
+                ? 'bg-amber-400/15 text-amber-300'
+                : errorKind === 'format'
+                  ? 'bg-sky-400/15 text-sky-300'
+                  : 'bg-rose-400/15 text-rose-300'
+            "
           >
-            系统播放器播放
-          </IosButton>
-          <IosButton
-            block
-            size="small"
-            round
-            plain
-            type="primary"
-            :loading="retrying"
-            @click="handleRetryPlayback"
-          >
-            <span class="inline-flex items-center gap-1">
-              <RefreshCw :size="13" />
-              <span>重试</span>
-            </span>
-          </IosButton>
-          <IosButton block plain size="small" :disabled="retrying" @click="emit('download')">下载原件</IosButton>
+            <WifiOff v-if="errorKind === 'network'" :size="20" />
+            <Film v-else-if="errorKind === 'format'" :size="20" />
+            <AlertCircle v-else :size="20" />
+          </div>
+          <div class="space-y-1">
+            <p class="text-[15px] font-semibold text-white">{{ errorTitle || '暂时无法播放' }}</p>
+            <p v-if="playbackError" class="text-xs leading-relaxed text-white/70 break-words">{{ playbackError }}</p>
+          </div>
+          <div class="space-y-2 pt-0.5">
+            <IosButton
+              v-if="errorKind === 'format' && nativePlayerAvailable"
+              block
+              size="small"
+              round
+              type="primary"
+              :loading="launchingNative"
+              @click="launchNativePlayback()"
+            >
+              系统播放器播放
+            </IosButton>
+            <IosButton
+              block
+              size="small"
+              round
+              :plain="errorKind === 'format' && nativePlayerAvailable"
+              type="primary"
+              :loading="retrying"
+              @click="handleRetryPlayback"
+            >
+              <span class="inline-flex items-center gap-1.5">
+                <RefreshCw :size="14" />
+                <span>重新加载</span>
+              </span>
+            </IosButton>
+            <IosButton
+              v-if="errorKind !== 'format' && nativePlayerAvailable && networkStatus.online"
+              block
+              size="small"
+              round
+              plain
+              type="primary"
+              :loading="launchingNative"
+              @click="launchNativePlayback()"
+            >
+              系统播放器播放
+            </IosButton>
+            <IosButton block variant="ghost" size="small" :disabled="retrying" class="!text-white/75" @click="emit('download')">
+              下载原件
+            </IosButton>
+          </div>
         </div>
       </div>
 
