@@ -1,5 +1,36 @@
 export type UploadTaskStatus = 'queued' | 'uploading' | 'paused' | 'completed' | 'error' | 'cancelled'
 
+function createQueueSpeedMeter(windowMs = 3000) {
+  const samples: { t: number; bytes: number }[] = []
+  let lastSpeed = 0
+  return {
+    sample(loadedBytes: number, totalBytes: number, now = Date.now()) {
+      const clamped = Math.max(0, loadedBytes)
+      if (samples.length > 0 && clamped < samples[samples.length - 1]!.bytes) {
+        samples.length = 0
+        lastSpeed = 0
+      }
+      samples.push({ t: now, bytes: clamped })
+      const cutoff = now - windowMs
+      while (samples.length > 2 && samples[0]!.t < cutoff) samples.shift()
+      const first = samples[0]!
+      const dt = (now - first.t) / 1000
+      const dBytes = clamped - first.bytes
+      if (dt >= 0.25 && dBytes > 0) {
+        const instant = dBytes / dt
+        lastSpeed = lastSpeed > 0 ? lastSpeed * 0.4 + instant * 0.6 : instant
+      } else if (dt >= 3 && dBytes === 0) {
+        lastSpeed = 0
+      }
+      const remaining = Math.max(0, totalBytes - clamped)
+      return {
+        speedBps: Math.round(lastSpeed),
+        etaSeconds: lastSpeed > 0 && remaining > 0 ? remaining / lastSpeed : null,
+      }
+    },
+  }
+}
+
 export interface UploadQueueItem {
   id: string
   name: string
@@ -10,6 +41,9 @@ export interface UploadQueueItem {
   status: UploadTaskStatus
   message: string
   attempts: number
+  speedBps?: number
+  etaSeconds?: number | null
+  loadedBytes?: number
 }
 
 export interface RetryOptions {
@@ -119,6 +153,7 @@ export function createUploadQueue(
 ) {
   const items: UploadQueueItem[] = []
   const controllers = new Map<string, AbortController>()
+  const meters = new Map<string, ReturnType<typeof createQueueSpeedMeter>>()
   let running = false
   let seq = 0
 
@@ -158,22 +193,42 @@ export function createUploadQueue(
         if (!next) break
         const ctrl = new AbortController()
         controllers.set(next.id, ctrl)
+        const meter = createQueueSpeedMeter()
+        meters.set(next.id, meter)
         next.status = 'uploading'
         next.message = ''
+        next.speedBps = 0
+        next.etaSeconds = null
         next.attempts++
         notify()
         try {
           await executor(next, (percent, message) => {
             next.percent = percent
             if (message !== undefined) next.message = message
+            const totalBytes = next.file?.size || 0
+            const loadedBytes = Math.round((Math.max(0, Math.min(100, percent)) / 100) * totalBytes)
+            next.loadedBytes = loadedBytes
+            if (percent >= 100 || (next.message && next.message.includes('合并'))) {
+              next.speedBps = 0
+              next.etaSeconds = null
+            } else if (totalBytes > 0) {
+              const sample = meter.sample(loadedBytes, totalBytes)
+              next.speedBps = sample.speedBps
+              next.etaSeconds = sample.etaSeconds
+            }
             notifyProgressThrottled()
           }, ctrl.signal)
           if (next.status === 'uploading') {
             next.percent = 100
             next.status = 'completed'
             next.message = ''
+            next.speedBps = 0
+            next.etaSeconds = null
+            next.loadedBytes = next.file?.size || 0
           }
         } catch (err) {
+          next.speedBps = 0
+          next.etaSeconds = null
           const currentStatus = next.status as UploadTaskStatus
           if (currentStatus === 'paused' || currentStatus === 'cancelled') {
             // 保持用户主动触发的状态
@@ -186,6 +241,7 @@ export function createUploadQueue(
           }
         } finally {
           controllers.delete(next.id)
+          meters.delete(next.id)
           notify()
         }
       }

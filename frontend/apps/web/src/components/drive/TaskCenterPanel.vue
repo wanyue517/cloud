@@ -4,6 +4,7 @@ import { ArrowUpDown, CheckCircle2, Columns2, PauseCircle, RefreshCw, RotateCcw,
 import { Button } from '@repo/ui/button'
 import { Separator } from '@repo/ui/separator'
 import { statusLabel, type UploadQueueItem } from '@/lib/upload-queue'
+import { formatTransferEta, formatTransferSpeed } from '@repo/drive-core/format'
 import { request } from '@/utils/request'
 import UploadConflictDialog, { type PcConflictDecision } from './UploadConflictDialog.vue'
 
@@ -181,7 +182,13 @@ onMounted(() => { void loadServerSessions() })
           <div class="flex items-center justify-between gap-3">
             <div class="min-w-0">
               <strong class="block text-sm truncate">{{ task.name }}</strong>
-              <span class="text-xs text-muted-foreground">{{ statusLabel(task.status, task.message) }} · {{ task.percent }}%</span>
+              <span class="text-xs text-muted-foreground tabular-nums">
+                {{ statusLabel(task.status, task.message) }} · {{ task.percent }}%
+                <template v-if="task.status === 'uploading' && formatTransferSpeed(task.speedBps)">
+                  · {{ formatTransferSpeed(task.speedBps) }}
+                  <template v-if="formatTransferEta(task.etaSeconds)"> · 剩余 {{ formatTransferEta(task.etaSeconds) }}</template>
+                </template>
+              </span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <Button v-if="isConflictTask(task)" variant="secondary" size="sm" @click="openCompare(task)">

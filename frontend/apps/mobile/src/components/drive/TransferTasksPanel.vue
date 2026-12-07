@@ -4,11 +4,19 @@ import { isTrackedPrivateSpace } from '@repo/session/private-session'
 import { spacesState } from '@/stores/spaces'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { Columns2, Pause, Play, RefreshCw, RotateCcw, Trash2, X } from '@lucide/vue'
+import { Columns2, Download, Pause, Play, RefreshCw, RotateCcw, Trash2, Upload, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
-import { formatBytes, formatDateTime } from '@repo/drive-core/format'
+import { formatBytes, formatDateTime, formatTransferEta, formatTransferSpeed } from '@repo/drive-core/format'
 import { statusLabel, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { mobileDriveApi, type UploadSession } from '@/api/drive'
+import {
+  activeDownloadItems,
+  cancelDownloadTask,
+  clearFinishedDownloadTasks,
+  downloadState,
+  isNativeDownloadQueueEnabled,
+  retryDownloadTask,
+} from '@/stores/downloads'
 import {
   activeUploadItems,
   cancelUploadTask,
@@ -47,6 +55,8 @@ function safeTaskName(item: { spaceId: string; name: string }) {
     : item.name
 }
 
+const transferDirection = ref<'upload' | 'download'>('upload')
+const showDownloadTab = isNativeDownloadQueueEnabled()
 const activeTab = ref<TaskTab>('active')
 const compareSheetOpen = ref(false)
 const compareTarget = ref<UploadQueueItem | null>(null)
@@ -151,18 +161,140 @@ function sessionBadgeClass(status: string): string {
   }
 }
 
+function formatSpeedEtaLine(speedBps?: number, etaSeconds?: number | null): string {
+  const speed = formatTransferSpeed(speedBps)
+  if (!speed) return ''
+  const eta = formatTransferEta(etaSeconds)
+  return eta ? `${speed} · 剩余 ${eta}` : speed
+}
+
 defineExpose({
+  transferDirection,
   activeTab,
   serverLoading,
   loadServerSessions,
   pauseAllUploadTasks,
   retryAllUploadTasks,
   clearFinishedUploadTasks,
+  clearFinishedDownloadTasks,
 })
 </script>
 
 <template>
   <div class="flex-1 min-h-0 flex flex-col">
+    <!-- App 端顶层切换：上传 / 下载 -->
+    <div v-if="showDownloadTab" :class="props.compact ? 'pb-2' : 'bg-background px-3 pt-2'">
+      <div class="grid grid-cols-2 gap-1 rounded-xl bg-muted/80 p-1">
+        <button
+          type="button"
+          class="mobile-option-control inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors"
+          :class="transferDirection === 'upload' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
+          @click="transferDirection = 'upload'"
+        >
+          <Upload :size="13" />
+          <span>上传</span>
+          <span v-if="activeUploadItems.length > 0" class="tabular-nums text-[11px] opacity-80">({{ activeUploadItems.length }})</span>
+        </button>
+        <button
+          type="button"
+          class="mobile-option-control inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors"
+          :class="transferDirection === 'download' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'"
+          @click="transferDirection = 'download'"
+        >
+          <Download :size="13" />
+          <span>下载</span>
+          <span v-if="activeDownloadItems.length > 0" class="tabular-nums text-[11px] opacity-80">({{ activeDownloadItems.length }})</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 下载任务列表（仅 App 端展示） -->
+    <template v-if="showDownloadTab && transferDirection === 'download'">
+      <div class="flex items-center justify-between px-4 py-2 text-xs text-muted-foreground border-b border-border/60">
+        <span>共 {{ downloadState.items.length }} 项下载任务（图片/视频默认保存到系统相册）</span>
+        <button
+          v-if="downloadState.items.some(i => i.status === 'completed' || i.status === 'error' || i.status === 'cancelled')"
+          type="button"
+          class="text-primary font-medium active:opacity-70"
+          @click="clearFinishedDownloadTasks"
+        >
+          清理记录
+        </button>
+      </div>
+      <div class="flex-1" :class="props.compact ? 'pb-4 pt-2' : 'm-page py-2 pb-16'">
+        <EmptyState
+          v-if="downloadState.items.length === 0"
+          title="暂无下载任务"
+          description="在文件列表或预览页点击下载/保存到相册即可在此查看实时进度"
+        />
+        <div v-else class="m-record-list">
+          <div
+            v-for="item in downloadState.items"
+            :key="item.id"
+            class="m-record flex items-center justify-between gap-3"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
+                <span class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {{ item.target === 'photos' ? '相册' : '文件' }}
+                </span>
+              </div>
+              <p class="text-xs leading-snug text-muted-foreground mt-0.5 tabular-nums whitespace-normal break-words">
+                <template v-if="item.size > 0">{{ formatBytes(item.size) }} · </template>{{ item.message }}
+                <template v-if="item.status === 'downloading' && formatSpeedEtaLine(item.speedBps, item.etaSeconds)">
+                  · {{ formatSpeedEtaLine(item.speedBps, item.etaSeconds) }}
+                </template>
+              </p>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <div
+                v-if="item.status === 'downloading' || item.status === 'saving'"
+                class="relative flex h-9 w-9 shrink-0 items-center justify-center"
+                :aria-label="`进度 ${item.percent}%`"
+              >
+                <svg class="h-9 w-9 -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
+                  <circle cx="18" cy="18" :r="RING_RADIUS" fill="none" stroke="currentColor" stroke-width="2.6" class="text-muted" />
+                  <circle
+                    cx="18"
+                    cy="18"
+                    :r="RING_RADIUS"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.6"
+                    stroke-linecap="round"
+                    class="text-primary transition-[stroke-dashoffset] duration-150"
+                    :stroke-dasharray="RING_CIRCUMFERENCE"
+                    :stroke-dashoffset="ringDashOffset(item.percent)"
+                  />
+                </svg>
+                <span class="absolute text-[10px] font-semibold tabular-nums text-foreground">{{ item.percent }}%</span>
+              </div>
+              <button
+                v-if="item.status === 'downloading'"
+                type="button"
+                class="m-icon-action text-destructive"
+                aria-label="取消下载"
+                @click="cancelDownloadTask(item.id)"
+              >
+                <X :size="16" />
+              </button>
+              <button
+                v-else-if="item.status === 'error' || item.status === 'cancelled'"
+                type="button"
+                class="m-icon-action text-primary"
+                aria-label="重新下载"
+                @click="retryDownloadTask(item.id)"
+              >
+                <RotateCcw :size="16" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <template v-else>
     <!-- 顶部 Segmented Tab -->
     <div :class="props.compact ? 'pb-2.5' : 'border-b border-border bg-background px-3 py-2'">
       <div class="m-segmented grid grid-cols-4 gap-1 rounded-xl bg-muted p-1">
@@ -249,8 +381,11 @@ defineExpose({
         >
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
-            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words">
+            <p class="text-xs leading-snug text-muted-foreground mt-0.5 tabular-nums whitespace-normal break-words">
               <template v-if="item.file.size > 0">{{ formatBytes(item.file.size) }} · </template>{{ statusLabel(item.status, item.message) }}
+              <template v-if="item.status === 'uploading' && formatSpeedEtaLine(item.speedBps, item.etaSeconds)">
+                · {{ formatSpeedEtaLine(item.speedBps, item.etaSeconds) }}
+              </template>
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-1">
@@ -319,8 +454,11 @@ defineExpose({
         >
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(item) }}</p>
-            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words">
+            <p class="text-xs leading-snug text-muted-foreground mt-0.5 tabular-nums whitespace-normal break-words">
               <template v-if="item.file.size > 0">{{ formatBytes(item.file.size) }} · </template>{{ statusLabel(item.status, item.message) }}
+              <template v-if="item.status === 'uploading' && formatSpeedEtaLine(item.speedBps, item.etaSeconds)">
+                · {{ formatSpeedEtaLine(item.speedBps, item.etaSeconds) }}
+              </template>
             </p>
           </div>
           <span
@@ -475,6 +613,7 @@ defineExpose({
         </div>
       </div>
     </PullRefresh>
+    </template>
   </div>
 
   <UploadConflictCompareSheet

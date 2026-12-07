@@ -1,9 +1,23 @@
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { saveNativeLivePhoto, supportsNativeLivePhoto } from '@/native/live-photo'
 import { resolvePreviewKind } from '@repo/drive-core/preview-registry'
+import { enqueueNativeDownload, isNativeDownloadQueueEnabled, type DownloadTarget } from '@/stores/downloads'
 import { triggerBlobDownload } from './file-actions'
 
-export async function downloadNode(node: DriveNode, versionId?: string): Promise<void> {
+export interface DownloadNodeOptions {
+  target?: 'auto' | DownloadTarget
+}
+
+export async function downloadNode(
+  node: DriveNode,
+  versionId?: string,
+  options?: DownloadNodeOptions,
+): Promise<void> {
+  if (isNativeDownloadQueueEnabled()) {
+    await enqueueNativeDownload(node, versionId, options?.target ?? 'auto')
+    return
+  }
+
   const version = versionId ?? node.currentVersionId ?? undefined
   const stem = node.name.replace(/\.[^.]+$/, '')
   if (resolvePreviewKind(node.name, node.mimeType) === 'image') {

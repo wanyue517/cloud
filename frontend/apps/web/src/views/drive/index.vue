@@ -95,6 +95,7 @@ import type { SearchHit } from '@/api/search'
 import { mainFilenameRange, partitionBreadcrumbs } from '@/lib/tree'
 import { getOrFetchThumbnail, clearPreviewCaches } from '@/lib/thumb-cache'
 import { createUploadQueue, statusLabel, type UploadQueueItem } from '@/lib/upload-queue'
+import { formatTransferEta, formatTransferSpeed } from '@repo/drive-core/format'
 import {
   DEFAULT_TREE_WIDTH,
   MAX_TREE_WIDTH,
@@ -2072,7 +2073,13 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
             <Button v-if="task.status !== 'completed' && task.status !== 'cancelled'" variant="ghost" size="sm" class="text-destructive" @click="uploadQueue.cancel(task.id)">取消</Button>
           </div>
         </div>
-        <small>{{ statusLabel(task.status, task.message) }} · {{ task.percent }}%</small>
+        <small class="tabular-nums">
+          {{ statusLabel(task.status, task.message) }} · {{ task.percent }}%
+          <template v-if="task.status === 'uploading' && formatTransferSpeed(task.speedBps)">
+            · {{ formatTransferSpeed(task.speedBps) }}
+            <template v-if="formatTransferEta(task.etaSeconds)"> · {{ formatTransferEta(task.etaSeconds) }}</template>
+          </template>
+        </small>
         <div
           role="progressbar"
           :aria-valuenow="task.percent"

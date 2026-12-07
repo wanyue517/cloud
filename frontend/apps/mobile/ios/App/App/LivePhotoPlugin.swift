@@ -29,6 +29,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "otherCacheStats", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearOtherCaches", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveMediaToPhotos", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
@@ -256,6 +257,37 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         let call = exportCall
         exportCall = nil
         call?.resolve(["saved": !urls.isEmpty])
+    }
+
+    @objc func saveMediaToPhotos(_ call: CAPPluginCall) {
+        guard let session = call.getString("sessionId"), UUID(uuidString: session) != nil,
+              let name = call.getString("filename"), !name.isEmpty, name != ".", name != "..",
+              name == (name as NSString).lastPathComponent else {
+            call.reject("文件路径无效"); return
+        }
+        let mediaKind = (call.getString("mediaKind") ?? "image").lowercased()
+        Task {
+            do {
+                let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                guard status == .authorized || status == .limited else {
+                    throw Self.failure("请在系统设置中允许挽月云盘添加照片或视频到相册")
+                }
+                let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                let directory = cache.appendingPathComponent("cloudlane-export").appendingPathComponent(session).resolvingSymlinksInPath()
+                let url = directory.appendingPathComponent(name).resolvingSymlinksInPath()
+                guard url.deletingLastPathComponent() == directory, FileManager.default.fileExists(atPath: url.path) else {
+                    throw Self.failure("待保存的媒体文件不存在")
+                }
+                try await PHPhotoLibrary.shared().performChanges {
+                    let request = PHAssetCreationRequest.forAsset()
+                    let resourceType: PHAssetResourceType = mediaKind == "video" ? .video : .photo
+                    request.addResource(with: resourceType, fileURL: url, options: nil)
+                }
+                DispatchQueue.main.async { call.resolve(["saved": true]) }
+            } catch {
+                DispatchQueue.main.async { call.reject(error.localizedDescription, "SAVE_PHOTOS_FAILED", error) }
+            }
+        }
     }
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

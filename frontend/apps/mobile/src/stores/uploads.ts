@@ -1,7 +1,7 @@
 import { computed, reactive } from 'vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { isLockedError, normalizeErrorMessage } from '@repo/drive-core/errors'
-import { formatBytes } from '@repo/drive-core/format'
+import { createTransferSpeedMeter, formatBytes } from '@repo/drive-core/format'
 import { createUploadQueue, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { getPrivateSpaceToken, isTrackedPrivateSpace, onPrivateSessionChange } from '@repo/session/private-session'
 import { mobileDriveApi } from '@/api/drive'
@@ -96,6 +96,8 @@ function isPrivateSpaceId(spaceId: string): boolean {
   return isTrackedPrivateSpace(spaceId) || spacesState.all.some(s => s.id === spaceId && s.kind === 'PRIVATE')
 }
 
+const nativeSpeedMeters = new Map<string, ReturnType<typeof createTransferSpeedMeter>>()
+
 function toQueueItem(raw: NativeManualUploadItem): UploadQueueItem {
   // Placeholder File reference satisfies UploadQueueItem type & reports accurate file.size; native manager owns the persisted file on disk.
   const placeholder = (typeof File !== 'undefined'
@@ -103,6 +105,21 @@ function toQueueItem(raw: NativeManualUploadItem): UploadQueueItem {
     : ({ name: raw.name, size: raw.size, type: raw.mimeType } as unknown as File))
   if (typeof File !== 'undefined') {
     try { Object.defineProperty(placeholder, 'size', { value: raw.size }) } catch { /* ignore */ }
+  }
+  let speedBps = 0
+  let etaSeconds: number | null = null
+  const loadedBytes = Math.round((Math.max(0, Math.min(100, raw.percent || 0)) / 100) * (raw.size || 0))
+  if (raw.status === 'uploading' && raw.size > 0 && raw.percent < 100 && !(raw.message || '').includes('合并')) {
+    let meter = nativeSpeedMeters.get(raw.id)
+    if (!meter) {
+      meter = createTransferSpeedMeter()
+      nativeSpeedMeters.set(raw.id, meter)
+    }
+    const sample = meter.sample(loadedBytes, raw.size)
+    speedBps = sample.speedBps
+    etaSeconds = sample.etaSeconds
+  } else {
+    nativeSpeedMeters.delete(raw.id)
   }
   return {
     id: raw.id,
@@ -114,6 +131,9 @@ function toQueueItem(raw: NativeManualUploadItem): UploadQueueItem {
     percent: raw.percent,
     message: raw.error || raw.message || '',
     attempts: raw.attempts || 0,
+    speedBps,
+    etaSeconds,
+    loadedBytes,
   }
 }
 

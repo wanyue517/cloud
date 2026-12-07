@@ -360,11 +360,23 @@ export const mobileDriveApi = {
   downloadZipBatch: (jobId: string) => request.download(`/v1/batch/jobs/${jobId}/download`),
 
   // Content & thumbnail
-  downloadContent: (spaceId: string, nodeId: string, versionId?: string) =>
+  downloadContent: (
+    spaceId: string,
+    nodeId: string,
+    versionId?: string,
+    options?: {
+      signal?: AbortSignal
+      onDownloadProgress?: (event: { loaded: number; total?: number }) => void
+    },
+  ) =>
     request.download(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/content`,
       versionId ? { versionId } : undefined,
-      { timeout: 180_000 },
+      {
+        timeout: 300_000,
+        signal: options?.signal,
+        onDownloadProgress: options?.onDownloadProgress,
+      },
     ),
   textChunk: (
     spaceId: string,
