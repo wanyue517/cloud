@@ -362,7 +362,8 @@ onMounted(() => { void load() })
 
 async function runStorageGc(dryRun: boolean) {
   if (gcBusy.value) return
-  const parsedGrace = Number(gcGraceMinutes.value)
+  const rawGrace = String(gcGraceMinutes.value ?? '').trim()
+  const parsedGrace = rawGrace === '' ? 60 : Number(rawGrace)
   const grace = Math.max(0, Math.min(10080, Number.isFinite(parsedGrace) ? parsedGrace : 60))
   if (!dryRun) {
     const ok = await confirm({

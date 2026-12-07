@@ -115,11 +115,12 @@ public class WebSessionService {
                 tokenHash, tokenHash, MOBILE_ROTATION_GRACE_SECONDS, WEB_ROTATION_GRACE_SECONDS);
         if (sessions.isEmpty()) throw BizException.unauthorized("会话已失效");
         var session = sessions.get(0);
-        String next = random();
         long user = ((Number) session.get("user_id")).longValue();
         int version = ((Number) session.get("session_version")).intValue();
         String clientType = session.get("client_type") == null ? "WEB" : String.valueOf(session.get("client_type"));
+        boolean hitPrev = !tokenHash.equals(session.get("refresh_token_hash"));
         if (isMobileAppClient(clientType)) {
+            String next = random();
             // Sliding 7-day inactivity window + 60s rotation grace window so mobile apps survive
             // dropped refresh responses or concurrent native-background vs WebView refresh races.
             db.update(
@@ -127,12 +128,19 @@ public class WebSessionService {
                             + "refresh_expires_at=DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? DAY),"
                             + "rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
                     hash(next), MOBILE_SLIDING_TTL_DAYS, session.get("id"));
-        } else {
-            // Keep a short 15s prev_refresh_token_hash grace window for Web multi-tab concurrent 401 refresh races.
-            db.update(
-                    "UPDATE auth_session SET prev_refresh_token_hash=refresh_token_hash,refresh_token_hash=?,rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
-                    hash(next), session.get("id"));
+            return new SessionTokens(tokens.createAccessToken(user, version), tokens.getAccessTokenTtlSeconds(), next, clientType);
         }
+        if (hitPrev) {
+            // Concurrent Web multi-tab 401 refresh hit the 15s grace window: issue a fresh access token
+            // without rotating refresh_token_hash again so the winning tab's cookie stays valid.
+            db.update("UPDATE auth_session SET last_used_at=UTC_TIMESTAMP(3) WHERE id=?", session.get("id"));
+            return new SessionTokens(tokens.createAccessToken(user, version), tokens.getAccessTokenTtlSeconds(), null, clientType);
+        }
+        String next = random();
+        // Keep a short 15s prev_refresh_token_hash grace window for Web multi-tab concurrent 401 refresh races.
+        db.update(
+                "UPDATE auth_session SET prev_refresh_token_hash=refresh_token_hash,refresh_token_hash=?,rotation_count=rotation_count+1,last_used_at=UTC_TIMESTAMP(3),last_rotated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                hash(next), session.get("id"));
         return new SessionTokens(tokens.createAccessToken(user, version), tokens.getAccessTokenTtlSeconds(), next, clientType);
     }
 
@@ -191,11 +199,18 @@ public class WebSessionService {
                 user, hash, hash);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.message.MessageEventHub messageEventHub;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.share.ShareEventHub shareEventHub;
+
     @Transactional
     public void logout(long user) {
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", user);
         db.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3),revoke_reason='LOGOUT' WHERE user_id=? AND revoked_at IS NULL", user);
         db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", user);
+        if (messageEventHub != null) messageEventHub.closeUser(user);
+        if (shareEventHub != null) shareEventHub.closeUser(user);
     }
 
     private static String resolveDeviceName(String explicitDeviceName, String ua, String clientType) {

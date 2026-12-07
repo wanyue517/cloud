@@ -34,7 +34,7 @@ public class SensitiveRateLimiter {
     public void checkAndRecord(String scope, String subjectKey, int maxAttempts, int windowSeconds, String errorMessage) {
         String key = "cloud:rl:" + scope + ":" + subjectKey;
         long count = increment(key, windowSeconds);
-        if (count > maxAttempts) {
+        if (count >= maxAttempts) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, errorMessage);
         }
     }

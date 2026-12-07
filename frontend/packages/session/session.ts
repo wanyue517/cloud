@@ -185,6 +185,7 @@ export async function logout() {
   try {
     await request.post('/v1/auth/logout', undefined, {
       headers: refreshToken ? { 'X-Refresh-Token': refreshToken } : undefined,
+      withCredentials: !refreshToken,
       skipRefresh: true,
       silent: true,
     })

@@ -42,6 +42,10 @@ public class AdminController {
     private com.wanyue.cloud.common.mail.MailService mailService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DriveService driveService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.message.MessageEventHub messageEventHub;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.share.ShareEventHub shareEventHub;
 
     private void audit(Authentication auth, String action, String targetType, String targetId, String detail) {
         if (auditService == null) return;
@@ -174,6 +178,8 @@ public class AdminController {
             db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", id);
             db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE creator_user_id=? AND disabled_at IS NULL", id);
             db.update("UPDATE upload_session SET status='CANCELLED', completion_error='账号已被禁用', completion_private_token=NULL, last_activity_at=UTC_TIMESTAMP(3) WHERE user_id=? AND status IN ('UPLOADING','QUEUED','FAILED')", id);
+            if (messageEventHub != null) messageEventHub.closeUser(id);
+            if (shareEventHub != null) shareEventHub.closeUser(id);
         }
         audit(auth, "UPDATE_USER_STATUS", "USER", String.valueOf(id), "修改用户 #" + id + " 状态为 " + input.status());
         return R.ok();

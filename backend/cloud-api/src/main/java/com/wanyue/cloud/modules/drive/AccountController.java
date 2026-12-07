@@ -59,7 +59,9 @@ public class AccountController {
                     "expiresIn", refreshed.expiresIn(),
                     "refreshToken", refreshed.refreshToken()));
         }
-        cookie(response, refreshed.refreshToken(), request.isSecure());
+        if (refreshed.refreshToken() != null) {
+            cookie(response, refreshed.refreshToken(), request.isSecure());
+        }
         return R.ok(Map.of("accessToken", refreshed.accessToken(), "expiresIn", refreshed.expiresIn()));
     }
 

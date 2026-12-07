@@ -90,7 +90,14 @@ public class AccountService {
                 passwordEncoder.encode(newPassword), credId);
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", uid);
         db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", uid);
+        if (messageEventHub != null) messageEventHub.closeUser(uid);
+        if (shareEventHub != null) shareEventHub.closeUser(uid);
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.message.MessageEventHub messageEventHub;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.share.ShareEventHub shareEventHub;
 
     private static String normalizeAvatarUrl(String raw) {
         if (raw == null) return null;

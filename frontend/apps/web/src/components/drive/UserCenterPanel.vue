@@ -295,6 +295,7 @@ const newPrivateFolderName = ref('')
 const newPrivateFolderBusy = ref(false)
 const privateFileInput = ref<HTMLInputElement | null>(null)
 const privateUploadBusy = ref(false)
+const enabledPrivateSpaces = computed(() => privateSpaces.value.filter(s => s.privateEnabled))
 
 async function loadPrivateOverview() {
   vaultLoading.value = true
@@ -305,7 +306,9 @@ async function loadPrivateOverview() {
     privateItems.value = res.items
     vaultUnlocked.value = true
     const enabledSpaces = res.spaces.filter(s => s.privateEnabled)
-    if ((!createPrivateSpaceId.value || !enabledSpaces.some(s => s.id === createPrivateSpaceId.value)) && enabledSpaces.length) {
+    if (!enabledSpaces.length) {
+      createPrivateSpaceId.value = ''
+    } else if (!createPrivateSpaceId.value || !enabledSpaces.some(s => s.id === createPrivateSpaceId.value)) {
       createPrivateSpaceId.value = enabledSpaces[0]!.id
     }
   } catch (e) {
@@ -465,7 +468,7 @@ async function markPickerNodePrivate(node: DriveNode) {
 }
 
 async function submitCreatePrivateFolder() {
-  const targetSpace = createPrivateSpaceId.value || privateSpaces.value[0]?.id || props.spaces[0]?.id
+  const targetSpace = enabledPrivateSpaces.value.find(s => s.id === createPrivateSpaceId.value)?.id || enabledPrivateSpaces.value[0]?.id
   if (!targetSpace || !newPrivateFolderName.value.trim() || newPrivateFolderBusy.value) return
   newPrivateFolderBusy.value = true
   error.value = ''
@@ -488,10 +491,9 @@ async function onPrivateFileSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
-  const enabledPrivateSpaces = privateSpaces.value.filter(s => s.privateEnabled)
   const privateTarget =
-    enabledPrivateSpaces.find(s => s.id === createPrivateSpaceId.value)?.id
-    || enabledPrivateSpaces[0]?.id
+    enabledPrivateSpaces.value.find(s => s.id === createPrivateSpaceId.value)?.id
+    || enabledPrivateSpaces.value[0]?.id
   if (!files.length) return
   if (!privateTarget) {
     const msg = '请先创建一个私密空间，再向私密空间上传文件'
@@ -1031,20 +1033,20 @@ onMounted(() => {
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <Select
-                  v-if="privateSpaces.length"
+                  v-if="enabledPrivateSpaces.length"
                   v-model="createPrivateSpaceId"
                   class="h-8 w-36 text-xs"
                   aria-label="新增私密项所属空间"
-                  :options="privateSpaces.map(s => ({ value: s.id, label: s.name }))"
+                  :options="enabledPrivateSpaces.map(s => ({ value: s.id, label: s.name }))"
                 />
                 <Button variant="outline" size="sm" @click="openPicker">
                   <Plus :size="13" /> 从空间添加
                 </Button>
-                <Button variant="outline" size="sm" @click="newPrivateFolderName = ''; newPrivateFolderOpen = true">
+                <Button variant="outline" size="sm" :disabled="!enabledPrivateSpaces.length" @click="newPrivateFolderName = ''; newPrivateFolderOpen = true">
                   <FolderPlus :size="13" /> 新建私密文件夹
                 </Button>
                 <input ref="privateFileInput" type="file" multiple class="hidden" @change="onPrivateFileSelected" />
-                <Button size="sm" :disabled="privateUploadBusy || !privateSpaces.length" @click="privateFileInput?.click()">
+                <Button size="sm" :disabled="privateUploadBusy || !enabledPrivateSpaces.length" @click="privateFileInput?.click()">
                   <Upload :size="13" /> {{ privateUploadBusy ? '上传中…' : '上传私密文件' }}
                 </Button>
               </div>

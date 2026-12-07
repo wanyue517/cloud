@@ -95,6 +95,11 @@ public class AdminUserService {
         if (updated != 1) throw BizException.notFound("用户不存在");
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.message.MessageEventHub messageEventHub;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.share.ShareEventHub shareEventHub;
+
     @Transactional
     public void forceLogout(long adminId, long userId) {
         if (adminId == userId) throw BizException.conflict("不能对当前登录管理员执行强制下线");
@@ -103,6 +108,8 @@ public class AdminUserService {
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", userId);
         db.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3), revoke_reason='ADMIN_FORCE_LOGOUT' WHERE user_id=? AND revoked_at IS NULL AND deleted=0", userId);
         db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", userId);
+        if (messageEventHub != null) messageEventHub.closeUser(userId);
+        if (shareEventHub != null) shareEventHub.closeUser(userId);
     }
 
     @Transactional

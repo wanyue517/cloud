@@ -163,14 +163,12 @@ public class AuthServiceImpl extends ServiceImpl<IdentityMapper, IdentityDO> imp
             throw BizException.unauthorized("邮箱或密码错误");
         }
 
-        // 登录成功：清零失败次数并记录最近密码登录时间
-        if ((userSecurity.getFailedLoginCount() != null && userSecurity.getFailedLoginCount() > 0)
-                || userSecurity.getLockedUntil() != null) {
-            userSecurity.setFailedLoginCount(0);
-            userSecurity.setLockedUntil(null);
-        }
-        userSecurity.setLastPasswordLoginAt(now);
-        userSecurityService.updateById(userSecurity);
+        // 登录成功：清零失败次数、清除锁定并记录最近密码登录时间（使用 LambdaUpdateWrapper 显式写 NULL）
+        userSecurityService.update(Wrappers.<UserSecurityDO>lambdaUpdate()
+                .eq(UserSecurityDO::getId, userSecurity.getId())
+                .set(UserSecurityDO::getFailedLoginCount, 0)
+                .set(UserSecurityDO::getLockedUntil, null)
+                .set(UserSecurityDO::getLastPasswordLoginAt, now));
 
         // 7. 检查后续验证要求。重置密码、MFA流程尚未接入，先阻止直接登录。
         if (Boolean.TRUE.equals(passwordCredential.getResetRequired())) {
@@ -341,20 +339,28 @@ public class AuthServiceImpl extends ServiceImpl<IdentityMapper, IdentityDO> imp
         UserSecurityDO security = userSecurityService.getOne(Wrappers.<UserSecurityDO>lambdaQuery()
                 .eq(UserSecurityDO::getUserId, identity.getUserId()));
         if (security != null) {
-            security.setFailedLoginCount(0);
-            security.setLockedUntil(null);
-            security.setSessionVersion((security.getSessionVersion() == null ? 0 : security.getSessionVersion()) + 1);
-            userSecurityService.updateById(security);
+            int nextVersion = (security.getSessionVersion() == null ? 0 : security.getSessionVersion()) + 1;
+            userSecurityService.update(Wrappers.<UserSecurityDO>lambdaUpdate()
+                    .eq(UserSecurityDO::getId, security.getId())
+                    .set(UserSecurityDO::getFailedLoginCount, 0)
+                    .set(UserSecurityDO::getLockedUntil, null)
+                    .set(UserSecurityDO::getSessionVersion, nextVersion));
         }
         if (jdbcTemplate != null) {
             jdbcTemplate.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", identity.getUserId());
             jdbcTemplate.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3), revoke_reason='PASSWORD_RESET' WHERE user_id=? AND revoked_at IS NULL AND deleted=0", identity.getUserId());
         }
+        if (messageEventHub != null) messageEventHub.closeUser(identity.getUserId());
+        if (shareEventHub != null) shareEventHub.closeUser(identity.getUserId());
         return true;
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.message.MessageEventHub messageEventHub;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.share.ShareEventHub shareEventHub;
 
     private void requireSaved(boolean saved) {
         if (!saved) {
