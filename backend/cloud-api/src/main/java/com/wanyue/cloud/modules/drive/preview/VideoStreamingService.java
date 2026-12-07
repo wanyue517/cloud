@@ -213,8 +213,19 @@ public class VideoStreamingService {
         } finally {
             if (process != null && process.isAlive()) process.destroyForcibly();
             if (inputProxy != null) inputProxy.close();
+            // 转码结束或失败后立即释放远程视频临时输入分块目录，避免双倍占盘
+            deleteDirectoryQuietly(directory(source.versionId()).resolve("input"));
             job.process = null;
         }
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (var stream = Files.walk(dir)) {
+            stream.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {}
     }
 
     @PreDestroy public void close() {

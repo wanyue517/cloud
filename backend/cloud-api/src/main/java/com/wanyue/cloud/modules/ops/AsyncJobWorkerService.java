@@ -34,6 +34,10 @@ public class AsyncJobWorkerService {
      * 按消费者组拉取一条到期任务并执行；失败按指数退避重入队，超过最大重试次数自动转入 DEAD_LETTER。
      */
     public boolean pollAndExecuteOne(String consumerGroup, Consumer<Map<String, Object>> handler) {
+        // 回收服务重启遗留的卡死 RUNNING 任务（超过 30 分钟无更新自动重置为 PENDING）
+        db.update("UPDATE async_job SET status='PENDING', updated_at=UTC_TIMESTAMP(3) "
+                + "WHERE consumer_group=? AND status='RUNNING' AND updated_at < TIMESTAMPADD(MINUTE, -30, UTC_TIMESTAMP(3))",
+                consumerGroup);
         var rows = db.queryForList(
                 "SELECT id, consumer_group, job_type, payload, retry_count, max_retries "
                         + "FROM async_job WHERE consumer_group=? AND status='PENDING' AND next_retry_at <= UTC_TIMESTAMP(3) "

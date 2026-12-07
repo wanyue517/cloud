@@ -176,8 +176,15 @@ public class ShareService {
         if (rows.isEmpty()) throw BizException.notFound("邀请不存在");
         var inv = rows.get(0);
         if (!"PENDING".equals(inv.get("status"))) throw BizException.conflict("该邀请已处理或已失效");
+        Object exp = inv.get("expires_at");
+        if (exp instanceof java.time.LocalDateTime ldt && ldt.isBefore(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC))) {
+            db.update("UPDATE share_invitation SET status='EXPIRED' WHERE id=?", invitationId);
+            throw BizException.conflict("该邀请已过期");
+        }
 
         long spaceId = ((Number) inv.get("space_id")).longValue();
+        var spRows = db.queryForList("SELECT id FROM space WHERE id=? AND deleted=0 AND status='ACTIVE' FOR UPDATE", spaceId);
+        if (spRows.isEmpty()) throw BizException.notFound("目标共享空间不存在或已停用");
         String role = String.valueOf(inv.get("role"));
         String targetType = String.valueOf(inv.get("target_type"));
         long inviterId = ((Number) inv.get("inviter_user_id")).longValue();

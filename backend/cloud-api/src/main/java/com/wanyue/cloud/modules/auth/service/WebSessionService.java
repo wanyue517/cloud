@@ -173,9 +173,22 @@ public class WebSessionService {
     }
 
     @Transactional
+    public void logoutCurrentDevice(long user, String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            logout(user);
+            return;
+        }
+        String hash = hash(refreshToken);
+        db.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3), revoke_reason='LOGOUT' "
+                        + "WHERE user_id=? AND (refresh_token_hash=? OR prev_refresh_token_hash=?) AND revoked_at IS NULL",
+                user, hash, hash);
+    }
+
+    @Transactional
     public void logout(long user) {
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", user);
         db.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3),revoke_reason='LOGOUT' WHERE user_id=? AND revoked_at IS NULL", user);
+        db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", user);
     }
 
     private static String resolveDeviceName(String explicitDeviceName, String ua, String clientType) {

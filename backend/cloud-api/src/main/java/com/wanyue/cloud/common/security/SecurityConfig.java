@@ -95,6 +95,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/oauth/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/shares/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/shares/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/public/live-photo/part").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/media/stream").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/v1/media/stream").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/media/download").permitAll()

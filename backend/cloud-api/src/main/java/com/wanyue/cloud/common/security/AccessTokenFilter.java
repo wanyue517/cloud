@@ -40,6 +40,7 @@ public class AccessTokenFilter extends OncePerRequestFilter {
                         .stream().map(role -> new SimpleGrantedAuthority("ROLE_" + role.toUpperCase(java.util.Locale.ROOT))).toList();
                 var auth = new UsernamePasswordAuthenticationToken(new Principal(userId), null, authorities);
                 SecurityContextHolder.getContext().setAuthentication(auth);
+                request.setAttribute("cloud.uid", String.valueOf(userId));
             } catch (io.jsonwebtoken.JwtException | IllegalArgumentException e) {
                 SecurityContextHolder.clearContext();
                 response.setStatus(401);

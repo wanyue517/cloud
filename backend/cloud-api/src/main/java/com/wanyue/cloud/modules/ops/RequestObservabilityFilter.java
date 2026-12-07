@@ -64,10 +64,13 @@ public class RequestObservabilityFilter extends OncePerRequestFilter {
             if (traceId == null || traceId.isBlank()) {
                 traceId = req.getHeader("X-Trace-Id");
             }
-            String userId = null;
-            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-            if (auth != null && auth.getPrincipal() instanceof UserIdPrincipal principal) {
-                userId = String.valueOf(principal.userId());
+            Object attrUid = req.getAttribute("cloud.uid");
+            String userId = attrUid != null ? String.valueOf(attrUid) : null;
+            if (userId == null) {
+                Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+                if (auth != null && auth.getPrincipal() instanceof UserIdPrincipal principal) {
+                    userId = String.valueOf(principal.userId());
+                }
             }
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("traceId", traceId == null ? "" : traceId);

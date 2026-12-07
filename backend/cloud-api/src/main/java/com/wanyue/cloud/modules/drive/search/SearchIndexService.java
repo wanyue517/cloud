@@ -69,17 +69,22 @@ public class SearchIndexService {
     }
 
     public int processPendingOutbox(int batchSize) {
+        // 回收服务重启或崩溃遗留的超时 PROCESSING 任务（超过 15 分钟未完成自动恢复 PENDING）
+        db.update("UPDATE search_outbox SET status='PENDING', updated_at=UTC_TIMESTAMP(3) "
+                + "WHERE status='PROCESSING' AND updated_at < TIMESTAMPADD(MINUTE, -15, UTC_TIMESTAMP(3))");
         var events = db.queryForList(
-                "SELECT id, event_type, space_id, node_id, version_id FROM search_outbox WHERE status='PENDING' ORDER BY created_at ASC LIMIT ?",
+                "SELECT id, event_type, space_id, node_id, version_id, attempt_count FROM search_outbox WHERE status='PENDING' ORDER BY created_at ASC LIMIT ?",
                 Math.max(1, batchSize));
         int processed = 0;
         for (var ev : events) {
             long id = ((Number) ev.get("id")).longValue();
+            int attempts = ev.get("attempt_count") == null ? 0 : ((Number) ev.get("attempt_count")).intValue();
             String type = String.valueOf(ev.get("event_type"));
             long spaceId = ((Number) ev.get("space_id")).longValue();
             long nodeId = ((Number) ev.get("node_id")).longValue();
+            int claimed = db.update("UPDATE search_outbox SET status='PROCESSING', attempt_count=attempt_count+1, updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'", id);
+            if (claimed != 1) continue;
             try {
-                db.update("UPDATE search_outbox SET status='PROCESSING', attempt_count=attempt_count+1, updated_at=UTC_TIMESTAMP(3) WHERE id=?", id);
                 if ("DELETE".equals(type)) {
                     deleteNodeIndex(nodeId);
                 } else {
@@ -90,7 +95,8 @@ public class SearchIndexService {
             } catch (Exception e) {
                 String msg = e.getMessage() == null ? "索引失败" : e.getMessage();
                 if (msg.length() > 900) msg = msg.substring(0, 900);
-                db.update("UPDATE search_outbox SET status='FAILED', error_message=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", msg, id);
+                String nextStatus = attempts + 1 >= 3 ? "FAILED" : "PENDING";
+                db.update("UPDATE search_outbox SET status=?, error_message=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", nextStatus, msg, id);
             }
         }
         return processed;

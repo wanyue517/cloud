@@ -93,20 +93,26 @@ public class PreviewAssetService {
         }
         Optional<PreviewAsset> existing = findAsset(versionId, normalizedType);
         if (existing.isPresent()) {
-            if ("LIVE_PHOTO_MP4".equals(normalizedType)) {
-                var asset = existing.get();
-                if ("READY".equals(asset.status())) {
-                    try { resolveReadyAssetPath(versionId, normalizedType); return asset; }
-                    catch (BizException missing) {
-                        db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='READY'", Long.parseLong(asset.id()));
-                    }
+            var asset = existing.get();
+            if ("READY".equals(asset.status())) {
+                try {
+                    resolveReadyAssetPath(versionId, normalizedType);
+                    return asset;
+                } catch (BizException missing) {
+                    db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,attempt_count=attempt_count+1,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='READY'",
+                            Long.parseLong(asset.id()));
                 }
-                if ("PROCESSING".equals(asset.status()))
-                    db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL WHERE id=? AND status='PROCESSING' AND updated_at<TIMESTAMPADD(SECOND,-?,UTC_TIMESTAMP(3))", Long.parseLong(asset.id()), videoTranscodeTimeoutSeconds + 60);
-                submitAsync(asset.id(), versionId, normalizedType, source);
-                return findAsset(versionId, normalizedType).orElse(asset);
             }
-            return existing.get();
+            if ("PROCESSING".equals(asset.status())) {
+                long staleSec = "OFFICE_PDF".equals(normalizedType) ? Math.max(timeoutSeconds + 60L, 300L) : (videoTranscodeTimeoutSeconds + 60L);
+                db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PROCESSING' AND updated_at<TIMESTAMPADD(SECOND,-?,UTC_TIMESTAMP(3))",
+                        Long.parseLong(asset.id()), staleSec);
+            }
+            PreviewAsset refreshed = findAsset(versionId, normalizedType).orElse(asset);
+            if ("PENDING".equals(refreshed.status())) {
+                submitAsync(refreshed.id(), versionId, normalizedType, source);
+            }
+            return refreshed;
         }
         long id = IdWorker.getId();
         db.update(
