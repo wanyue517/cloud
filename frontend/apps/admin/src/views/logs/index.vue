@@ -24,6 +24,7 @@ import { DataPagination } from '@repo/ui/pagination'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@repo/ui/sheet'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
+import { formatBytes, formatDateTime } from '@/utils/format'
 
 interface RequestLogEntry {
   traceId: string
@@ -195,19 +196,6 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const i = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
-}
-
-function formatDateTime(raw?: string | null) {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString('zh-CN')
-}
 
 function errorTypeClass(type?: string) {
   switch (type) {

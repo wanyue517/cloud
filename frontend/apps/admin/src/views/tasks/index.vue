@@ -9,6 +9,7 @@ import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
 import { DataPagination } from '@repo/ui/pagination'
+import { formatBytes, formatDateTime as formatTime } from '@/utils/format'
 
 interface ChildUploadSession {
   id: string
@@ -158,19 +159,6 @@ function displayStatusLabel(status: string, isStale?: boolean) {
 function openTrace(traceId?: string | null) {
   if (!traceId) return
   void router.push({ path: '/logs', query: { traceId } })
-}
-
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`
-}
-
-function formatTime(raw?: string | null) {
-  if (!raw) return '—'
-  const date = new Date(raw)
-  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString('zh-CN')
 }
 
 async function load() {

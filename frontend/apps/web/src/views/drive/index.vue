@@ -174,6 +174,20 @@ const hasMoreNodes = computed(() => nodes.value.length < total.value)
 const loadMoreSentinel = ref<HTMLElement | null>(null)
 let loadMoreObserver: IntersectionObserver | null = null
 const sort = ref(localStorage.getItem('cloudlane.sort') || 'name')
+const sortOrder = ref<'asc' | 'desc'>(localStorage.getItem('cloudlane.sortOrder') === 'desc' ? 'desc' : 'asc')
+function flipSortOrder() {
+  sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  localStorage.setItem('cloudlane.sortOrder', sortOrder.value)
+}
+function toggleSort(field: 'name' | 'updated' | 'size') {
+  if (sort.value === field) {
+    sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sort.value = field
+    sortOrder.value = field === 'name' ? 'asc' : 'desc'
+  }
+  localStorage.setItem('cloudlane.sortOrder', sortOrder.value)
+}
 const query = ref('')
 const searchOpen = ref(false)
 const searchInitialQuery = ref('')
@@ -647,9 +661,9 @@ async function refresh() {
   try {
     const [result, path, statsResult] = await Promise.all([
       mode.value === 'favorites'
-        ? drive.allFavorites({ page: 1, pageSize: 100, sort: sort.value, query: query.value })
+        ? drive.allFavorites({ page: 1, pageSize: 100, sort: sort.value, order: sortOrder.value, query: query.value })
         : drive.nodes(spaceId.value, {
-          parentId: parentId.value, page: 1, pageSize: 100, sort: sort.value,
+          parentId: parentId.value, page: 1, pageSize: 100, sort: sort.value, order: sortOrder.value,
           query: query.value, hidden: false, trash: false,
           category: mode.value === 'files' && category.value ? category.value : undefined,
         }),
@@ -689,9 +703,9 @@ async function loadMoreNodes() {
   loadingMore.value = true
   try {
     const result = mode.value === 'favorites'
-      ? await drive.allFavorites({ page: nextPage, pageSize: 100, sort: sort.value, query: query.value })
+      ? await drive.allFavorites({ page: nextPage, pageSize: 100, sort: sort.value, order: sortOrder.value, query: query.value })
       : await drive.nodes(spaceId.value, {
-          parentId: parentId.value, page: nextPage, pageSize: 100, sort: sort.value,
+          parentId: parentId.value, page: nextPage, pageSize: 100, sort: sort.value, order: sortOrder.value,
           query: query.value, hidden: false, trash: false,
           category: mode.value === 'files' && category.value ? category.value : undefined,
         })
@@ -1056,9 +1070,20 @@ async function batch(action: (node: DriveNode) => Promise<unknown>) {
   if (failures.length) toast.warning(`成功 ${success} 项；失败：${failures.join('；')}`)
   else if (success > 0) toast.success(`已完成 ${success} 项操作`)
 }
-async function deleteSelection() {
+async function deleteSelection(requireConfirm = false) {
   const targets = [...currentSelection.value]
   if (!targets.length) return
+  if (requireConfirm || targets.length > 1) {
+    const ok = await confirm({
+      title: '移到回收站',
+      description: targets.length === 1
+        ? `确定将「${targets[0]!.name}」移到回收站吗？`
+        : `确定将已选的 ${targets.length} 项移到回收站吗？`,
+      confirmText: '移到回收站',
+      variant: 'destructive',
+    })
+    if (!ok) return
+  }
   let success = 0; const failures: string[] = []
   let lastTrashed: DriveNode | undefined
   for (const node of targets) {
@@ -1293,7 +1318,7 @@ function key(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key === 'a') { event.preventDefault(); selected.value = new Set(nodes.value.map(n => n.id)) }
   if (event.key === 'Escape') selected.value = new Set()
   if (event.key === 'F2' && currentSelection.value[0]) { event.preventDefault(); rename(currentSelection.value[0]) }
-  if (event.key === 'Delete' && selected.value.size) deleteSelection()
+  if (event.key === 'Delete' && selected.value.size) void deleteSelection(true)
   if (event.key === 'Enter' && currentSelection.value[0] && !(event.target as HTMLElement)?.closest('button,a,[role="menuitem"]')) open(currentSelection.value[0])
 }
 
@@ -1316,7 +1341,7 @@ watch(() => route.fullPath, () => {
   resetPageSilently()
   if (mode.value !== 'settings') void refresh()
 })
-watch(sort, () => {
+watch([sort, sortOrder], () => {
   resetPageSilently()
   if (mode.value !== 'settings') void refresh()
 })
@@ -1756,9 +1781,10 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
           <div class="file-view-controls" role="toolbar" aria-label="文件列表工具">
             <Button v-if="mode === 'files'" variant="ghost" size="icon-sm" aria-label="包含子目录统计" :title="includeSubdirs ? '关闭子目录统计' : '包含子目录统计'" :aria-pressed="includeSubdirs" @click="includeSubdirs = !includeSubdirs; void refresh()"><FolderTreeIcon :size="16" /></Button>
             <div class="file-control-group" role="group" aria-label="文件排序">
-              <Button variant="ghost" size="icon-sm" aria-label="按名称排序" title="按名称排序" :aria-pressed="sort === 'name'" @click="sort = 'name'"><ArrowDownAZ :size="16" /></Button>
-              <Button variant="ghost" size="icon-sm" aria-label="按最近修改排序" title="按最近修改排序" :aria-pressed="sort === 'updated'" @click="sort = 'updated'"><Clock :size="16" /></Button>
-              <Button variant="ghost" size="icon-sm" aria-label="按文件大小排序" title="按文件大小排序" :aria-pressed="sort === 'size'" @click="sort = 'size'"><ArrowDownWideNarrow :size="16" /></Button>
+              <Button variant="ghost" size="icon-sm" aria-label="按名称排序" :title="`按名称排序（${sort === 'name' && sortOrder === 'desc' ? '降序' : '升序'}）`" :aria-pressed="sort === 'name'" @click="toggleSort('name')"><ArrowDownAZ :size="16" /></Button>
+              <Button variant="ghost" size="icon-sm" aria-label="按最近修改排序" :title="`按最近修改排序（${sort === 'updated' && sortOrder === 'asc' ? '升序' : '降序'}）`" :aria-pressed="sort === 'updated'" @click="toggleSort('updated')"><Clock :size="16" /></Button>
+              <Button variant="ghost" size="icon-sm" aria-label="按文件大小排序" :title="`按文件大小排序（${sort === 'size' && sortOrder === 'asc' ? '升序' : '降序'}）`" :aria-pressed="sort === 'size'" @click="toggleSort('size')"><ArrowDownWideNarrow :size="16" /></Button>
+              <Button variant="ghost" size="sm" class="h-7 px-1.5 text-xs text-muted-foreground" :aria-label="sortOrder === 'asc' ? '切换为降序' : '切换为升序'" :title="sortOrder === 'asc' ? '当前升序，点击切换降序' : '当前降序，点击切换升序'" @click="flipSortOrder">{{ sortOrder === 'asc' ? '↑' : '↓' }}</Button>
             </div>
             <div class="file-control-group" role="group" aria-label="文件视图">
               <Button variant="ghost" size="icon-sm" aria-label="列表视图" title="列表视图" :aria-pressed="view === 'list'" @click="view = 'list'"><List :size="16" /></Button>
@@ -1804,7 +1830,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
             <Button v-if="selected.size > 1 && mode === 'files'" variant="ghost" size="sm" @click="batchRenameOpen = true">
               <Wand2 :size="14" /> 批量重命名
             </Button>
-            <Button v-if="selected.size > 1 && mode === 'files'" variant="ghost" size="sm" @click="downloadZipSelection">
+            <Button v-if="(selected.size > 1 || (selected.size === 1 && currentSelection[0]?.nodeType === 'FOLDER')) && mode === 'files'" variant="ghost" size="sm" @click="downloadZipSelection">
               <FileArchive :size="14" /> 打包下载
             </Button>
             <Button variant="ghost" size="sm" @click="moveSelection">移动</Button>
@@ -1910,6 +1936,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
                             {{ node.nodeType === 'FOLDER' ? '打开文件夹' : '预览' }}
                           </DropdownMenuItem>
                           <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="download(node)"><Download :size="14" /> 下载</DropdownMenuItem>
+                        <DropdownMenuItem v-if="node.nodeType === 'FOLDER' && mode === 'files'" @select="selected = new Set([node.id]); downloadZipSelection()"><FileArchive :size="14" /> 打包下载</DropdownMenuItem>
                           <DropdownMenuItem @select="detailNode = node"><Info :size="14" /> 查看详情</DropdownMenuItem>
                           <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="showVersions(node)"><History :size="14" /> 历史版本</DropdownMenuItem>
                           <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="replacing = node; replacement?.click()">替换文件</DropdownMenuItem>
@@ -2006,6 +2033,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
                           {{ node.nodeType === 'FOLDER' ? '打开文件夹' : '预览' }}
                         </DropdownMenuItem>
                         <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="download(node)"><Download :size="14" /> 下载</DropdownMenuItem>
+                        <DropdownMenuItem v-if="node.nodeType === 'FOLDER' && mode === 'files'" @select="selected = new Set([node.id]); downloadZipSelection()"><FileArchive :size="14" /> 打包下载</DropdownMenuItem>
                         <DropdownMenuItem @select="detailNode = node"><Info :size="14" /> 查看详情</DropdownMenuItem>
                         <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="showVersions(node)"><History :size="14" /> 历史版本</DropdownMenuItem>
                         <DropdownMenuItem v-if="node.nodeType === 'FILE'" @select="replacing = node; replacement?.click()">替换文件</DropdownMenuItem>
@@ -2036,6 +2064,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
                 {{ node.nodeType === 'FOLDER' ? '打开文件夹' : '预览' }}
               </ContextMenuItem>
               <ContextMenuItem v-if="node.nodeType === 'FILE'" class="gap-2" @select="download(node)"><Download :size="14" /> 下载</ContextMenuItem>
+              <ContextMenuItem v-if="node.nodeType === 'FOLDER' && mode === 'files'" class="gap-2" @select="selected = new Set([node.id]); downloadZipSelection()"><FileArchive :size="14" /> 打包下载</ContextMenuItem>
               <ContextMenuItem class="gap-2" @select="detailNode = node"><Info :size="14" /> 查看详情</ContextMenuItem>
               <ContextMenuItem v-if="node.nodeType === 'FILE'" class="gap-2" @select="showVersions(node)"><History :size="14" /> 历史版本</ContextMenuItem>
               <ContextMenuItem v-if="node.nodeType === 'FILE'" class="gap-2" @select="replacing = node; replacement?.click()">替换文件</ContextMenuItem>

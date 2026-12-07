@@ -20,6 +20,7 @@ import { Switch } from '@repo/ui/switch'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
 import { DataPagination } from '@repo/ui/pagination'
+import { formatBytes } from '@/utils/format'
 
 interface DiskEntry {
   name: string
@@ -202,13 +203,6 @@ const maxDiskUsage = computed(() => {
   const list = overview.value?.disks || []
   return list.reduce((max, d) => Math.max(max, Number(d.usagePercent || 0)), 0)
 })
-
-function formatBytes(bytes: number) {
-  if (!bytes || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** idx).toFixed(idx ? 1 : 0)} ${units[idx]}`
-}
 
 function formatDuration(seconds: number) {
   if (!seconds || seconds <= 0) return '0 秒'

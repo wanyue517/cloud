@@ -208,8 +208,13 @@ async function replaceImage(blob: Blob, seq: number, signal: AbortSignal) {
     if (imageUrl.value !== url && retiringUrl.value !== url) URL.revokeObjectURL(url)
   }
 }
+function isHeif(node: DriveNode): boolean {
+  const name = (node.name || '').toLowerCase()
+  const mime = (node.mimeType || '').toLowerCase()
+  return name.endsWith('.heic') || name.endsWith('.heif') || mime.includes('heic') || mime.includes('heif')
+}
 async function fetchScreen(node: DriveNode, version: string | undefined, signal: AbortSignal): Promise<Blob> {
-  return isJpeg(node) ? mobileDriveApi.screenImage(node, version, signal) : mobileDriveApi.imagePreview(node, version, signal)
+  return (isJpeg(node) || isHeif(node)) ? mobileDriveApi.screenImage(node, version, signal) : mobileDriveApi.imagePreview(node, version, signal)
 }
 async function prefetchNeighbors() {
   prefetchAbort?.abort()

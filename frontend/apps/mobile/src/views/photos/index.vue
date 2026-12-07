@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { pageScrollMemory, resetCurrentPageScroll } from '@/lib/page-scroll'
 import { triggerBlobDownload } from '@/lib/file-actions'
+import { enqueueNativeDownload } from '@/stores/downloads'
+import { isNativeApp } from '@/native'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -152,6 +154,17 @@ function handleItemClick(item: TimelineMediaItem) {
     return
   }
   previewNode.value = nodeForItem(item)
+}
+
+async function handleBatchSaveToPhotos() {
+  if (selectedIds.value.size === 0 || busyAction.value) return
+  const chosen = items.value.filter(i => selectedIds.value.has(i.id))
+  if (chosen.length === 0) return
+  for (const item of chosen) {
+    enqueueNativeDownload(nodeForItem(item), undefined, 'photos')
+  }
+  showToast(`已添加 ${chosen.length} 项到下载队列并保存到相册`)
+  exitSelectMode()
 }
 
 async function handleBatchDownload() {
@@ -363,6 +376,16 @@ onMounted(() => {
     >
       <span class="text-xs font-medium text-foreground">已选 {{ selectedIds.size }} 项</span>
       <div class="flex items-center gap-2">
+        <button
+          v-if="isNativeApp()"
+          type="button"
+          class="inline-flex items-center gap-1 rounded-full bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
+          :disabled="selectedIds.size === 0 || busyAction"
+          @click="handleBatchSaveToPhotos"
+        >
+          <ImageIcon :size="14" />
+          <span>存到相册</span>
+        </button>
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-3.5 py-1.5 text-xs font-medium text-primary disabled:opacity-40"

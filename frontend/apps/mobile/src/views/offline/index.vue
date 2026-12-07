@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { DownloadCloud, FileText, RefreshCw, Trash2, WifiOff } from '@lucide/vue'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
-import { mobileDriveApi } from '@/api/drive'
+import { mobileDriveApi, type DriveNode } from '@/api/drive'
+
+const MobilePdfPreviewer = defineAsyncComponent(() => import('@/components/preview/MobilePdfPreviewer.vue'))
 import { networkStatus } from '@/lib/network'
 import {
   clearAllOfflineFiles,
@@ -27,7 +29,41 @@ const entries = ref<OfflineEntry[]>([])
 const limitMb = ref(getOfflineLimitMb())
 const checking = ref(false)
 const activePreviewUrl = ref('')
+const activePreviewBlob = ref<Blob | null>(null)
+const activePreviewText = ref('')
 const activePreviewEntry = ref<OfflineEntry | null>(null)
+
+const activePreviewIsPdf = computed(() => {
+  const e = activePreviewEntry.value
+  if (!e) return false
+  return e.mimeType.includes('pdf') || e.name.toLowerCase().endsWith('.pdf')
+})
+
+const activePreviewIsText = computed(() => {
+  const e = activePreviewEntry.value
+  if (!e) return false
+  const n = e.name.toLowerCase()
+  return e.mimeType.startsWith('text/') || n.endsWith('.md') || n.endsWith('.markdown') || n.endsWith('.txt') || n.endsWith('.json')
+})
+
+const activePreviewNode = computed<DriveNode | null>(() => {
+  const e = activePreviewEntry.value
+  if (!e) return null
+  return {
+    id: e.nodeId,
+    spaceId: e.spaceId,
+    parentId: '0',
+    name: e.name,
+    nodeType: 'FILE',
+    size: e.size,
+    mimeType: e.mimeType,
+    revision: e.revision,
+    currentVersionId: e.currentVersionId,
+    updatedAt: new Date(e.cachedAt).toISOString(),
+    hasChildren: false,
+    hidden: false,
+  }
+})
 
 const totalBytes = computed(() => getOfflineTotalBytes(entries.value))
 
@@ -40,6 +76,8 @@ function closeLocalPreview() {
     URL.revokeObjectURL(activePreviewUrl.value)
     activePreviewUrl.value = ''
   }
+  activePreviewBlob.value = null
+  activePreviewText.value = ''
   activePreviewEntry.value = null
 }
 
@@ -60,6 +98,11 @@ async function openOfflineEntry(entry: OfflineEntry) {
     return
   }
   activePreviewEntry.value = entry
+  activePreviewBlob.value = blob
+  const n = entry.name.toLowerCase()
+  if (entry.mimeType.startsWith('text/') || n.endsWith('.md') || n.endsWith('.markdown') || n.endsWith('.txt') || n.endsWith('.json')) {
+    activePreviewText.value = await blob.text()
+  }
   activePreviewUrl.value = URL.createObjectURL(blob)
 }
 
@@ -279,6 +322,16 @@ onBeforeUnmount(closeLocalPreview)
           controls
           class="w-full max-w-sm"
         />
+        <MobilePdfPreviewer
+          v-else-if="activePreviewIsPdf && activePreviewNode && activePreviewBlob"
+          :node="activePreviewNode"
+          :pdf-blob="activePreviewBlob"
+          class="w-full h-full"
+        />
+        <pre
+          v-else-if="activePreviewIsText"
+          class="w-full h-full overflow-auto rounded-xl border border-border bg-card p-4 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words"
+        >{{ activePreviewText }}</pre>
         <iframe
           v-else
           :src="activePreviewUrl"
