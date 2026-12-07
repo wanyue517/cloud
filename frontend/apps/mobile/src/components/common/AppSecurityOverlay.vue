@@ -4,7 +4,7 @@ import { hasVaultToken, getPrivateSpaceToken, clearPrivateSpaceToken, onPrivateS
 import { acknowledgeNativePrivacy, syncNativePrivacy } from '@/native/privacy'
 import { lockNativePrivateManualUploads } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
-import { Fingerprint } from '@lucide/vue'
+import { Fingerprint, ShieldCheck } from '@lucide/vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { getAccessToken } from '@repo/session/auth'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -19,6 +19,7 @@ import {
   type BiometricAvailability,
 } from '@/native'
 
+const brandLogoUrl = `${import.meta.env.BASE_URL}brand/icon-180.png`
 const privacyBlurActive = ref(false)
 const startupLocked = ref(Boolean(loadSecurityLockPrefs().appStartupLockEnabled && getAccessToken()))
 const biometricInfo = ref<BiometricAvailability>({
@@ -123,14 +124,20 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-  <!-- 后台防偷窥高斯模糊遮罩 -->
+  <!-- 后台防偷窥隐私保护遮罩 -->
   <div
     v-if="privacyBlurActive"
-    class="fixed inset-0 z-[2147483647] flex flex-col items-center justify-center bg-background select-none"
+    class="fixed inset-0 z-[2147483647] flex flex-col items-center justify-center bg-background/95 backdrop-blur-xl select-none"
     aria-label="后台隐私保护遮罩"
   >
-    <CloudIllustration kind="shield" class="size-24" />
-    <p class="mt-3 text-sm font-semibold text-foreground">挽月云盘 隐私保护中</p>
+    <div class="flex h-[88px] w-[88px] items-center justify-center rounded-[22px] bg-white p-1.5 shadow-[0_10px_28px_rgba(15,23,42,0.1)]">
+      <img :src="brandLogoUrl" alt="挽月云盘" class="h-full w-full rounded-[16px] object-contain" />
+    </div>
+    <p class="mt-4 text-xl font-semibold tracking-wide text-foreground">挽月云盘</p>
+    <div class="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-muted/80 px-3 py-1 text-xs font-medium text-muted-foreground">
+      <ShieldCheck :size="14" />
+      <span>隐私保护中</span>
+    </div>
   </div>
 
   <!-- 应用启动锁界面（生物识别优先，失败/取消平滑降级密码输入） -->
