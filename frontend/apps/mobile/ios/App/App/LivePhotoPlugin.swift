@@ -1160,7 +1160,10 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                         let ext = Self.resolveMediaExtension(type: type, originalFilename: rawName, isVideo: isVideo)
                         let url = directory.appendingPathComponent("media.\(ext)")
                         try await self.export(picked.primary, to: url)
-                        _ = try Self.checkedFile(directory, url.lastPathComponent)
+                        let exportedSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        guard exportedSize > 0 else {
+                            throw Self.failure("导出文件为空，请确认 iCloud 原件已下载")
+                        }
                         var file = self.resource(url, Self.resolveMediaMimeType(type: type, ext: ext, isVideo: isVideo))
                         if !rawName.isEmpty {
                             let nsName = rawName as NSString
