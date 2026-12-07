@@ -1868,6 +1868,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     func handleBecameActive() {
+        ensureBatteryMonitoringOnMain()
         workQueue.async {
             self.isAppActive = true
             self.consecutiveFailures = 0
@@ -1876,16 +1877,23 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     func handleEnteredBackground() {
+        ensureBatteryMonitoringOnMain()
         workQueue.async {
             self.isAppActive = false
             self.consecutiveFailures = 0
-            guard let config = self.loadConfig(), self.canRun(config) else {
+            guard let config = self.loadConfig(), self.canConfigureBackgroundTasks(config) else {
                 self.cancelScheduledBGTasks()
                 return
             }
+            // 始终保留 BGTask 调度（即使当前未插电，requiresExternalPower 会在插电后唤醒）
             self.scheduleBackgroundTasks(for: config)
-            self.beginLease()
-            self.kickoffIfIdle(uploadedInRun: 0)
+            self.checkChargingIfNeeded(config: config) { [weak self] chargingOk in
+                guard let self = self, chargingOk else { return }
+                self.workQueue.async {
+                    self.beginLease()
+                    self.kickoffIfIdle(uploadedInRun: 0)
+                }
+            }
         }
     }
 
@@ -2120,7 +2128,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    private func canRun(_ config: NativeBackupConfig) -> Bool {
+    private func canConfigureBackgroundTasks(_ config: NativeBackupConfig) -> Bool {
         guard config.enabled,
               !config.serverOrigin.isEmpty,
               !config.targetSpaceId.isEmpty,
@@ -2129,6 +2137,36 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
               let token = readSecret(account: "accessToken"), !token.isEmpty else {
             return false
         }
+        return true
+    }
+
+    private func checkChargingIfNeeded(config: NativeBackupConfig, completion: @escaping (Bool) -> Void) {
+        if !config.chargingOnly {
+            completion(true)
+            return
+        }
+        DispatchQueue.main.async {
+            if !self.batteryObserverInstalled {
+                self.batteryObserverInstalled = true
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                NotificationCenter.default.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                    let st = UIDevice.current.batteryState
+                    self?.workQueue.async {
+                        self?.cachedIsCharging = (st == .charging || st == .full)
+                    }
+                }
+            }
+            let st = UIDevice.current.batteryState
+            let ok = (st == .charging || st == .full)
+            self.workQueue.async {
+                self.cachedIsCharging = ok
+                completion(ok)
+            }
+        }
+    }
+
+    private func canRun(_ config: NativeBackupConfig) -> Bool {
+        guard canConfigureBackgroundTasks(config) else { return false }
         if config.chargingOnly && !isCharging() { return false }
         return true
     }
@@ -2144,18 +2182,52 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     // Background URLSession already has an active upload in flight.
                     return
                 }
-                guard let config = self.loadConfig(), self.canRun(config) else {
+                guard let config = self.loadConfig(), self.canConfigureBackgroundTasks(config) else {
                     self.finishBGTask(success: true)
                     return
                 }
-                self.checkNetwork(wifiOnly: config.wifiOnly) { [weak self] netOk in
+                self.checkChargingIfNeeded(config: config) { [weak self] chargingOk in
                     guard let self = self else { return }
                     self.workQueue.async {
-                        guard netOk else {
+                        guard chargingOk else {
                             self.finishBGTask(success: true)
                             return
                         }
-                        self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
+                        self.checkNetwork(wifiOnly: config.wifiOnly) { [weak self] netOk in
+                            guard let self = self else { return }
+                            self.workQueue.async {
+                                guard netOk else {
+                                    self.finishBGTask(success: true)
+                                    return
+                                }
+                                // 优先尝试恢复上次瞬时断网保留的 pendingUpload；若已失效则清理临时目录避免磁盘泄漏
+                                if let pending = self.loadPendingUpload() {
+                                    if !pending.uploadId.isEmpty && FileManager.default.fileExists(atPath: pending.filePath) {
+                                        self.isDispatching = true
+                                        Task { [weak self] in
+                                            guard let self = self else { return }
+                                            var resumeState = pending
+                                            do {
+                                                try await self.scheduleNextChunk(state: &resumeState, config: config)
+                                            } catch {
+                                                self.workQueue.async {
+                                                    self.isDispatching = false
+                                                    self.cleanupSessionDir(resumeState.sessionDir)
+                                                    self.clearPendingUpload()
+                                                    self.consecutiveFailures += 1
+                                                    self.finishBGTask(success: false)
+                                                }
+                                            }
+                                        }
+                                        return
+                                    } else {
+                                        self.cleanupSessionDir(pending.sessionDir)
+                                        self.clearPendingUpload()
+                                    }
+                                }
+                                self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
+                            }
+                        }
                     }
                 }
             }
@@ -2168,30 +2240,41 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             finishBGTask(success: true)
             return
         }
-        guard let asset = findNextUnbackedAsset(config: config) else {
-            if uploadedInRun > 0 { notifyCompleted(config: config, count: uploadedInRun) }
-            finishBGTask(success: true)
-            return
-        }
-        isDispatching = true
-        let key = assetKey(asset)
-        Task { [weak self] in
+        // 每张资产前都复检网络条件（防止同轮第 2 张起离开 Wi-Fi 偷跑蜂窝流量）
+        checkNetwork(wifiOnly: config.wifiOnly) { [weak self] netOk in
             guard let self = self else { return }
-            do {
-                try await self.exportAndSchedule(asset: asset, key: key, config: config, uploadedInRun: uploadedInRun)
-            } catch {
-                self.workQueue.async {
-                    self.isDispatching = false
-                    // 对单张失败资产加入 1 小时退避，避免坏图或超限视频永久卡死后续上万张照片
-                    self.assetBackoffUntil[key] = Date().timeIntervalSince1970 + 3600
-                    self.consecutiveFailures += 1
-                    let msg = error.localizedDescription
-                    let isQuotaError = msg.contains("413") || msg.contains("容量不足") || msg.contains("超出")
-                    if !isQuotaError && self.consecutiveFailures < 3 && !self.isAppActive {
-                        self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
-                    } else {
-                        if uploadedInRun > 0 { self.notifyCompleted(config: config, count: uploadedInRun) }
-                        self.finishBGTask(success: false)
+            self.workQueue.async {
+                guard netOk, !self.isDispatching, !self.isAppActive, self.consecutiveFailures < 3 else {
+                    if uploadedInRun > 0 { self.notifyCompleted(config: config, count: uploadedInRun) }
+                    self.finishBGTask(success: true)
+                    return
+                }
+                guard let asset = self.findNextUnbackedAsset(config: config) else {
+                    if uploadedInRun > 0 { self.notifyCompleted(config: config, count: uploadedInRun) }
+                    self.finishBGTask(success: true)
+                    return
+                }
+                self.isDispatching = true
+                let key = self.assetKey(asset)
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    do {
+                        try await self.exportAndSchedule(asset: asset, key: key, config: config, uploadedInRun: uploadedInRun)
+                    } catch {
+                        self.workQueue.async {
+                            self.isDispatching = false
+                            // 对单张失败资产加入 1 小时退避，避免坏图或超限视频永久卡死后续上万张照片
+                            self.assetBackoffUntil[key] = Date().timeIntervalSince1970 + 3600
+                            self.consecutiveFailures += 1
+                            let msg = error.localizedDescription
+                            let isQuotaError = msg.contains("413") || msg.contains("容量不足") || msg.contains("超出")
+                            if !isQuotaError && self.consecutiveFailures < 3 && !self.isAppActive {
+                                self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
+                            } else {
+                                if uploadedInRun > 0 { self.notifyCompleted(config: config, count: uploadedInRun) }
+                                self.finishBGTask(success: false)
+                            }
+                        }
                     }
                 }
             }
@@ -4026,13 +4109,16 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
     }
 
     private func createServerSession(rec: ManualUploadRecord, privateToken: String?) async throws -> [String: Any] {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "spaceId": rec.spaceId,
             "parentId": rec.parentId,
             "name": rec.name,
             "size": rec.size,
             "mimeType": rec.mimeType
         ]
+        if let sha = rec.sha256, !sha.isEmpty {
+            body["expectedSha256"] = sha
+        }
         var path = "/v1/uploads"
         if let cp = rec.conflictPolicy, !cp.isEmpty {
             path += "?backupConflict=\(cp)"
@@ -4122,9 +4208,13 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 self.emitUpdateLocked()
             }
         }
-        let policy = getRecord(recordId)?.0.conflictPolicy
-        var finalizePath = "/v1/uploads/\(sessionId)/finalize"
-        if let cp = policy, !cp.isEmpty { finalizePath += "?backupConflict=\(cp)" }
+        let recSnap = getRecord(recordId)?.0
+        let policy = recSnap?.conflictPolicy
+        let sha = recSnap?.sha256
+        var queryItems: [String] = []
+        if let cp = policy, !cp.isEmpty { queryItems.append("backupConflict=\(cp)") }
+        if let s = sha, !s.isEmpty { queryItems.append("expectedSha256=\(s)") }
+        let finalizePath = "/v1/uploads/\(sessionId)/finalize" + (queryItems.isEmpty ? "" : "?" + queryItems.joined(separator: "&"))
         var state: [String: Any] = alreadyQueued
             ? try await apiJSON(origin: origin, method: "GET", path: "/v1/uploads/\(sessionId)", privateToken: privateToken)
             : try await apiJSON(origin: origin, method: "POST", path: finalizePath, privateToken: privateToken)

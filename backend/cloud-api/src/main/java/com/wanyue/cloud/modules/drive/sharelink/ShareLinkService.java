@@ -129,12 +129,20 @@ public class ShareLinkService {
     }
 
     public CreatedShareLink recoverLink(long user, long linkId) {
-        var rows = db.queryForList("SELECT * FROM share_link WHERE id=? AND creator_user_id=?", linkId, user);
+        var rows = db.queryForList("SELECT * FROM share_link WHERE id=?", linkId);
         if (rows.isEmpty()) throw BizException.notFound("分享链接不存在");
         var row = rows.get(0);
         if (row.get("disabled_at") != null) throw BizException.conflict("该分享链接已停用");
+        long creatorId = ((Number) row.get("creator_user_id")).longValue();
+        long spaceId = ((Number) row.get("space_id")).longValue();
+        if (creatorId != user) {
+            String role = drive.resolveSpaceRole(user, spaceId, false);
+            if (!"OWNER".equals(role) && !"MANAGER".equals(role)) {
+                throw BizException.notFound("分享链接不存在");
+            }
+        }
         // 找回明文链接前校验当前用户仍对该节点有读权限
-        drive.resolveNodeAccess(user, ((Number) row.get("space_id")).longValue(), ((Number) row.get("node_id")).longValue(), false, false);
+        drive.resolveNodeAccess(user, spaceId, ((Number) row.get("node_id")).longValue(), false, false);
         String encrypted = (String) row.get("token_encrypted");
         if (encrypted == null || encrypted.isBlank()) throw BizException.conflict("旧版分享链接无法恢复，请重新创建分享链接");
         String token = secretCipher.decrypt(encrypted);
@@ -348,25 +356,37 @@ public class ShareLinkService {
             throw BizException.notFound("文件内容不存在");
         }
         SharedBlobMeta meta = rows.get(0);
-        // 先原子扣减下载次数（含过期时间校验），避免并发撞击 maxDownloads 时反复回源拉取 S3 大文件
+        long linkId = ((Number) link.get("id")).longValue();
+        // 先原子扣减下载次数（含过期时间校验），避免并发撞击 maxDownloads 时反复回源拉取 S3 大文件；若拉取失败则自动补偿回退次数
+        boolean claimed = false;
         if (download) {
             int updated = db.update(
                     "UPDATE share_link SET download_count=download_count+1 "
                             + "WHERE id=? AND disabled_at IS NULL "
                             + "AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP(3)) "
                             + "AND (max_downloads IS NULL OR download_count < max_downloads)",
-                    ((Number) link.get("id")).longValue());
+                    linkId);
             if (updated != 1) {
                 throw new BizException(HttpStatus.FORBIDDEN, 403, "已达到该分享链接的最大下载次数或链接已失效");
             }
-            var pairs = db.queryForList("SELECT n.current_version_id FROM file_node n JOIN live_photo_pair p ON p.photo_version_id=n.current_version_id WHERE n.id=? AND n.space_id=?", targetFileId, spaceId);
-            if (!pairs.isEmpty()) return drive.completeContentByVerifiedTicket(spaceId, targetFileId, ((Number) pairs.get(0).get("current_version_id")).longValue());
+            claimed = true;
         }
-        Path path = storageRouter.resolveReadablePath(meta.profileId(), meta.storageKey());
-        if (!Files.isRegularFile(path)) {
-            throw BizException.notFound("文件内容不存在");
+        try {
+            if (download) {
+                var pairs = db.queryForList("SELECT n.current_version_id FROM file_node n JOIN live_photo_pair p ON p.photo_version_id=n.current_version_id WHERE n.id=? AND n.space_id=?", targetFileId, spaceId);
+                if (!pairs.isEmpty()) return drive.completeContentByVerifiedTicket(spaceId, targetFileId, ((Number) pairs.get(0).get("current_version_id")).longValue());
+            }
+            Path path = storageRouter.resolveReadablePath(meta.profileId(), meta.storageKey());
+            if (!Files.isRegularFile(path)) {
+                throw BizException.notFound("文件内容不存在");
+            }
+            return new DriveModels.Content(path, meta.sizeBytes(), meta.name(), meta.mimeType(), meta.sha256());
+        } catch (RuntimeException ex) {
+            if (claimed) {
+                db.update("UPDATE share_link SET download_count=GREATEST(0, download_count-1) WHERE id=?", linkId);
+            }
+            throw ex;
         }
-        return new DriveModels.Content(path, meta.sizeBytes(), meta.name(), meta.mimeType(), meta.sha256());
     }
 
     /** 轻量认领一次外链下载计数（用于实况照片分轨下载票据，避免白打包无用 ZIP） */

@@ -37,8 +37,10 @@ window.addEventListener('cloudlane-native-background', invalidateVaultAttempt)
 window.addEventListener('cloudlane-session-reset', () => {
   void clearVaultEnrollment().catch(() => {})
   void clearAllNativeManualUploads().catch(() => {})
+  // 先清空离线缓存再清除用户 profile/scope，确保清理命中当前用户的 scoped key
+  void clearAllOfflineFiles().catch(() => {})
   clearPageScroll(); clearUserProfile(); clearAccountSettings()
-  mobileThumbCache.clear(); clearImagePreviewCaches(); stopAndCloseAudioPlayer(); void clearAllOfflineFiles()
+  mobileThumbCache.clear(); clearImagePreviewCaches(); stopAndCloseAudioPlayer()
 })
 onPrivateSessionChange(event => { if (event.reason === 'lock' || event.reason === 'expired') { mobileThumbCache.clear(); clearImagePreviewCaches(); clearPageScroll() } })
 setDefaultPersistentThumbStore({

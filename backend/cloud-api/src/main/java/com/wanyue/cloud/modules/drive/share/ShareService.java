@@ -325,7 +325,6 @@ public class ShareService {
         long spaceId = ((Number) row.get("space_id")).longValue();
         long ownerId = ((Number) row.get("owner_user_id")).longValue();
         long targetUserId = ((Number) row.get("target_user_id")).longValue();
-        long grantedBy = ((Number) row.get("granted_by")).longValue();
         String role = drive.resolveSpaceRole(user, spaceId, false);
         if (user != ownerId && user != targetUserId && !"OWNER".equals(role) && !"MANAGER".equals(role)) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "无权撤销该共享");

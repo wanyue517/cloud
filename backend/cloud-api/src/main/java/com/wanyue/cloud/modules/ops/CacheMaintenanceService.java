@@ -22,7 +22,7 @@ public class CacheMaintenanceService {
 
     private final Path previewRoot;
     private final Path thumbsDir;
-    private final Path workerTmpDir;
+    private final Path batchZipsDir;
     private final Path storageCacheDir;
     private final Path uploadTmpDir;
     private final SystemPolicyService policy;
@@ -43,8 +43,9 @@ public class CacheMaintenanceService {
             @Autowired(required = false) StorageGcService storageGcService) {
         this.previewRoot = Path.of(previewRoot).toAbsolutePath().normalize();
         this.thumbsDir = this.previewRoot.resolve("thumbs").normalize();
-        this.workerTmpDir = Path.of(workerTmp).toAbsolutePath().normalize();
-        this.storageCacheDir = this.workerTmpDir.resolve("storage-cache").normalize();
+        Path workerTmpPath = Path.of(workerTmp).toAbsolutePath().normalize();
+        this.batchZipsDir = workerTmpPath.resolve("batch-zips").normalize();
+        this.storageCacheDir = workerTmpPath.resolve("storage-cache").normalize();
         this.uploadTmpDir = Path.of(uploadTmp).toAbsolutePath().normalize();
         this.policy = policy;
         this.uploadService = uploadService;
@@ -90,7 +91,7 @@ public class CacheMaintenanceService {
         total.add(pruneDirectory(thumbsDir, null, maxAgeMs, thumbsCap));
         total.add(pruneDirectory(previewRoot, thumbsDir, maxAgeMs, previewsCap));
         total.add(pruneDirectory(storageCacheDir, null, maxAgeMs, storageCap));
-        total.add(pruneDirectory(workerTmpDir, storageCacheDir, 3_600_000L, 512L * 1024 * 1024));
+        total.add(pruneDirectory(batchZipsDir, null, 3_600_000L, 512L * 1024 * 1024));
 
         if (policy.getBool("cache_auto_gc_orphans", false) && storageGcService != null) {
             try {
@@ -106,10 +107,10 @@ public class CacheMaintenanceService {
         } catch (Exception ignored) { }
     }
 
-    /** 每 30 分钟自动清理超过 1 小时的批量 ZIP 打包临时文件，防止磁盘爆满 */
+    /** 每 30 分钟自动清理超过 1 小时的批量 ZIP 打包临时文件，防止磁盘爆满（隔离在 batch-zips 目录，绝不碰触 s3-uploads） */
     @Scheduled(fixedDelay = 1_800_000L, initialDelay = 300_000L)
     public void scheduledCleanupBatchZips() {
-        pruneDirectory(workerTmpDir, storageCacheDir, 3_600_000L, 512L * 1024 * 1024);
+        pruneDirectory(batchZipsDir, null, 3_600_000L, 512L * 1024 * 1024);
     }
 
     public Map<String, Object> inspectCaches() {
@@ -121,7 +122,7 @@ public class CacheMaintenanceService {
         dirs.add(describeDir("thumbs", "缩略图缓存", "图片/视频/文档缩略图与 HEIC/DNG 兼容预览缓存", thumbsDir, null, thumbsCap));
         dirs.add(describeDir("previews", "派生预览缓存", "Office 转 PDF、视频转码、HLS 切片与实况导出缓存", previewRoot, thumbsDir, previewsCap));
         dirs.add(describeDir("storageCache", "远端对象物化缓存", "S3/R2/DB 远端文件按需拉取到本地的临时加速副本", storageCacheDir, null, storageCap));
-        dirs.add(describeDir("batchZips", "批量打包临时目录", "用户打包下载生成的临时 ZIP 文件（超过 1 小时自动回收）", workerTmpDir, storageCacheDir, 512L * 1024 * 1024));
+        dirs.add(describeDir("batchZips", "批量打包临时目录", "用户打包下载生成的临时 ZIP 文件（超过 1 小时自动回收）", batchZipsDir, null, 512L * 1024 * 1024));
         dirs.add(describeDir("uploads", "分片上传临时目录", "未完成或已过期分片上传的临时分片文件", uploadTmpDir, null, 0L));
 
         long totalBytes = 0L;
@@ -154,7 +155,7 @@ public class CacheMaintenanceService {
             stats.add(purgeDirectory(storageCacheDir, null));
         }
         if ("batchZips".equalsIgnoreCase(key) || "all".equalsIgnoreCase(key)) {
-            stats.add(purgeDirectory(workerTmpDir, storageCacheDir));
+            stats.add(purgeDirectory(batchZipsDir, null));
         }
         if ("uploads".equalsIgnoreCase(key) || "all".equalsIgnoreCase(key)) {
             if (uploadService != null) {

@@ -107,11 +107,43 @@ public class DriveService {
         }
     }
 
-    /** 校验账号未被管理员禁用或删除 */
+    /** 校验账号未被管理员禁用或删除（仅拦截 sys_user 中状态非正常或已软删的账号） */
     public void requireActiveUser(long user) {
-        Integer cnt = db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id=? AND deleted=0 AND status=1", Integer.class, user);
-        if (cnt == null || cnt == 0) {
+        Integer blocked = db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id=? AND (deleted<>0 OR status<>1)", Integer.class, user);
+        if (blocked != null && blocked > 0) {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "账号已被禁用或不存在");
+        }
+    }
+
+    /** 校验指定私密空间的单空间解锁会话或全局 Vault 会话有效 */
+    public void requirePrivateOrVaultSession(long user, long spaceId) {
+        String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
+        if (token == null || token.isBlank()) {
+            throw new BizException(HttpStatus.LOCKED, 423, "请先解锁私密空间");
+        }
+        String hash = com.wanyue.cloud.modules.drive.sharelink.ShareLinkService.sha256Hex(token);
+        Long cnt = db.queryForObject(
+                "SELECT COUNT(*) FROM private_space_session WHERE user_id=? AND space_id IN (?, 0) AND token_hash=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)",
+                Long.class, user, spaceId, hash);
+        if (cnt == null || cnt == 0) {
+            throw new BizException(HttpStatus.LOCKED, 423, "私密空间会话已失效，请重新解锁");
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.preview.VideoStreamingService videoStreamingService;
+
+    private void cancelVideoStreamingAfterCommit(List<Long> versionIds) {
+        if (videoStreamingService == null || versionIds == null || versionIds.isEmpty()) return;
+        List<Long> copy = List.copyOf(versionIds);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    for (long vid : copy) videoStreamingService.cancelAndCleanup(vid);
+                }
+            });
+        } else {
+            for (long vid : copy) videoStreamingService.cancelAndCleanup(vid);
         }
     }
     public void checkUploadPolicy(String fileName, long sizeBytes) {
@@ -713,13 +745,21 @@ public class DriveService {
             moveClosureWithinSpace(space, id, input.parentId());
         }
         if (targetProtected) {
-            db.update("DELETE FROM search_text_chunk WHERE node_id=?", id);
-            db.update("DELETE FROM file_favorite WHERE file_id=?", id);
-            db.update("DELETE FROM user_quick_access WHERE node_id=?", id);
-            db.update("DELETE FROM user_recent_access WHERE node_id=?", id);
-            db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", space, id);
-            db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", space, id);
-            enqueueSearchEvent("DELETE", space, id, null);
+            // 移入隐藏目录时，级联隐藏整个子树后代并清理所有后代的分享、收藏与搜索索引
+            List<Long> affectedIds = db.queryForList(
+                    "SELECT c.descendant_id FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
+                            + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL",
+                    Long.class, space, id);
+            for (long cid : affectedIds) {
+                db.update("UPDATE file_node SET hidden=TRUE WHERE id=?", cid);
+                db.update("DELETE FROM search_text_chunk WHERE node_id=?", cid);
+                db.update("DELETE FROM file_favorite WHERE file_id=?", cid);
+                db.update("DELETE FROM user_quick_access WHERE node_id=?", cid);
+                db.update("DELETE FROM user_recent_access WHERE node_id=?", cid);
+                db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", space, cid);
+                db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", space, cid);
+                enqueueSearchEvent("DELETE", space, cid, null);
+            }
         } else {
             enqueueSearchEvent("UPSERT", space, id, null);
         }
@@ -1058,6 +1098,7 @@ public class DriveService {
         }
     }
     private void purgeNodeMetadata(long space, long targetId) {
+        List<Long> versionIds = db.queryForList("SELECT id FROM file_version WHERE file_id=?", Long.class, targetId);
         db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)", space, targetId, targetId);
         db.update("DELETE FROM search_text_chunk WHERE node_id=?", targetId);
         db.update("DELETE FROM user_quick_access WHERE node_id=?", targetId);
@@ -1068,6 +1109,7 @@ public class DriveService {
         db.update("DELETE FROM preview_asset WHERE file_id=?", targetId);
         db.update("DELETE FROM media_metadata WHERE node_id=?", targetId);
         db.update("DELETE FROM file_version WHERE file_id=?", targetId);
+        cancelVideoStreamingAfterCommit(versionIds);
     }
 
     @Transactional
@@ -1116,7 +1158,8 @@ public class DriveService {
                 : db.queryForList(
                         "SELECT id FROM file_node n WHERE n.space_id=? AND n.deleted_at IS NOT NULL AND n.hidden=FALSE "
                                 + "AND NOT EXISTS(SELECT 1 FROM file_node h WHERE h.space_id=n.space_id AND h.deleted_at IS NOT NULL AND h.hidden=TRUE "
-                                + "  AND h.deleted_batch<>0 AND (h.deleted_batch=n.deleted_batch OR h.deleted_batch=n.id))",
+                                + "  AND h.deleted_batch<>0 AND (h.deleted_batch=n.deleted_batch OR h.deleted_batch=n.id)) "
+                                + "AND NOT EXISTS(SELECT 1 FROM file_node_closure c JOIN file_node h ON h.id=c.descendant_id WHERE c.space_id=n.space_id AND c.ancestor_id=n.id AND h.deleted_at IS NOT NULL AND h.hidden=TRUE)",
                         Long.class, space);
         int removed = 0;
         for (long targetId : ids) {
@@ -1176,6 +1219,7 @@ public class DriveService {
         return commitPreparedUpload(user, space, parent, name, mime, replace, expectedRevision, prepared, null);
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public Node commitPreparedUpload(long user, long space, long parent, String name, String mime,
                                     Long replace, Long expectedRevision, PreparedUpload prepared, Long excludeUploadSessionId) {
         long profileId = prepared.profileId();
@@ -1303,14 +1347,17 @@ public class DriveService {
         List<Long> allIds = db.queryForList(
                 "SELECT id FROM file_version WHERE file_id=? ORDER BY version_number DESC", Long.class, fileId);
         if (allIds.size() <= limit) return;
+        List<Long> pruned = new ArrayList<>();
         for (int i = limit; i < allIds.size(); i++) {
             long vid = allIds.get(i);
             if (vid != keepVersionId) {
                 db.update("DELETE FROM preview_asset WHERE version_id=?", vid);
                 db.update("DELETE FROM live_photo_pair WHERE photo_version_id=?", vid);
                 db.update("DELETE FROM file_version WHERE id=?", vid);
+                pruned.add(vid);
             }
         }
+        cancelVideoStreamingAfterCommit(pruned);
     }
     public static String safeMime(String name) {
         String extension=name.toLowerCase(Locale.ROOT).replaceFirst("^.*\\.","");

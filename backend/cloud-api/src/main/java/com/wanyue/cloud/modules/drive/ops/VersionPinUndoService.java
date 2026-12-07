@@ -40,7 +40,8 @@ public class VersionPinUndoService {
             @NotBlank @Size(max = 255) String summary,
             @Positive long nodeId,
             String oldName,
-            Long oldParentId) {}
+            Long oldParentId,
+            Long expectedRevision) {}
 
     public record BatchRenameRequest(
             @NotEmpty @Size(max = 100) List<String> nodeIds,
@@ -139,6 +140,10 @@ public class VersionPinUndoService {
             db.update("DELETE FROM user_quick_access WHERE id=?", staleId);
         }
         return valid;
+    }
+
+    public long currentNodeRevision(long spaceId, long nodeId) {
+        return drive.getNode(spaceId, nodeId, false).revision();
     }
 
     @Transactional
@@ -311,9 +316,9 @@ public class VersionPinUndoService {
         for (BatchRenamePreviewItem item : validItems) {
             long nid = Long.parseLong(item.nodeId());
             DriveModels.Node cur = drive.getNode(spaceId, nid, false);
-            drive.change(user, spaceId, nid, new DriveModels.ChangeInput(item.newName(), Long.parseLong(cur.parentId()), cur.revision()));
+            DriveModels.Node updated = drive.change(user, spaceId, nid, new DriveModels.ChangeInput(item.newName(), Long.parseLong(cur.parentId()), cur.revision()));
             renamed++;
-            undoItems.add(Map.of("nodeId", nid, "oldName", item.oldName()));
+            undoItems.add(Map.of("nodeId", nid, "oldName", item.oldName(), "expectedRevision", updated.revision()));
         }
         UndoTokenReceipt undo = undoItems.isEmpty()
                 ? null

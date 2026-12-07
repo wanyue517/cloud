@@ -58,8 +58,8 @@ public class AdminUserService {
                         + "VALUES (?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 0, 0)",
                 IdWorker.getId(), userId);
         db.update(
-                "INSERT INTO auth_identity(id, user_id, identity_type, identifier, verified, is_primary, created_at, updated_at, deleted, version) "
-                        + "VALUES (?, ?, 'EMAIL', ?, 1, 1, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 0, 0)",
+                "INSERT INTO auth_identity(id, user_id, identity_type, identifier, verified_at, is_primary, created_at, updated_at, deleted, version) "
+                        + "VALUES (?, ?, 'EMAIL', ?, UTC_TIMESTAMP(3), 1, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 0, 0)",
                 IdWorker.getId(), userId, email);
         db.update(
                 "INSERT INTO auth_password_credential(id, user_id, password_hash, created_at, updated_at, deleted, version) "
@@ -101,7 +101,7 @@ public class AdminUserService {
         Long exists = db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id=? AND deleted=0", Long.class, userId);
         if (exists == null || exists == 0) throw BizException.notFound("用户不存在");
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", userId);
-        db.update("UPDATE auth_refresh_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", userId);
+        db.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3), revoke_reason='ADMIN_FORCE_LOGOUT' WHERE user_id=? AND revoked_at IS NULL AND deleted=0", userId);
         db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", userId);
     }
 

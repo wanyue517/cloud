@@ -15,19 +15,14 @@ const OFFLINE_INDEX_KEY_PREFIX = 'cloudlane.mobile.offlineIndex'
 const OFFLINE_LIMIT_MB_KEY = 'cloudlane.mobile.offlineLimitMb'
 const DEFAULT_LIMIT_MB = 512
 
-function scopedIndexKey(): string {
-  try {
-    const uid = globalThis.localStorage?.getItem('cloudlane.userId') || globalThis.localStorage?.getItem('cloudlane.uid') || ''
-    return uid ? `${OFFLINE_INDEX_KEY_PREFIX}.${uid}` : OFFLINE_INDEX_KEY_PREFIX
-  } catch {
-    return OFFLINE_INDEX_KEY_PREFIX
-  }
+let activeOfflineScope = ''
+
+export function setOfflineCacheScope(scope: string): void {
+  activeOfflineScope = (scope || '').trim()
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('cloudlane-session-reset', () => {
-    void clearAllOfflineFiles().catch(() => {})
-  })
+function scopedIndexKey(): string {
+  return activeOfflineScope ? `${OFFLINE_INDEX_KEY_PREFIX}.${activeOfflineScope}` : OFFLINE_INDEX_KEY_PREFIX
 }
 
 /**
@@ -211,6 +206,21 @@ export async function clearAllOfflineFiles(): Promise<void> {
     await removeOfflineFile(e.nodeId)
   }
   saveOfflineEntries([])
+  try {
+    const ls = globalThis.localStorage
+    if (ls) {
+      const toRemove: string[] = []
+      for (let i = 0; i < ls.length; i++) {
+        const k = ls.key(i)
+        if (k && (k === OFFLINE_INDEX_KEY_PREFIX || k.startsWith(`${OFFLINE_INDEX_KEY_PREFIX}.`))) {
+          toRemove.push(k)
+        }
+      }
+      for (const k of toRemove) ls.removeItem(k)
+    }
+  } catch {
+    // ignore
+  }
 }
 
 /**

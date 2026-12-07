@@ -298,10 +298,11 @@ export function startPhotoBackupRunner() {
   const unsubscribe = onAppStateChange(value => {
     active = value
     if (value) {
+      if (backupRun.running) rescanRequested = true
       void mergeNativeBackgroundCompletions().then(() => runPhotoBackup())
     } else {
-      // 切后台瞬间先终止前台 JS 引擎，避免与原生后台引擎并发重复上传同一资产
-      controller?.abort()
+      // 切后台瞬间立即停止前台 JS 引擎与原生分片传输，避免与原生后台引擎并发重复上传
+      stopPhotoBackup()
       void syncNativeBackupSettings(true)
     }
   })

@@ -348,7 +348,7 @@ public class AuthServiceImpl extends ServiceImpl<IdentityMapper, IdentityDO> imp
         }
         if (jdbcTemplate != null) {
             jdbcTemplate.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", identity.getUserId());
-            jdbcTemplate.update("UPDATE auth_refresh_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", identity.getUserId());
+            jdbcTemplate.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3), revoke_reason='PASSWORD_RESET' WHERE user_id=? AND revoked_at IS NULL AND deleted=0", identity.getUserId());
         }
         return true;
     }

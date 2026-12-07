@@ -46,11 +46,16 @@ public class VersionPinUndoController {
 
     @PostMapping("/undo/issue")
     public R<UndoTokenReceipt> issueUndo(Authentication auth, @Valid @RequestBody IssueUndoInput input) {
-        return R.ok(service.issueUndoToken(user(auth), input.spaceId(), input.actionType(), input.summary(),
-                Map.of(
-                        "nodeId", input.nodeId(),
-                        "oldName", input.oldName() == null ? "" : input.oldName(),
-                        "oldParentId", input.oldParentId() == null ? 0L : input.oldParentId())));
+        var payload = new java.util.LinkedHashMap<String, Object>();
+        payload.put("nodeId", input.nodeId());
+        payload.put("oldName", input.oldName() == null ? "" : input.oldName());
+        payload.put("oldParentId", input.oldParentId() == null ? 0L : input.oldParentId());
+        if (input.expectedRevision() != null) {
+            payload.put("expectedRevision", input.expectedRevision());
+        } else if ("RENAME".equals(input.actionType()) || "MOVE".equals(input.actionType())) {
+            payload.put("expectedRevision", service.currentNodeRevision(input.spaceId(), input.nodeId()));
+        }
+        return R.ok(service.issueUndoToken(user(auth), input.spaceId(), input.actionType(), input.summary(), payload));
     }
 
     @PostMapping("/undo/{tokenId}")

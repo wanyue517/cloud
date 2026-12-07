@@ -419,24 +419,31 @@ public class PersonalAndBatchService {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, "当前打包下载任务繁忙，请稍后再试");
         }
         long jobId = IdWorker.getId();
-        Path zipPath = workerTmpDir.resolve("batch-" + jobId + ".zip");
+        Path batchZipsDir = workerTmpDir.resolve("batch-zips");
+        Files.createDirectories(batchZipsDir);
+        Path tmpZipPath = batchZipsDir.resolve("batch-" + jobId + ".zip.tmp");
+        Path zipPath = batchZipsDir.resolve("batch-" + jobId + ".zip");
         List<BatchItemOutcome> outcomes = new ArrayList<>();
         int ok = 0, fail = 0;
         long totalWritten = 0;
         boolean containsProtected = false;
+        boolean committed = false;
         Set<String> usedNames = new HashSet<>();
 
         try {
-            String spaceKind = db.queryForObject("SELECT kind FROM space WHERE id=? AND deleted=0", String.class, spaceId);
+            var spRows = db.queryForList("SELECT kind FROM space WHERE id=? AND deleted=0 AND status='ACTIVE'", spaceId);
+            if (spRows.isEmpty()) throw BizException.notFound("空间不存在或已停用");
+            String spaceKind = String.valueOf(spRows.get(0).get("kind"));
             if ("PRIVATE".equals(spaceKind)) {
                 containsProtected = true;
-                drive.requireVaultSession(user);
+                String role = drive.resolveSpaceRole(user, spaceId, false);
+                if (!"OWNER".equals(role)) throw BizException.notFound("空间不存在或无权访问");
             }
-            try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
+            try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(tmpZipPath))) {
                 for (String rawId : input.nodeIds()) {
                     try {
                         long nid = Long.parseLong(rawId);
-                        drive.resolveNodeAccess(user, spaceId, nid, false, false);
+                        DriveService.NodeAccess access = drive.resolveNodeAccess(user, spaceId, nid, false, false);
                         DriveModels.Node n = drive.getNode(spaceId, nid, false);
                         if (drive.isProtectedMedia(spaceId, nid)) containsProtected = true;
                         if ("FILE".equals(n.nodeType())) {
@@ -445,8 +452,7 @@ public class PersonalAndBatchService {
                             ok++;
                         } else {
                             // 递归打包文件夹，跳过隐藏子项（除非已解锁的所有者）
-                            boolean allowHidden = "OWNER".equals(drive.resolveNodeAccess(user, spaceId, nid, false, false).role())
-                                    && drive.hasValidVaultSession(user);
+                            boolean allowHidden = "OWNER".equals(access.role()) && drive.hasValidVaultSession(user);
                             var descendants = db.queryForList(
                                     "SELECT n.id, n.parent_id, n.name, n.node_type, n.hidden, c.depth "
                                             + "FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
@@ -492,13 +498,22 @@ public class PersonalAndBatchService {
                 }
             }
             String status = ok > 0 ? (fail == 0 ? "COMPLETED" : "PARTIAL") : "FAILED";
-            if (ok == 0) Files.deleteIfExists(zipPath);
+            if (ok > 0) {
+                Files.move(tmpZipPath, zipPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                Files.deleteIfExists(tmpZipPath);
+            }
             String jobType = containsProtected ? "ZIP_DOWNLOAD_PRIVATE" : "ZIP_DOWNLOAD";
             db.update(
                     "INSERT INTO batch_job(id, user_id, space_id, job_type, status, total_count, success_count, failed_count, result_json, artifact_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     jobId, user, spaceId, jobType, status, input.nodeIds().size(), ok, fail, JSON.writeValueAsString(outcomes), ok > 0 ? zipPath.toString() : null);
+            committed = true;
             return new BatchJobView(String.valueOf(jobId), "ZIP_DOWNLOAD", status, input.nodeIds().size(), ok, fail, outcomes, ok == 0 ? "无可打包文件" : null);
         } finally {
+            if (!committed) {
+                Files.deleteIfExists(tmpZipPath);
+                Files.deleteIfExists(zipPath);
+            }
             ZIP_CONCURRENCY.release();
         }
     }
@@ -520,7 +535,7 @@ public class PersonalAndBatchService {
 
     public Path resolveZipArtifact(long user, long jobId) {
         var rows = db.queryForList(
-                "SELECT job_type, status, artifact_path, created_at FROM batch_job "
+                "SELECT space_id, job_type, status, artifact_path, created_at FROM batch_job "
                         + "WHERE id=? AND user_id=? AND job_type IN ('ZIP_DOWNLOAD','ZIP_DOWNLOAD_PRIVATE')",
                 jobId, user);
         if (rows.isEmpty() || rows.get(0).get("artifact_path") == null) {
@@ -528,7 +543,8 @@ public class PersonalAndBatchService {
         }
         var row = rows.get(0);
         if ("ZIP_DOWNLOAD_PRIVATE".equals(row.get("job_type"))) {
-            drive.requireVaultSession(user);
+            long sid = ((Number) row.get("space_id")).longValue();
+            drive.requirePrivateOrVaultSession(user, sid);
         }
         Object createdObj = row.get("created_at");
         if (createdObj instanceof LocalDateTime ldt && ldt.toInstant(ZoneOffset.UTC).plusSeconds(ZIP_EXPIRE_SECONDS).isBefore(Instant.now())) {

@@ -209,7 +209,7 @@ export function createUploadQueue(
     notify()
 
     void executor(next, (percent, message) => {
-      if (runTokens.get(next.id) !== token) return
+      if (runTokens.get(next.id) !== token || next.status !== 'uploading') return
       next.percent = percent
       if (message !== undefined) next.message = message
       const totalBytes = next.file?.size || 0

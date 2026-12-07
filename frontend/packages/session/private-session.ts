@@ -23,6 +23,8 @@ function applyRemoteLock(scope?: string | null) {
   if (scope) {
     const session = scopes.get(scope)
     if (session) remove(session, 'lock')
+    // 跨标签页锁定时同步清理全局 vault 令牌，防止其他标签页回退到 vault 形成“假锁定”
+    if (vault) remove(vault, 'lock')
   } else {
     clearTimeout(vault?.timer)
     vault = undefined

@@ -26,6 +26,7 @@ public class VideoStreamingService {
         volatile String status = "PENDING";
         volatile String error;
         volatile Process process;
+        volatile boolean cancelled;
     }
     private final Path root;
     private final String ffmpeg;
@@ -83,8 +84,10 @@ public class VideoStreamingService {
     /** 终止指定版本的转码进程并清理磁盘 HLS 分片缓存 */
     public void cancelAndCleanup(long versionId) {
         Job job = jobs.remove(versionId);
-        if (job != null && job.process != null && job.process.isAlive()) {
-            job.process.destroyForcibly();
+        if (job != null) {
+            job.cancelled = true;
+            Process p = job.process;
+            if (p != null && p.isAlive()) p.destroyForcibly();
         }
         versionLocks.remove(versionId);
         if (versionId > 0) {
@@ -192,8 +195,13 @@ public class VideoStreamingService {
             cmd.addAll(List.of("-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_playlist_type", "event",
                     "-hls_flags", "independent_segments+temp_file", "-hls_segment_filename", dir.resolve("segment-%06d.ts").toString(),
                     dir.resolve("index.m3u8").toString()));
+            if (job.cancelled) throw new IOException("视频任务已取消");
             process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             job.process = process;
+            if (job.cancelled) {
+                process.destroyForcibly();
+                throw new IOException("视频任务已取消");
+            }
             Process running = process;
             var diagnostics = new java.io.ByteArrayOutputStream();
             Thread drain = new Thread(() -> {

@@ -67,6 +67,8 @@ public class StorageGcService {
                     db.update("DELETE FROM file_node_closure WHERE ancestor_id=? OR descendant_id=?", nodeId, nodeId);
                     db.update("DELETE FROM search_text_chunk WHERE node_id=?", nodeId);
                     db.update("DELETE FROM user_quick_access WHERE node_id=?", nodeId);
+                    db.update("DELETE FROM user_recent_access WHERE node_id=?", nodeId);
+                    db.update("DELETE FROM user_file_progress WHERE node_id=?", nodeId);
                     db.update("DELETE FROM file_favorite WHERE file_id=?", nodeId);
                     db.update("DELETE FROM file_version WHERE file_id=?", nodeId);
                     return db.update("DELETE FROM file_node WHERE id=? AND deleted_at IS NOT NULL", nodeId);
