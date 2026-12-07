@@ -136,40 +136,59 @@ public class SearchIndexService {
         if ("FILE".equals(nodeType) && row.get("current_version_id") != null && row.get("storage_key") != null) {
             versionId = ((Number) row.get("current_version_id")).longValue();
             long sizeBytes = ((Number) row.get("size_bytes")).longValue();
-            long profileId = ((Number) row.get("storage_profile_id")).longValue();
-            Path path = storageRouter.resolveReadablePath(profileId, String.valueOf(row.get("storage_key")));
-            String extracted = extractor.extractText(path, name, sizeBytes);
-            chunks = splitIntoChunks(extracted, chunkChars);
-            for (int i = 0; i < chunks.size(); i++) {
-                db.update(
-                        "INSERT INTO search_text_chunk(id, space_id, node_id, version_id, chunk_index, content) VALUES (?, ?, ?, ?, ?, ?)",
-                        IdWorker.getId(), spaceId, nodeId, versionId, i, chunks.get(i));
+            if (extractor.isIndexable(name, sizeBytes)) {
+                long profileId = ((Number) row.get("storage_profile_id")).longValue();
+                Path path = storageRouter.resolveReadablePath(profileId, String.valueOf(row.get("storage_key")));
+                String extracted = extractor.extractText(path, name, sizeBytes);
+                chunks = splitIntoChunks(extracted, chunkChars);
+                for (int i = 0; i < chunks.size(); i++) {
+                    db.update(
+                            "INSERT INTO search_text_chunk(id, space_id, node_id, version_id, chunk_index, content) VALUES (?, ?, ?, ?, ?, ?)",
+                            IdWorker.getId(), spaceId, nodeId, versionId, i, chunks.get(i));
+                }
             }
         }
         syncMeiliDoc(spaceId, nodeId, versionId, name, nodeType, chunks);
     }
 
     public int rebuildAll() {
-        var nodes = db.queryForList(
-                "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
-                        + "WHERE n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' LIMIT 5000");
         int count = 0;
-        for (var n : nodes) {
-            reindexNode(((Number) n.get("space_id")).longValue(), ((Number) n.get("id")).longValue());
-            count++;
+        long cursor = 0L;
+        while (true) {
+            var nodes = db.queryForList(
+                    "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
+                            + "WHERE n.id>? AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL "
+                            + "AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' "
+                            + "ORDER BY n.id ASC LIMIT 500",
+                    cursor);
+            if (nodes.isEmpty()) break;
+            for (var n : nodes) {
+                long nid = ((Number) n.get("id")).longValue();
+                reindexNode(((Number) n.get("space_id")).longValue(), nid);
+                cursor = nid;
+                count++;
+            }
         }
         return count;
     }
 
     public int rebuildBySpace(long spaceId) {
-        var nodes = db.queryForList(
-                "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
-                        + "WHERE n.space_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' LIMIT 5000",
-                spaceId);
         int count = 0;
-        for (var n : nodes) {
-            reindexNode(((Number) n.get("space_id")).longValue(), ((Number) n.get("id")).longValue());
-            count++;
+        long cursor = 0L;
+        while (true) {
+            var nodes = db.queryForList(
+                    "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
+                            + "WHERE n.space_id=? AND n.id>? AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL "
+                            + "AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' "
+                            + "ORDER BY n.id ASC LIMIT 500",
+                    spaceId, cursor);
+            if (nodes.isEmpty()) break;
+            for (var n : nodes) {
+                long nid = ((Number) n.get("id")).longValue();
+                reindexNode(((Number) n.get("space_id")).longValue(), nid);
+                cursor = nid;
+                count++;
+            }
         }
         return count;
     }

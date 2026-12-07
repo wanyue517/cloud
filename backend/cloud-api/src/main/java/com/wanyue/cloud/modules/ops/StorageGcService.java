@@ -113,26 +113,24 @@ public class StorageGcService {
                 continue;
             }
 
-            // 先在短事务中加行锁并二次确认无任何 file_version 引用，再删除物理对象与数据库记录
-            Boolean ok = txTemplate.execute(status -> {
+            // 先在短事务中加行锁并加共享锁二次确认无任何 file_version 引用，先删元数据提交事务，再删物理对象（杜绝未提交事务被物理误删）
+            Boolean deletedMeta = txTemplate.execute(status -> {
                 var locked = db.queryForList("SELECT id FROM blob_object WHERE id=? FOR UPDATE SKIP LOCKED", blobId);
                 if (locked.isEmpty()) return false;
-                Integer refs = db.queryForObject("SELECT COUNT(*) FROM file_version WHERE blob_id=?", Integer.class, blobId);
+                Integer refs = db.queryForObject("SELECT COUNT(*) FROM file_version WHERE blob_id=? FOR SHARE", Integer.class, blobId);
                 if (refs != null && refs > 0) return false;
-                try {
-                    storageRouter.delete(profileId, key);
-                } catch (Exception e) {
-                    log.warn("Physical blob deletion failed; keeping blob_object row for retry: blobId={}, profileId={}, key={}", blobId, profileId, key, e);
-                    return null;
-                }
                 return db.update("DELETE FROM blob_object WHERE id=?", blobId) == 1;
             });
 
-            if (Boolean.TRUE.equals(ok)) {
-                deletedCount++;
-                reclaimedBytes += size;
-            } else if (ok == null) {
-                failedCount++;
+            if (Boolean.TRUE.equals(deletedMeta)) {
+                try {
+                    storageRouter.delete(profileId, key);
+                    deletedCount++;
+                    reclaimedBytes += size;
+                } catch (Exception e) {
+                    log.warn("Physical blob deletion failed after metadata removal: blobId={}, profileId={}, key={}", blobId, profileId, key, e);
+                    failedCount++;
+                }
             }
         }
 

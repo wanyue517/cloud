@@ -51,14 +51,20 @@ public class DriveService {
     }
 
     public long pendingUploadBytes(long user) {
-        Long pending = db.queryForObject(
-                "SELECT COALESCE(SUM(u.size_bytes),0) FROM upload_session u "
-                        + "JOIN space s ON s.id=u.space_id "
-                        + "WHERE s.owner_user_id=? AND s.deleted=0 AND s.status='ACTIVE' "
-                        + "AND (u.status IN ('QUEUED','PROCESSING') "
-                        + "  OR (u.status='UPLOADING' AND u.expires_at>UTC_TIMESTAMP(3) "
-                        + "      AND COALESCE(u.last_activity_at, u.created_at)>DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)))",
-                Long.class, user);
+        return pendingUploadBytes(user, null);
+    }
+
+    public long pendingUploadBytes(long user, Long excludeSessionId) {
+        String sql = "SELECT COALESCE(SUM(u.size_bytes),0) FROM upload_session u "
+                + "JOIN space s ON s.id=u.space_id "
+                + "WHERE s.owner_user_id=? AND s.deleted=0 AND s.status='ACTIVE' "
+                + (excludeSessionId != null ? "AND u.id<>? " : "")
+                + "AND (u.status IN ('QUEUED','PROCESSING') "
+                + "  OR (u.status='UPLOADING' AND u.expires_at>UTC_TIMESTAMP(3) "
+                + "      AND COALESCE(u.last_activity_at, u.created_at)>DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)))";
+        Long pending = excludeSessionId != null
+                ? db.queryForObject(sql, Long.class, user, excludeSessionId)
+                : db.queryForObject(sql, Long.class, user);
         return pending == null ? 0L : pending;
     }
 
@@ -71,18 +77,42 @@ public class DriveService {
     }
 
     public void checkQuota(long user, long incomingBytes) {
+        checkQuota(user, incomingBytes, null);
+    }
+
+    public void checkQuota(long user, long incomingBytes, Long excludeSessionId) {
         long quotaBytes = effectiveQuotaBytes(user);
         if (quotaBytes <= 0) return;
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
             db.queryForList("SELECT id FROM sys_user WHERE id=? FOR UPDATE", user);
         }
-        if (usedBytes(user) + pendingUploadBytes(user) + Math.max(0L, incomingBytes) > quotaBytes) {
+        if (usedBytes(user) + pendingUploadBytes(user, excludeSessionId) + Math.max(0L, incomingBytes) > quotaBytes) {
             throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 20001, "存储空间容量不足");
         }
     }
 
     public void checkQuotaForSpace(long space, long incomingBytes) {
-        checkQuota(spaceOwnerId(space), incomingBytes);
+        checkQuota(spaceOwnerId(space), incomingBytes, null);
+    }
+
+    public void checkQuotaForSpace(long space, long incomingBytes, Long excludeSessionId) {
+        checkQuota(spaceOwnerId(space), incomingBytes, excludeSessionId);
+    }
+
+    /** 事务内复用既有物理对象时加共享锁并校验其仍然存活，防止与孤儿 GC 并发误删 */
+    private void lockBlobForReuse(long blobId) {
+        var rows = db.queryForList("SELECT id FROM blob_object WHERE id=? FOR SHARE", blobId);
+        if (rows.isEmpty()) {
+            throw BizException.conflict("源文件物理对象已失效，请重新上传或刷新重试");
+        }
+    }
+
+    /** 校验账号未被管理员禁用或删除 */
+    public void requireActiveUser(long user) {
+        Integer cnt = db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id=? AND deleted=0 AND status=1", Integer.class, user);
+        if (cnt == null || cnt == 0) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "账号已被禁用或不存在");
+        }
     }
     public void checkUploadPolicy(String fileName, long sizeBytes) {
         long maxFileBytes = policy.uploadMaxFileBytes();
@@ -209,10 +239,27 @@ public class DriveService {
                 if (!"PRIVATE".equals(kind)) requireVaultSession(user);
             }
             NodeAccess access = new NodeAccess(spaceRole, null);
-            if (requireWrite && !access.canWrite()) {
-                throw new BizException(HttpStatus.FORBIDDEN, 403, "当前角色仅支持只读访问");
+            if (!requireWrite || access.canWrite()) {
+                return access;
             }
-            return access;
+            // 空间角色为只读（VIEWER）时，继续检查是否对当前节点/祖先有更高权限的文件夹级 resource_share（如 EDITOR）
+            if (nodeId > 0 && !isProtectedMedia(space, nodeId)) {
+                var shareUpgrade = db.queryForList(
+                        "SELECT rs.node_id, rs.permission "
+                                + "FROM file_node_closure c "
+                                + "JOIN resource_share rs ON rs.space_id=c.space_id AND rs.node_id=c.ancestor_id "
+                                + "WHERE c.space_id=? AND c.descendant_id=? AND rs.target_user_id=? "
+                                + "  AND rs.revoked_at IS NULL AND (rs.expires_at IS NULL OR rs.expires_at > UTC_TIMESTAMP(3)) "
+                                + "  AND rs.permission IN ('OWNER','MANAGER','EDITOR') "
+                                + "ORDER BY c.depth ASC LIMIT 1",
+                        space, nodeId, user);
+                if (!shareUpgrade.isEmpty()) {
+                    long rootId = ((Number) shareUpgrade.get(0).get("node_id")).longValue();
+                    String perm = String.valueOf(shareUpgrade.get(0).get("permission"));
+                    return new NodeAccess(perm, rootId);
+                }
+            }
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "当前角色仅支持只读访问");
         }
         if (nodeId <= 0) {
             throw BizException.notFound("空间不存在或无权访问");
@@ -318,8 +365,16 @@ public class DriveService {
         if (!Objects.equals(name,confirmation)) throw new BizException(HttpStatus.BAD_REQUEST,400,"请输入空间名称确认删除");
         db.update("UPDATE space SET status='DELETED',deleted=id,delete_requested_at=UTC_TIMESTAMP(3),deleted_at=UTC_TIMESTAMP(3),purge_after=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY),access_version=access_version+1 WHERE id=?",
                 policy.trashRetentionDays(), space);
+        db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND disabled_at IS NULL", space);
+        db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND revoked_at IS NULL", space);
+        db.update("DELETE FROM search_text_chunk WHERE space_id=?", space);
+        db.update("DELETE FROM user_recent_access WHERE space_id=?", space);
+        db.update("DELETE FROM user_quick_access WHERE space_id=?", space);
+        for (Long nid : db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NULL LIMIT 5000", Long.class, space)) {
+            enqueueSearchEvent("DELETE", space, nid, null);
+        }
     }
-    private void parent(long space,long parent) {
+    void parent(long space,long parent) {
         if (parent==0) return;
         Node n=getNode(space,parent,false);
         if (!n.nodeType().equals("FOLDER")) throw BizException.notFound("目标文件夹不存在");
@@ -549,7 +604,12 @@ public class DriveService {
             if (!"OWNER".equals(nodeAccess.role()) || nodeAccess.sharedRootId() != null) throw BizException.notFound("无权查看隐藏项");
             requireVaultSession(user);
         }
-        if(!hidden) where+=" AND n.hidden=FALSE";
+        if(!hidden) {
+            where+=" AND n.hidden=FALSE";
+            if ((query != null && !query.isBlank()) || favorites) {
+                where+=" AND NOT EXISTS(SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND a.hidden=TRUE)";
+            }
+        }
         if(query!=null && !query.isBlank()) { where+=" AND LOCATE(LOWER(?),LOWER(n.name))>0"; args.add(query); }
         if(favorites) {
             where+=" AND EXISTS(SELECT 1 FROM file_favorite f WHERE f.file_id=n.id AND f.user_id=?)";
@@ -593,8 +653,10 @@ public class DriveService {
     public Node folder(long user,long space,NodeInput input) {
         resolveNodeAccess(user, space, input.parentId(), true, true); parent(space,input.parentId()); validName(input.name()); unique(space,input.parentId(),input.name(),0);
         if(ancestors(space,input.parentId()).size()>=policy.maxDirectoryDepth()) throw BizException.conflict("目录不能超过系统深度限制");
+        boolean inheritHidden = input.parentId() > 0 && isProtectedMedia(space, input.parentId())
+                && !"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space));
         long id=IdWorker.getId();
-        db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,created_by) VALUES (?,?,?,'FOLDER',?,?)",id,space,input.parentId(),input.name(),user);
+        db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,hidden,created_by) VALUES (?,?,?,'FOLDER',?,?,?)",id,space,input.parentId(),input.name(),inheritHidden,user);
         insertClosure(space, id, input.parentId());
         return getNode(space,id,false);
     }
@@ -635,17 +697,32 @@ public class DriveService {
     public Node change(long user,long space,long id,ChangeInput input) {
         requireIndependentNode(id);
         access(user,space,true); Node n=getNode(space,id,false); requireHiddenRead(user, space, n); parent(space,input.parentId()); validName(input.name());
+        if (input.parentId() > 0) {
+            requireHiddenRead(user, space, getNode(space, input.parentId(), false));
+        }
         List<Node> path=ancestors(space,input.parentId());
         if(path.stream().anyMatch(a->a.id().equals(n.id()))) throw BizException.conflict("不能将目录移动到自身或子目录");
         boolean parentChanged = !n.parentId().equals(String.valueOf(input.parentId()));
         if(parentChanged && path.size()+subtreeDepth(space,id)>policy.maxDirectoryDepth()) throw BizException.conflict("移动后目录超过系统深度限制");
         unique(space,input.parentId(),input.name(),id);
-        if(db.update("UPDATE file_node SET name=?,parent_id=?,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND revision=?",input.name(),input.parentId(),id,input.revision())!=1)
+        boolean targetProtected = input.parentId() > 0 && isProtectedMedia(space, input.parentId())
+                && !"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space));
+        if(db.update("UPDATE file_node SET name=?,parent_id=?,hidden=CASE WHEN ? THEN TRUE ELSE hidden END,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND revision=?",input.name(),input.parentId(),targetProtected,id,input.revision())!=1)
             throw BizException.conflict("文件已被修改，请刷新重试");
         if (parentChanged) {
             moveClosureWithinSpace(space, id, input.parentId());
         }
-        enqueueSearchEvent("UPSERT", space, id, null);
+        if (targetProtected) {
+            db.update("DELETE FROM search_text_chunk WHERE node_id=?", id);
+            db.update("DELETE FROM file_favorite WHERE file_id=?", id);
+            db.update("DELETE FROM user_quick_access WHERE node_id=?", id);
+            db.update("DELETE FROM user_recent_access WHERE node_id=?", id);
+            db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", space, id);
+            db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", space, id);
+            enqueueSearchEvent("DELETE", space, id, null);
+        } else {
+            enqueueSearchEvent("UPSERT", space, id, null);
+        }
         return getNode(space,id,false);
     }
     @Transactional
@@ -689,11 +766,36 @@ public class DriveService {
             if (sourceSpace == targetSpace) {
                 return change(user, sourceSpace, id, new ChangeInput(source.name(), targetParent, input.revision()));
             }
-            unique(targetSpace, targetParent, source.name(), 0);
-            List<Long> subtreeIds = db.queryForList(
-                    "SELECT c.descendant_id FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
-                            + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL ORDER BY c.depth ASC",
+            // 跨空间移出共享空间仅允许 OWNER 或 MANAGER，防止普通协作者搬空所有者文件
+            if ("SHARED".equals(sourceKind)) {
+                String srcRole = resolveSpaceRole(user, sourceSpace, false);
+                if (!"OWNER".equals(srcRole) && !"MANAGER".equals(srcRole)) {
+                    throw new BizException(HttpStatus.FORBIDDEN, 403, "仅空间所有者或管理员可将文件移出共享空间");
+                }
+            }
+            // 禁止跨空间移动含回收站子节点的目录，避免源空间回收站子节点失去父级永久无法恢复
+            Long trashedChildren = db.queryForObject(
+                    "SELECT COUNT(*) FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
+                            + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NOT NULL",
                     Long.class, sourceSpace, id);
+            if (trashedChildren != null && trashedChildren > 0) {
+                throw BizException.conflict("该目录包含回收站中的子项，请先清理或恢复后再跨空间移动");
+            }
+            if (spaceOwnerId(sourceSpace) != spaceOwnerId(targetSpace)) {
+                Long moveBytes = db.queryForObject(
+                        "SELECT COALESCE(SUM(b.size_bytes), 0) FROM file_node_closure c "
+                                + "JOIN file_node n ON n.id=c.descendant_id "
+                                + "JOIN file_version v ON v.file_id=n.id "
+                                + "JOIN blob_object b ON b.id=v.blob_id "
+                                + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL",
+                        Long.class, sourceSpace, id);
+                checkQuotaForSpace(targetSpace, moveBytes == null ? 0L : moveBytes);
+            }
+            unique(targetSpace, targetParent, source.name(), 0);
+            List<Map<String, Object>> subtreeRows = db.queryForList(
+                    "SELECT c.descendant_id, n.live_photo_owner_id FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
+                            + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL ORDER BY c.depth ASC",
+                    sourceSpace, id);
             // 先把子树内部闭包边复制到目标空间，再清理源空间旧闭包边，最后挂载目标祖先
             db.update("INSERT IGNORE INTO file_node_closure(space_id,ancestor_id,descendant_id,depth) "
                     + "SELECT ?, c.ancestor_id, c.descendant_id, c.depth FROM file_node_closure c "
@@ -702,14 +804,19 @@ public class DriveService {
                     + "JOIN file_node n ON n.id=c.descendant_id AND n.deleted_at IS NULL "
                     + "WHERE c.space_id=?",
                     targetSpace, sourceSpace, id, sourceSpace, id, sourceSpace);
-            for (long nodeId : subtreeIds) {
+            for (var subRow : subtreeRows) {
+                long nodeId = ((Number) subRow.get("descendant_id")).longValue();
                 db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)",
                         sourceSpace, nodeId, nodeId);
                 db.update("UPDATE file_node SET space_id=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", targetSpace, nodeId);
                 db.update("DELETE FROM user_quick_access WHERE node_id=?", nodeId);
+                db.update("DELETE FROM user_recent_access WHERE node_id=?", nodeId);
                 db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", sourceSpace, nodeId);
                 db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", sourceSpace, nodeId);
-                if (hideExport || "PRIVATE".equals(targetKind)) db.update("DELETE FROM file_favorite WHERE file_id=?", nodeId);
+                if (hideExport || "PRIVATE".equals(targetKind)) {
+                    db.update("DELETE FROM file_favorite WHERE file_id=?", nodeId);
+                    db.update("DELETE FROM search_text_chunk WHERE node_id=?", nodeId);
+                }
                 if (hideExport) db.update("UPDATE file_node SET hidden=TRUE WHERE id=?", nodeId);
             }
             db.update("UPDATE file_node SET parent_id=?, revision=revision+1, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
@@ -722,7 +829,9 @@ public class DriveService {
                         targetSpace, targetSpace, targetSpace, targetParent, id);
             }
             if (normalExport) db.update("UPDATE file_node SET hidden=FALSE WHERE space_id=? AND (id=? OR live_photo_owner_id=?)", targetSpace, id, id);
-            for (long nodeId : subtreeIds) {
+            for (var subRow : subtreeRows) {
+                if (subRow.get("live_photo_owner_id") != null) continue;
+                long nodeId = ((Number) subRow.get("descendant_id")).longValue();
                 enqueueSearchEvent(hideExport || "PRIVATE".equals(targetKind) ? "DELETE" : "UPSERT", targetSpace, nodeId, null);
             }
             return getNode(targetSpace, id, false);
@@ -771,7 +880,7 @@ public class DriveService {
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE",
                 Long.class, sourceSpace, sourceRootId);
-        checkQuota(targetUser, totalBytes == null ? 0L : totalBytes);
+        checkQuotaForSpace(targetSpace, totalBytes == null ? 0L : totalBytes);
         unique(targetSpace, targetParentId, source.name(), 0);
 
         var subtreeRows = db.queryForList(
@@ -800,18 +909,20 @@ public class DriveService {
             if ("FILE".equals(nodeType) && row.get("current_version_id") != null) {
                 long oldVerId = ((Number) row.get("current_version_id")).longValue();
                 var ver = db.queryForMap("SELECT blob_id, mime_type FROM file_version WHERE id=?", oldVerId);
+                long reusedBlobId = ((Number) ver.get("blob_id")).longValue();
+                lockBlobForReuse(reusedBlobId);
                 newVersionId = IdWorker.getId();
                 versionMap.put(oldVerId, newVersionId);
                 db.update(
                         "INSERT INTO file_version(id,file_id,blob_id,version_number,mime_type,created_by) VALUES (?,?,?,1,?,?)",
-                        newVersionId, newId, ver.get("blob_id"), ver.get("mime_type"), targetUser);
+                        newVersionId, newId, reusedBlobId, ver.get("mime_type"), targetUser);
             }
             db.update(
                     "INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,hidden,created_by) VALUES (?,?,?,?,?,?,FALSE,?)",
                     newId, targetSpace, mappedParent, nodeType, name, newVersionId, targetUser);
             insertClosure(targetSpace, newId, mappedParent);
             copyComponentOwner(row, idMap, newId);
-            enqueueSearchEvent("UPSERT", targetSpace, newId, null);
+            if (row.get("live_photo_owner_id") == null) enqueueSearchEvent("UPSERT", targetSpace, newId, null);
         }
         copyLivePhotoPairs(targetUser, idMap, versionMap);
         return getNode(targetSpace, idMap.get(sourceRootId), false);
@@ -840,16 +951,18 @@ public class DriveService {
             if ("FILE".equals(nodeType) && row.get("current_version_id") != null) {
                 long oldVerId = ((Number) row.get("current_version_id")).longValue();
                 var ver = db.queryForMap("SELECT blob_id, mime_type FROM file_version WHERE id=?", oldVerId);
+                long reusedBlobId = ((Number) ver.get("blob_id")).longValue();
+                lockBlobForReuse(reusedBlobId);
                 newVersionId = IdWorker.getId();
                 versionMap.put(oldVerId, newVersionId);
                 db.update("INSERT INTO file_version(id,file_id,blob_id,version_number,mime_type,created_by) VALUES (?,?,?,1,?,?)",
-                        newVersionId, newId, ver.get("blob_id"), ver.get("mime_type"), user);
+                        newVersionId, newId, reusedBlobId, ver.get("mime_type"), user);
             }
             db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,hidden,created_by) VALUES (?,?,?,?,?,?,?,?)",
                     newId, targetSpace, newParent, nodeType, name, newVersionId, hidden, user);
             insertClosure(targetSpace, newId, newParent);
             copyComponentOwner(row, idMap, newId);
-            if (!hidden && !privateTarget) enqueueSearchEvent("UPSERT", targetSpace, newId, null);
+            if (!hidden && !privateTarget && row.get("live_photo_owner_id") == null) enqueueSearchEvent("UPSERT", targetSpace, newId, null);
         }
         copyLivePhotoPairs(user, idMap, versionMap);
         return idMap.get(sourceId);
@@ -893,7 +1006,27 @@ public class DriveService {
         if(n.revision()!=revision) throw BizException.conflict("文件已被修改，请刷新重试");
         // A recursive result is materialized before changing the tree, preserving earlier trash batches.
         var ids=db.queryForList("WITH RECURSIVE tree AS (SELECT id FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NULL UNION ALL SELECT n.id FROM file_node n JOIN tree t ON n.parent_id=t.id WHERE n.space_id=? AND n.deleted_at IS NULL) SELECT id FROM tree",Long.class,id,space,space);
-        for(long child:ids) db.update("UPDATE file_node SET deleted_at=UTC_TIMESTAMP(3),deleted_batch=?,revision=revision+1 WHERE id=?",id,child);
+        // 子树包含任意隐藏节点时，必须为空间 OWNER 且已解锁 Vault
+        Long hiddenInSubtree = db.queryForObject(
+                "WITH RECURSIVE tree AS (SELECT id, hidden FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NULL "
+                        + "UNION ALL SELECT n.id, n.hidden FROM file_node n JOIN tree t ON n.parent_id=t.id WHERE n.space_id=? AND n.deleted_at IS NULL) "
+                        + "SELECT COUNT(*) FROM tree WHERE hidden=TRUE",
+                Long.class, id, space, space);
+        if (hiddenInSubtree != null && hiddenInSubtree > 0) {
+            if (!"OWNER".equals(resolveSpaceRole(user, space, false))) {
+                throw new BizException(HttpStatus.FORBIDDEN, 403, "目录包含所有者隐藏文件，无权删除");
+            }
+            if (!"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) {
+                requireVaultSession(user);
+            }
+        }
+        for(long child:ids) {
+            db.update("UPDATE file_node SET deleted_at=UTC_TIMESTAMP(3),deleted_batch=?,revision=revision+1 WHERE id=?",id,child);
+            db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND disabled_at IS NULL", space, child);
+            db.update("UPDATE resource_share SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND node_id=? AND revoked_at IS NULL", space, child);
+            db.update("DELETE FROM user_quick_access WHERE node_id=?", child);
+            db.update("DELETE FROM user_recent_access WHERE node_id=?", child);
+        }
         db.update("DELETE f FROM file_favorite f JOIN file_node n ON n.id=f.file_id WHERE n.space_id=? AND n.deleted_at IS NOT NULL",space);
         for (long targetId : ids) {
             enqueueSearchEvent("DELETE", space, targetId, null);
@@ -905,7 +1038,18 @@ public class DriveService {
         access(user,space,true); Node n=getNode(space,id,true); requireHiddenRead(user, space, n);
         long batch=db.queryForObject("SELECT deleted_batch FROM file_node WHERE id=?",Long.class,id);
         if(batch!=id) throw BizException.conflict("请先恢复被删除的上级文件夹");
-        parent(space,Long.parseLong(n.parentId()));
+        long parentId = Long.parseLong(n.parentId());
+        parent(space, parentId);
+        int maxDepth = policy.maxDirectoryDepth();
+        List<Node> parentAncestors = ancestors(space, parentId);
+        Integer batchDepth = db.queryForObject(
+                "WITH RECURSIVE tree AS (SELECT id, 1 depth FROM file_node WHERE id=? AND space_id=? "
+                        + "UNION ALL SELECT c.id, t.depth+1 FROM file_node c JOIN tree t ON c.parent_id=t.id WHERE c.space_id=? AND c.deleted_batch=? AND t.depth<257) "
+                        + "SELECT COALESCE(MAX(depth),1) FROM tree",
+                Integer.class, id, space, space, id);
+        if (parentAncestors.size() + (batchDepth == null ? 1 : batchDepth) > maxDepth) {
+            throw BizException.conflict("恢复后目录层级超过系统深度限制");
+        }
         var nodes=db.query("SELECT id,parent_id,name FROM file_node WHERE space_id=? AND deleted_batch=? AND deleted_at IS NOT NULL",(r,i)->new String[]{r.getString(1),r.getString(2),r.getString(3)},space,id);
         for(var item:nodes) unique(space,Long.parseLong(item[1]),item[2],Long.parseLong(item[0]));
         db.update("UPDATE file_node SET deleted_at=NULL,deleted_batch=0,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE space_id=? AND deleted_batch=?",space,id);
@@ -913,25 +1057,48 @@ public class DriveService {
             enqueueSearchEvent("UPSERT", space, Long.parseLong(item[0]), null);
         }
     }
+    private void purgeNodeMetadata(long space, long targetId) {
+        db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)", space, targetId, targetId);
+        db.update("DELETE FROM search_text_chunk WHERE node_id=?", targetId);
+        db.update("DELETE FROM user_quick_access WHERE node_id=?", targetId);
+        db.update("DELETE FROM user_recent_access WHERE node_id=?", targetId);
+        db.update("DELETE FROM file_favorite WHERE file_id=?", targetId);
+        db.update("DELETE FROM user_file_progress WHERE node_id=?", targetId);
+        db.update("DELETE FROM live_photo_pair WHERE photo_version_id IN (SELECT id FROM file_version WHERE file_id=?) OR video_node_id=? OR poster_node_id=?", targetId, targetId, targetId);
+        db.update("DELETE FROM preview_asset WHERE file_id=?", targetId);
+        db.update("DELETE FROM media_metadata WHERE node_id=?", targetId);
+        db.update("DELETE FROM file_version WHERE file_id=?", targetId);
+    }
+
     @Transactional
     public int purgeTrashNode(long user, long space, long id) {
         requireIndependentNode(id);
-        access(user, space, true, true);
+        String role = resolveSpaceRole(user, space, true);
+        if (!"OWNER".equals(role) && !"MANAGER".equals(role) && !"EDITOR".equals(role)) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "没有该空间的写权限");
+        }
         Node target = getNode(space, id, true);
         if (target.hidden()) {
             requireHiddenRead(user, space, target);
         }
+        // 按 deleted_batch 精确收集当前批次节点，避免误删同目录下独立删除的其他批次子文件
         var ids = db.queryForList(
-                "WITH RECURSIVE tree AS (SELECT id FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NOT NULL "
-                        + "UNION ALL SELECT n.id FROM file_node n JOIN tree t ON n.parent_id=t.id WHERE n.space_id=? AND n.deleted_at IS NOT NULL) "
-                        + "SELECT id FROM tree",
-                Long.class, id, space, space);
+                "SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL AND (id=? OR deleted_batch=?)",
+                Long.class, space, id, id);
+        Long hiddenCount = db.queryForObject(
+                "SELECT COUNT(*) FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL AND (id=? OR deleted_batch=?) AND hidden=TRUE",
+                Long.class, space, id, id);
+        if (hiddenCount != null && hiddenCount > 0) {
+            if (!"OWNER".equals(role)) {
+                throw new BizException(HttpStatus.FORBIDDEN, 403, "该记录包含所有者隐藏文件，无权彻底删除");
+            }
+            if (!"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space))) {
+                requireVaultSession(user);
+            }
+        }
         int removed = 0;
         for (long targetId : ids) {
-            db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)", space, targetId, targetId);
-            db.update("DELETE FROM search_text_chunk WHERE node_id=?", targetId);
-            db.update("DELETE FROM user_quick_access WHERE node_id=?", targetId);
-            db.update("DELETE FROM file_version WHERE file_id=?", targetId);
+            purgeNodeMetadata(space, targetId);
             removed += db.update("DELETE FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NOT NULL", targetId, space);
         }
         return removed;
@@ -943,15 +1110,17 @@ public class DriveService {
             throw new BizException(HttpStatus.FORBIDDEN, 403, "没有该空间的写权限");
         }
         boolean canPurgeHidden = "OWNER".equals(role) && hasValidVaultSession(user);
+        // 未解锁隐藏保护时，连带跳过任何包含 hidden=TRUE 成员的整个 deleted_batch，防止删掉父目录留下死锁隐藏孤儿
         var ids = canPurgeHidden
                 ? db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL", Long.class, space)
-                : db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL AND hidden=FALSE", Long.class, space);
+                : db.queryForList(
+                        "SELECT id FROM file_node n WHERE n.space_id=? AND n.deleted_at IS NOT NULL AND n.hidden=FALSE "
+                                + "AND NOT EXISTS(SELECT 1 FROM file_node h WHERE h.space_id=n.space_id AND h.deleted_at IS NOT NULL AND h.hidden=TRUE "
+                                + "  AND h.deleted_batch<>0 AND (h.deleted_batch=n.deleted_batch OR h.deleted_batch=n.id))",
+                        Long.class, space);
         int removed = 0;
         for (long targetId : ids) {
-            db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)", space, targetId, targetId);
-            db.update("DELETE FROM search_text_chunk WHERE node_id=?", targetId);
-            db.update("DELETE FROM user_quick_access WHERE node_id=?", targetId);
-            db.update("DELETE FROM file_version WHERE file_id=?", targetId);
+            purgeNodeMetadata(space, targetId);
             removed += db.update("DELETE FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NOT NULL", targetId, space);
         }
         return removed;
@@ -1004,6 +1173,11 @@ public class DriveService {
     @Transactional(rollbackFor = Exception.class)
     public Node commitPreparedUpload(long user, long space, long parent, String name, String mime,
                                     Long replace, Long expectedRevision, PreparedUpload prepared) {
+        return commitPreparedUpload(user, space, parent, name, mime, replace, expectedRevision, prepared, null);
+    }
+
+    public Node commitPreparedUpload(long user, long space, long parent, String name, String mime,
+                                    Long replace, Long expectedRevision, PreparedUpload prepared, Long excludeUploadSessionId) {
         long profileId = prepared.profileId();
         var blob = prepared.blob();
         final long committedProfileId = profileId;
@@ -1014,7 +1188,7 @@ public class DriveService {
         });
         // Revalidate permissions, name, revision and quota after potentially slow storage I/O.
         resolveNodeAccess(user, space, parent, true, true); parent(space,parent); validName(name);
-        checkUploadPolicy(name, blob.size()); checkQuotaForSpace(space, blob.size());
+        checkUploadPolicy(name, blob.size()); checkQuotaForSpace(space, blob.size(), excludeUploadSessionId);
         long id=replace==null?IdWorker.getId():replace;
         if(replace==null) unique(space,parent,name,0);
         else {
@@ -1026,14 +1200,16 @@ public class DriveService {
         db.update("INSERT INTO blob_object(id,storage_profile_id,storage_key,size_bytes,sha256) VALUES (?,?,?,?,?)",blobId,profileId,blob.key(),blob.size(),blob.sha256());
         int number=db.queryForObject("SELECT COALESCE(MAX(version_number),0)+1 FROM file_version WHERE file_id=?",Integer.class,id);
         db.update("INSERT INTO file_version(id,file_id,blob_id,version_number,mime_type,created_by) VALUES (?,?,?,?,?,?)",version,id,blobId,number,safeMime(name),user);
+        boolean inheritHidden = parent > 0 && isProtectedMedia(space, parent)
+                && !"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space));
         if(replace==null) {
-            db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,created_by) VALUES (?,?,?,'FILE',?,?,?)",id,space,parent,name,version,user);
+            db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,hidden,created_by) VALUES (?,?,?,'FILE',?,?,?,?)",id,space,parent,name,version,inheritHidden,user);
             insertClosure(space, id, parent);
         } else {
             db.update("UPDATE file_node SET current_version_id=?,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=?",version,id);
         }
-        pruneVersionsForFile(user, id, version);
-        enqueueSearchEvent("UPSERT", space, id, version);
+        pruneVersionsForFile(spaceOwnerId(space), id, version);
+        if (!inheritHidden) enqueueSearchEvent("UPSERT", space, id, version);
         warmImageAfterCommit(space, id, version, name, blob.size());
         return getNode(space,id,false);
     }
@@ -1078,15 +1254,18 @@ public class DriveService {
         checkUploadPolicy(name, length);
         checkQuotaForSpace(space, length);
         unique(space, parent, name, 0);
+        lockBlobForReuse(blobId);
 
+        boolean inheritHidden = parent > 0 && isProtectedMedia(space, parent)
+                && !"PRIVATE".equals(db.queryForObject("SELECT kind FROM space WHERE id=?", String.class, space));
         long id = IdWorker.getId();
         long version = IdWorker.getId();
         db.update("INSERT INTO file_version(id,file_id,blob_id,version_number,mime_type,created_by) VALUES (?,?,?,1,?,?)",
                 version, id, blobId, safeMime(name), user);
-        db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,created_by) VALUES (?,?,?,'FILE',?,?,?)",
-                id, space, parent, name, version, user);
+        db.update("INSERT INTO file_node(id,space_id,parent_id,node_type,name,current_version_id,hidden,created_by) VALUES (?,?,?,'FILE',?,?,?,?)",
+                id, space, parent, name, version, inheritHidden, user);
         insertClosure(space, id, parent);
-        enqueueSearchEvent("UPSERT", space, id, version);
+        if (!inheritHidden) enqueueSearchEvent("UPSERT", space, id, version);
         warmImageAfterCommit(space, id, version, name, length);
         return getNode(space, id, false);
     }
@@ -1127,6 +1306,8 @@ public class DriveService {
         for (int i = limit; i < allIds.size(); i++) {
             long vid = allIds.get(i);
             if (vid != keepVersionId) {
+                db.update("DELETE FROM preview_asset WHERE version_id=?", vid);
+                db.update("DELETE FROM live_photo_pair WHERE photo_version_id=?", vid);
                 db.update("DELETE FROM file_version WHERE id=?", vid);
             }
         }
@@ -1350,14 +1531,15 @@ public class DriveService {
                 "SELECT v.blob_id, v.mime_type, b.size_bytes FROM file_version v JOIN blob_object b ON b.id=v.blob_id WHERE v.id=? AND v.file_id=?",
                 version, id);
         if(rows.isEmpty()) throw BizException.notFound("版本不存在");
-        long blobSize = ((Number) rows.get(0).get("size_bytes")).longValue();
-        checkQuotaForSpace(space, blobSize);
+        long reusedBlobId = ((Number) rows.get(0).get("blob_id")).longValue();
+        lockBlobForReuse(reusedBlobId);
+        // 恢复历史版本复用当前文件已有的物理 blob，不产生新物理占用，避免满配额时无法通过恢复版本自救
         long next=IdWorker.getId();
         int number=db.queryForObject("SELECT MAX(version_number)+1 FROM file_version WHERE file_id=?",Integer.class,id);
-        db.update("INSERT INTO file_version(id,file_id,blob_id,mime_type,version_number,created_by) VALUES (?,?,?,?,?,?)",next,id,rows.get(0).get("blob_id"),rows.get(0).get("mime_type"),number,user);
+        db.update("INSERT INTO file_version(id,file_id,blob_id,mime_type,version_number,created_by) VALUES (?,?,?,?,?,?)",next,id,reusedBlobId,rows.get(0).get("mime_type"),number,user);
         db.update("INSERT INTO live_photo_pair(photo_version_id,video_node_id,video_version_id,poster_node_id,poster_version_id) SELECT ?,video_node_id,video_version_id,poster_node_id,poster_version_id FROM live_photo_pair WHERE photo_version_id=?", next, version);
         db.update("UPDATE file_node SET current_version_id=?,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=?",next,id);
-        pruneVersionsForFile(user, id, next);
+        pruneVersionsForFile(spaceOwnerId(space), id, next);
         enqueueSearchEvent("UPSERT", space, id, null);
         return getNode(space,id,false);
     }

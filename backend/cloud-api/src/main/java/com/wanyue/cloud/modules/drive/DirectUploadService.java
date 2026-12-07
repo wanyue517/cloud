@@ -29,7 +29,9 @@ public class DirectUploadService {
         var rows = db.queryForList("SELECT * FROM upload_session WHERE id=? AND user_id=? AND (expires_at>UTC_TIMESTAMP(3) OR status IN ('QUEUED','PROCESSING'))" + (lock ? " FOR UPDATE" : ""), id, user);
         if (rows.isEmpty()) throw BizException.notFound("上传任务不存在或已过期");
         var row = rows.get(0);
+        drive.requireActiveUser(user);
         drive.resolveNodeAccess(user, number(row, "space_id"), number(row, "parent_id"), true, false);
+        drive.parent(number(row, "space_id"), number(row, "parent_id"));
         return row;
     }
 
@@ -101,7 +103,9 @@ public class DirectUploadService {
         String key = (String) row.get("direct_key");
         String uploadId = (String) row.get("direct_upload_id");
         if (key == null || uploadId == null) throw BizException.conflict("上传任务尚未就绪，请重试");
+        drive.parent(number(row, "space_id"), number(row, "parent_id"));
         drive.checkUploadPolicy((String) row.get("name"), number(row, "size_bytes"));
+        drive.checkQuotaForSpace(number(row, "space_id"), number(row, "size_bytes"), number(row, "id"));
         if (profile.maxFileBytes() != null && number(row, "size_bytes") > profile.maxFileBytes()) throw BizException.conflict("文件大小超出存储上限");
         try {
             var parts = new ArrayList<>(s3.listParts(profile, secret, key, uploadId));

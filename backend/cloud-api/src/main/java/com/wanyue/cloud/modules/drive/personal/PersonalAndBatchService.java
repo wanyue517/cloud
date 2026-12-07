@@ -305,19 +305,17 @@ public class PersonalAndBatchService {
                 "SELECT n.id, n.space_id, s.name space_name, n.parent_id, n.name, n.node_type, n.current_version_id, n.revision, "
                         + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, n.updated_at "
                         + "FROM file_node n JOIN space s ON s.id=n.space_id AND s.deleted=0 AND s.status='ACTIVE' "
-                        + "LEFT JOIN space_member m ON m.space_id=s.id AND m.user_id=? AND m.deleted=0 "
-                        + "  AND (m.expires_at IS NULL OR m.expires_at > UTC_TIMESTAMP(3)) "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE n.live_photo_owner_id IS NULL AND n.hidden=TRUE AND n.deleted_at IS NULL "
-                        + "  AND (s.owner_user_id=? OR (s.kind='SHARED' AND m.role IN ('OWNER','MANAGER','EDITOR'))) "
+                        + "  AND s.owner_user_id=? "
                         + "ORDER BY n.updated_at DESC, n.id DESC LIMIT 500",
                 (r, i) -> new PrivateNodeItem(
                         r.getString("id"), r.getString("space_id"), r.getString("space_name"), r.getString("parent_id"),
                         r.getString("name"), r.getString("node_type"), r.getString("current_version_id"), r.getLong("revision"),
                         r.getLong("size_bytes"), r.getString("mime_type"),
                         r.getObject("updated_at", LocalDateTime.class).toInstant(ZoneOffset.UTC).toString()),
-                user, user);
+                user);
         return new PrivateOverview(spaces, items);
     }
 
@@ -370,9 +368,13 @@ public class PersonalAndBatchService {
 
     @Transactional
     public void lockPrivateSpace(long user, long spaceId) {
-        db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id=? AND user_id=? AND revoked_at IS NULL",
+        // 同时撤销单空间会话与全局 Vault 会话(space_id=0)，防止出现假锁定
+        db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE space_id IN (?, 0) AND user_id=? AND revoked_at IS NULL",
                 spaceId, user);
     }
+
+    private static final java.util.concurrent.Semaphore ZIP_CONCURRENCY = new java.util.concurrent.Semaphore(3);
+    private static final long ZIP_EXPIRE_SECONDS = 3600L;
 
     public BatchJobView executeBatch(long user, long spaceId, BatchExecuteInput input) {
         drive.access(user, spaceId, false, true);
@@ -413,58 +415,126 @@ public class PersonalAndBatchService {
     }
 
     public BatchJobView createZipDownloadJob(long user, long spaceId, ZipBatchInput input) throws IOException {
-        drive.access(user, spaceId, false, false);
+        if (!ZIP_CONCURRENCY.tryAcquire()) {
+            throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, "当前打包下载任务繁忙，请稍后再试");
+        }
         long jobId = IdWorker.getId();
         Path zipPath = workerTmpDir.resolve("batch-" + jobId + ".zip");
         List<BatchItemOutcome> outcomes = new ArrayList<>();
         int ok = 0, fail = 0;
         long totalWritten = 0;
+        boolean containsProtected = false;
         Set<String> usedNames = new HashSet<>();
 
-        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
-            for (String rawId : input.nodeIds()) {
-                try {
-                    long nid = Long.parseLong(rawId);
-                    DriveModels.Node n = drive.getNode(spaceId, nid, false);
-                    if ("FILE".equals(n.nodeType())) {
-                        var source = drive.mediaSource(user, spaceId, nid, null);
-                        DriveModels.Content c = drive.completeContentByVerifiedTicket(spaceId, nid, source.versionId());
-                        if (totalWritten + c.size() > MAX_ZIP_BYTES) {
-                            throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "打包总大小超出 500 MB 上限");
+        try {
+            String spaceKind = db.queryForObject("SELECT kind FROM space WHERE id=? AND deleted=0", String.class, spaceId);
+            if ("PRIVATE".equals(spaceKind)) {
+                containsProtected = true;
+                drive.requireVaultSession(user);
+            }
+            try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
+                for (String rawId : input.nodeIds()) {
+                    try {
+                        long nid = Long.parseLong(rawId);
+                        drive.resolveNodeAccess(user, spaceId, nid, false, false);
+                        DriveModels.Node n = drive.getNode(spaceId, nid, false);
+                        if (drive.isProtectedMedia(spaceId, nid)) containsProtected = true;
+                        if ("FILE".equals(n.nodeType())) {
+                            totalWritten = appendFileToZip(user, spaceId, nid, n.name(), zos, usedNames, totalWritten);
+                            outcomes.add(new BatchItemOutcome(rawId, true, n.name()));
+                            ok++;
+                        } else {
+                            // 递归打包文件夹，跳过隐藏子项（除非已解锁的所有者）
+                            boolean allowHidden = "OWNER".equals(drive.resolveNodeAccess(user, spaceId, nid, false, false).role())
+                                    && drive.hasValidVaultSession(user);
+                            var descendants = db.queryForList(
+                                    "SELECT n.id, n.parent_id, n.name, n.node_type, n.hidden, c.depth "
+                                            + "FROM file_node_closure c JOIN file_node n ON n.id=c.descendant_id "
+                                            + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL AND n.live_photo_owner_id IS NULL "
+                                            + "ORDER BY c.depth ASC, n.id ASC",
+                                    spaceId, nid);
+                            Map<Long, String> folderPaths = new HashMap<>();
+                            Set<Long> skippedFolders = new HashSet<>();
+                            folderPaths.put(nid, n.name());
+                            int folderFiles = 0;
+                            for (var row : descendants) {
+                                long cid = ((Number) row.get("id")).longValue();
+                                if (cid == nid) continue;
+                                long pid = ((Number) row.get("parent_id")).longValue();
+                                boolean hidden = Boolean.TRUE.equals(row.get("hidden")) || (row.get("hidden") instanceof Number num && num.intValue() != 0);
+                                if (skippedFolders.contains(pid) || (hidden && !allowHidden)) {
+                                    if ("FOLDER".equals(row.get("node_type"))) skippedFolders.add(cid);
+                                    continue;
+                                }
+                                if (hidden) containsProtected = true;
+                                String cname = String.valueOf(row.get("name"));
+                                String prefix = folderPaths.getOrDefault(pid, n.name());
+                                String relPath = prefix + "/" + cname;
+                                if ("FOLDER".equals(row.get("node_type"))) {
+                                    folderPaths.put(cid, relPath);
+                                } else {
+                                    totalWritten = appendFileToZip(user, spaceId, cid, relPath, zos, usedNames, totalWritten);
+                                    folderFiles++;
+                                }
+                            }
+                            if (folderFiles == 0) {
+                                outcomes.add(new BatchItemOutcome(rawId, false, "文件夹为空或无权打包内容"));
+                                fail++;
+                            } else {
+                                outcomes.add(new BatchItemOutcome(rawId, true, n.name() + " (" + folderFiles + " 项)"));
+                                ok++;
+                            }
                         }
-                        String entryName = uniqueZipName(c.name(), usedNames);
-                        zos.putNextEntry(new ZipEntry(entryName));
-                        try (InputStream in = Files.newInputStream(c.path())) {
-                            in.transferTo(zos);
-                        }
-                        zos.closeEntry();
-                        totalWritten += c.size();
-                        outcomes.add(new BatchItemOutcome(rawId, true, entryName));
-                        ok++;
-                    } else {
-                        outcomes.add(new BatchItemOutcome(rawId, false, "目录请进入后选择文件打包"));
+                    } catch (Exception e) {
+                        outcomes.add(new BatchItemOutcome(rawId, false, e.getMessage() == null ? "打包失败" : e.getMessage()));
                         fail++;
                     }
-                } catch (Exception e) {
-                    outcomes.add(new BatchItemOutcome(rawId, false, e.getMessage() == null ? "打包失败" : e.getMessage()));
-                    fail++;
                 }
             }
+            String status = ok > 0 ? (fail == 0 ? "COMPLETED" : "PARTIAL") : "FAILED";
+            if (ok == 0) Files.deleteIfExists(zipPath);
+            String jobType = containsProtected ? "ZIP_DOWNLOAD_PRIVATE" : "ZIP_DOWNLOAD";
+            db.update(
+                    "INSERT INTO batch_job(id, user_id, space_id, job_type, status, total_count, success_count, failed_count, result_json, artifact_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    jobId, user, spaceId, jobType, status, input.nodeIds().size(), ok, fail, JSON.writeValueAsString(outcomes), ok > 0 ? zipPath.toString() : null);
+            return new BatchJobView(String.valueOf(jobId), "ZIP_DOWNLOAD", status, input.nodeIds().size(), ok, fail, outcomes, ok == 0 ? "无可打包文件" : null);
+        } finally {
+            ZIP_CONCURRENCY.release();
         }
-        String status = ok > 0 ? (fail == 0 ? "COMPLETED" : "PARTIAL") : "FAILED";
-        if (ok == 0) Files.deleteIfExists(zipPath);
-        db.update(
-                "INSERT INTO batch_job(id, user_id, space_id, job_type, status, total_count, success_count, failed_count, result_json, artifact_path) VALUES (?, ?, ?, 'ZIP_DOWNLOAD', ?, ?, ?, ?, ?, ?)",
-                jobId, user, spaceId, status, input.nodeIds().size(), ok, fail, JSON.writeValueAsString(outcomes), ok > 0 ? zipPath.toString() : null);
-        return new BatchJobView(String.valueOf(jobId), "ZIP_DOWNLOAD", status, input.nodeIds().size(), ok, fail, outcomes, ok == 0 ? "无可打包文件" : null);
+    }
+
+    private long appendFileToZip(long user, long spaceId, long nid, String desiredPath, ZipOutputStream zos, Set<String> usedNames, long totalWritten) throws IOException {
+        var source = drive.mediaSource(user, spaceId, nid, null);
+        DriveModels.Content c = drive.completeContentByVerifiedTicket(spaceId, nid, source.versionId());
+        if (totalWritten + c.size() > MAX_ZIP_BYTES) {
+            throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "打包总大小超出 500 MB 上限");
+        }
+        String entryName = uniqueZipName(desiredPath, usedNames);
+        zos.putNextEntry(new ZipEntry(entryName));
+        try (InputStream in = Files.newInputStream(c.path())) {
+            in.transferTo(zos);
+        }
+        zos.closeEntry();
+        return totalWritten + c.size();
     }
 
     public Path resolveZipArtifact(long user, long jobId) {
-        var rows = db.queryForList("SELECT status, artifact_path FROM batch_job WHERE id=? AND user_id=? AND job_type='ZIP_DOWNLOAD'", jobId, user);
+        var rows = db.queryForList(
+                "SELECT job_type, status, artifact_path, created_at FROM batch_job "
+                        + "WHERE id=? AND user_id=? AND job_type IN ('ZIP_DOWNLOAD','ZIP_DOWNLOAD_PRIVATE')",
+                jobId, user);
         if (rows.isEmpty() || rows.get(0).get("artifact_path") == null) {
             throw BizException.notFound("打包文件不存在或已过期");
         }
-        Path p = Path.of(String.valueOf(rows.get(0).get("artifact_path"))).normalize();
+        var row = rows.get(0);
+        if ("ZIP_DOWNLOAD_PRIVATE".equals(row.get("job_type"))) {
+            drive.requireVaultSession(user);
+        }
+        Object createdObj = row.get("created_at");
+        if (createdObj instanceof LocalDateTime ldt && ldt.toInstant(ZoneOffset.UTC).plusSeconds(ZIP_EXPIRE_SECONDS).isBefore(Instant.now())) {
+            throw BizException.notFound("打包文件已过期，请重新打包");
+        }
+        Path p = Path.of(String.valueOf(row.get("artifact_path"))).normalize();
         if (!p.startsWith(workerTmpDir) || !Files.isRegularFile(p)) {
             throw BizException.notFound("打包文件不存在");
         }
@@ -522,7 +592,7 @@ public class PersonalAndBatchService {
                         + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, r.accessed_at "
                         + "FROM user_recent_access r "
                         + "JOIN space s ON s.id=r.space_id AND s.deleted=0 AND s.status='ACTIVE' AND s.kind IN ('PERSONAL','SHARED') "
-                        + "JOIN file_node n ON n.id=r.node_id AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE "
+                        + "JOIN file_node n ON n.id=r.node_id AND n.space_id=r.space_id AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE r.user_id=? ORDER BY r.accessed_at DESC LIMIT 50",
