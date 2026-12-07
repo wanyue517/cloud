@@ -12,6 +12,7 @@ import {
   ListChecks,
   LogOut,
   PanelLeft,
+  Server,
   ShieldCheck,
   Users,
   X,
@@ -46,6 +47,7 @@ const iconMap: Record<string, LucideIcon> = {
   'admin-settings-files': FileSliders,
   'admin-tasks': ListChecks,
   'admin-logs': Activity,
+  'admin-monitor': Server,
 }
 
 const currentItem = computed(() =>

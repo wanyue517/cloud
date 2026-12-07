@@ -1,17 +1,37 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { Activity, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp, Copy, Database, RefreshCw, SearchCheck, Trash2 } from '@lucide/vue'
+import { onMounted, ref, watch } from 'vue'
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Database,
+  GitCommitHorizontal,
+  RefreshCw,
+  Search,
+  SearchCheck,
+  Trash2,
+  X,
+} from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { confirm } from '@repo/ui/confirm-dialog'
+import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
+import AdminPagination from '@/components/AdminPagination.vue'
 
 interface RequestLogEntry {
   traceId: string
   method: string
   path: string
   status: number
+  errorType?: string
   durationMs: number
+  userId?: string | null
+  startedAt?: string
   at: string
 }
 
@@ -23,6 +43,9 @@ interface LogsPayload {
     avgLatencyMs: number
     p95LatencyMs: number
   }
+  total: number
+  page: number
+  pageSize: number
   recentRequests: RequestLogEntry[]
 }
 
@@ -32,6 +55,7 @@ interface ErrorReportItem {
   level: string
   httpStatus: number
   errorCode: number
+  errorType?: string
   method: string
   path: string
   userId?: string | null
@@ -45,7 +69,36 @@ interface ErrorReportItem {
 
 interface ErrorReportsPayload {
   summary: { total: number; unresolved: number; serverErrors: number }
+  total: number
+  page: number
+  pageSize: number
   items: ErrorReportItem[]
+}
+
+interface TraceTimelineNode {
+  kind: 'REQUEST' | 'ERROR'
+  id?: string
+  at: string
+  finishedAt?: string
+  method: string
+  path: string
+  status: number
+  errorCode?: number
+  errorType?: string
+  durationMs?: number
+  level?: string
+  exceptionClass?: string
+  message?: string
+  stackTrace?: string | null
+  userId?: string | null
+  resolved?: boolean
+}
+
+interface TraceTimelinePayload {
+  traceId: string
+  requestCount: number
+  errorCount: number
+  timeline: TraceTimelineNode[]
 }
 
 interface ConsistencyPayload {
@@ -64,14 +117,110 @@ interface GcPayload {
   reclaimedBytes: number
 }
 
+const ERROR_TYPE_OPTIONS = [
+  { value: 'ALL', label: '全部类型' },
+  { value: 'SERVER_5XX', label: '5xx 服务端异常' },
+  { value: 'AUTH', label: '鉴权/权限 (401/403)' },
+  { value: 'NOT_FOUND', label: '资源不存在 (404)' },
+  { value: 'BIZ', label: '业务异常 (Biz)' },
+  { value: 'CLIENT_4XX', label: '其他 4xx 请求错误' },
+] as const
+
+const REQUEST_TYPE_OPTIONS = [
+  { value: 'ALL', label: '全部请求' },
+  { value: 'ERRORS', label: '仅异常请求' },
+  { value: 'SERVER_5XX', label: '5xx 服务端' },
+  { value: 'AUTH', label: '401/403 鉴权' },
+  { value: 'NOT_FOUND', label: '404 不存在' },
+  { value: 'CLIENT_4XX', label: '其他 4xx' },
+  { value: 'OK', label: '2xx/3xx 正常' },
+] as const
+
+const errorTypeLabels: Record<string, string> = {
+  SERVER_5XX: '服务端 5xx',
+  AUTH: '鉴权/权限',
+  NOT_FOUND: '资源不存在',
+  BIZ: '业务异常',
+  CLIENT_4XX: '请求参数 4xx',
+  OK: '正常',
+}
+
 const activeTab = ref<'errors' | 'requests'>('errors')
 const errorFilter = ref<'unresolved' | 'all' | 'resolved'>('unresolved')
+const errorTypeFilter = ref('ALL')
+const requestTypeFilter = ref('ALL')
+const keyword = ref('')
+const errorPage = ref(1)
+const errorPageSize = ref(20)
+const requestPage = ref(1)
+const requestPageSize = ref(20)
 const expandedId = ref<string | null>(null)
 const copiedErrorId = ref<string | null>(null)
 
+const traceDrawerOpen = ref(false)
+const traceLoading = ref(false)
+const traceData = ref<TraceTimelinePayload | null>(null)
+
+const errorReports = ref<ErrorReportsPayload | null>(null)
+const logsData = ref<LogsPayload | null>(null)
+const consistency = ref<ConsistencyPayload | null>(null)
+const gcReport = ref<GcPayload | null>(null)
+const loading = ref(false)
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+function formatBytes(bytes: number) {
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  const i = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)))
+  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
+}
+
+function formatDateTime(raw?: string | null) {
+  if (!raw) return '—'
+  const d = new Date(raw)
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString('zh-CN')
+}
+
+function errorTypeClass(type?: string) {
+  switch (type) {
+    case 'SERVER_5XX':
+      return 'bg-destructive/15 text-destructive'
+    case 'AUTH':
+      return 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+    case 'NOT_FOUND':
+      return 'bg-slate-500/15 text-slate-700 dark:text-slate-300'
+    case 'BIZ':
+    case 'CLIENT_4XX':
+      return 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
+    case 'OK':
+      return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+    default:
+      return 'bg-muted text-muted-foreground'
+  }
+}
+
+async function copyText(text: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  document.execCommand('copy')
+  ta.remove()
+}
+
 async function copyErrorDetail(item: ErrorReportItem) {
   const lines = [
-    `时间: ${new Date(item.createdAt).toLocaleString('zh-CN')}`,
+    `时间: ${formatDateTime(item.createdAt)}`,
+    `类型: ${errorTypeLabels[item.errorType || ''] || item.errorType || '—'}`,
     `状态: HTTP ${item.httpStatus} (code=${item.errorCode}, level=${item.level})`,
     `接口: ${item.method} ${item.path}`,
     `TraceId: ${item.traceId || '—'}`,
@@ -82,20 +231,8 @@ async function copyErrorDetail(item: ErrorReportItem) {
     '完整堆栈:',
     item.stackTrace || '(无堆栈信息)',
   ]
-  const text = lines.join('\n')
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-    } else {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      ta.remove()
-    }
+    await copyText(lines.join('\n'))
     copiedErrorId.value = item.id
     toast.success('已复制完整错误信息与堆栈')
     window.setTimeout(() => { if (copiedErrorId.value === item.id) copiedErrorId.value = null }, 2000)
@@ -104,34 +241,54 @@ async function copyErrorDetail(item: ErrorReportItem) {
   }
 }
 
-const errorReports = ref<ErrorReportsPayload | null>(null)
-const logsData = ref<LogsPayload | null>(null)
-const consistency = ref<ConsistencyPayload | null>(null)
-const gcReport = ref<GcPayload | null>(null)
-const loading = ref(false)
-const busy = ref(false)
-const error = ref('')
-const notice = ref('')
+async function openTraceTimeline(traceId: string) {
+  const clean = traceId.trim()
+  if (!clean) {
+    toast.error('该记录暂无 TraceId')
+    return
+  }
+  traceDrawerOpen.value = true
+  traceLoading.value = true
+  traceData.value = null
+  try {
+    traceData.value = await request.get<TraceTimelinePayload>(`/v1/admin/traces/${encodeURIComponent(clean)}`)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '加载链路时间线失败')
+  } finally {
+    traceLoading.value = false
+  }
+}
 
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const i = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
+async function loadErrors() {
+  const params: Record<string, unknown> = {
+    page: errorPage.value,
+    pageSize: errorPageSize.value,
+  }
+  if (errorFilter.value !== 'all') params.resolved = errorFilter.value === 'resolved'
+  if (errorTypeFilter.value !== 'ALL') params.errorType = errorTypeFilter.value
+  if (keyword.value.trim()) params.keyword = keyword.value.trim()
+  errorReports.value = await request.get<ErrorReportsPayload>('/v1/admin/error-reports', params)
+}
+
+async function loadRequests() {
+  const params: Record<string, unknown> = {
+    page: requestPage.value,
+    pageSize: requestPageSize.value,
+  }
+  if (requestTypeFilter.value !== 'ALL') params.errorType = requestTypeFilter.value
+  if (keyword.value.trim()) params.keyword = keyword.value.trim()
+  logsData.value = await request.get<LogsPayload>('/v1/admin/logs', params)
 }
 
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const resolvedParam = errorFilter.value === 'all' ? undefined : (errorFilter.value === 'resolved')
-    const [errRes, logsRes, consRes] = await Promise.all([
-      request.get<ErrorReportsPayload>('/v1/admin/error-reports', resolvedParam === undefined ? undefined : { resolved: resolvedParam }),
-      request.get<LogsPayload>('/v1/admin/logs'),
+    const [, , consRes] = await Promise.all([
+      loadErrors(),
+      loadRequests(),
       request.get<ConsistencyPayload>('/v1/admin/search/consistency'),
     ])
-    errorReports.value = errRes
-    logsData.value = logsRes
     consistency.value = consRes
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载错误上报与观测数据失败'
@@ -147,7 +304,7 @@ async function resolveError(id: string) {
   try {
     await request.put(`/v1/admin/error-reports/${id}/resolve`)
     notice.value = `已将异常记录 #${id} 标记为已处理`
-    await loadAll()
+    await loadErrors()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '标记失败'
   } finally {
@@ -169,7 +326,8 @@ async function clearResolvedErrors() {
   try {
     const res = await request.delete<{ deleted: number }>('/v1/admin/error-reports/resolved')
     toast.success(`已清理 ${res.deleted} 条已处理的异常记录`)
-    await loadAll()
+    errorPage.value = 1
+    await loadErrors()
   } catch (e) {
     const msg = e instanceof Error ? e.message : '清理失败'
     error.value = msg
@@ -228,8 +386,30 @@ async function runStorageGc(dryRun: boolean) {
 
 function switchErrorFilter(next: 'unresolved' | 'all' | 'resolved') {
   errorFilter.value = next
-  void loadAll()
+  errorPage.value = 1
+  void loadErrors()
 }
+
+function switchErrorType(next: string) {
+  errorTypeFilter.value = next
+  errorPage.value = 1
+  void loadErrors()
+}
+
+function switchRequestType(next: string) {
+  requestTypeFilter.value = next
+  requestPage.value = 1
+  void loadRequests()
+}
+
+watch(keyword, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    errorPage.value = 1
+    requestPage.value = 1
+    void (activeTab.value === 'errors' ? loadErrors() : loadRequests())
+  }, 250)
+})
 
 onMounted(() => { void loadAll() })
 </script>
@@ -238,8 +418,8 @@ onMounted(() => { void loadAll() })
   <div class="space-y-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="text-xl font-semibold">错误上报与可观测性</h2>
-        <p class="text-sm text-muted-foreground mt-1">后端所有抛出的业务与系统异常均自动持久记录，同时提供 API 链路耗时、搜索一致性与存储孤儿回收。</p>
+        <h2 class="text-xl font-semibold">管理审计与链路追踪</h2>
+        <p class="text-sm text-muted-foreground mt-1">支持按错误类型与 TraceId 检索异常，点击任意 TraceId 可查看完整请求与报错时间线。</p>
       </div>
       <div class="flex items-center gap-2 shrink-0">
         <Button variant="outline" size="sm" :disabled="loading" @click="loadAll">
@@ -279,107 +459,163 @@ onMounted(() => { void loadAll() })
           <Activity class="size-4" /> 请求链路日志与运维
         </Button>
       </div>
-      <div v-if="activeTab === 'errors'" class="flex items-center gap-1.5">
-        <Button size="sm" :variant="errorFilter === 'unresolved' ? 'default' : 'outline'" @click="switchErrorFilter('unresolved')">待处理</Button>
-        <Button size="sm" :variant="errorFilter === 'all' ? 'default' : 'outline'" @click="switchErrorFilter('all')">全部</Button>
-        <Button size="sm" :variant="errorFilter === 'resolved' ? 'default' : 'outline'" @click="switchErrorFilter('resolved')">已处理</Button>
-        <Button size="sm" variant="outline" :disabled="busy" @click="clearResolvedErrors">
-          <Trash2 class="size-3.5" /> 清理已处理
-        </Button>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="relative min-w-[220px]">
+          <Search :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input v-model="keyword" class="h-8 pl-8 text-xs" placeholder="搜索 TraceId、接口路径或错误信息…" />
+        </div>
+        <template v-if="activeTab === 'errors'">
+          <Button size="sm" class="h-8 px-2.5 text-xs" :variant="errorFilter === 'unresolved' ? 'default' : 'outline'" @click="switchErrorFilter('unresolved')">待处理</Button>
+          <Button size="sm" class="h-8 px-2.5 text-xs" :variant="errorFilter === 'all' ? 'default' : 'outline'" @click="switchErrorFilter('all')">全部</Button>
+          <Button size="sm" class="h-8 px-2.5 text-xs" :variant="errorFilter === 'resolved' ? 'default' : 'outline'" @click="switchErrorFilter('resolved')">已处理</Button>
+          <Button size="sm" class="h-8 px-2.5 text-xs" variant="outline" :disabled="busy" @click="clearResolvedErrors">
+            <Trash2 class="size-3.5" /> 清理已处理
+          </Button>
+        </template>
       </div>
     </div>
 
-    <section v-if="activeTab === 'errors'" class="rounded-xl border border-border bg-card overflow-x-auto">
-      <table class="w-full min-w-[760px] text-sm text-left">
-        <thead class="text-muted-foreground bg-muted/50">
-          <tr>
-            <th class="px-4 py-2.5 font-medium whitespace-nowrap">时间 / 状态</th>
-            <th class="px-4 py-2.5 font-medium whitespace-nowrap">接口路径</th>
-            <th class="px-4 py-2.5 font-medium">错误详情</th>
-            <th class="px-4 py-2.5 font-medium text-right whitespace-nowrap">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && !(errorReports?.items?.length)" class="border-t border-border">
-            <td colspan="4" class="px-4 py-10 text-center text-muted-foreground">当前筛选条件下无异常上报记录</td>
-          </tr>
-          <template v-for="item in errorReports?.items || []" :key="item.id">
-            <tr class="border-t border-border hover:bg-muted/20">
-              <td class="px-4 py-2.5 whitespace-nowrap">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="px-2 py-0.5 rounded-full text-xs font-mono whitespace-nowrap shrink-0"
-                    :class="item.httpStatus >= 500 ? 'bg-destructive/15 text-destructive' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'"
-                  >
-                    {{ item.httpStatus }}
-                  </span>
-                  <span
-                    v-if="item.resolved"
-                    class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] whitespace-nowrap shrink-0"
-                  >
-                    已处理
-                  </span>
-                </div>
-                <p class="text-[11px] text-muted-foreground mt-1">{{ new Date(item.createdAt).toLocaleString('zh-CN') }}</p>
-              </td>
-              <td class="px-4 py-2.5 font-mono text-xs whitespace-nowrap">
-                <span class="font-semibold mr-1">{{ item.method }}</span>
-                <span class="max-w-[220px] inline-block truncate align-bottom" :title="item.path">{{ item.path }}</span>
-                <p class="text-[11px] text-muted-foreground mt-0.5">Trace: {{ item.traceId || '—' }}</p>
-              </td>
-              <td class="px-4 py-2.5 max-w-[340px]">
-                <p class="text-sm font-medium truncate" :title="item.message">{{ item.message }}</p>
-                <p class="text-[11px] text-muted-foreground font-mono truncate" :title="item.exceptionClass">{{ item.exceptionClass }}</p>
-              </td>
-              <td class="px-4 py-2.5 text-right whitespace-nowrap">
-                <div class="inline-flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    @click="expandedId = expandedId === item.id ? null : item.id"
-                  >
-                    <ChevronUp v-if="expandedId === item.id" class="size-3.5" />
-                    <ChevronDown v-else class="size-3.5" /> 详情与堆栈
-                  </Button>
-                  <Button size="sm" variant="outline" @click="copyErrorDetail(item)">
-                    <Check v-if="copiedErrorId === item.id" class="size-3.5 text-emerald-500" />
-                    <Copy v-else class="size-3.5" /> {{ copiedErrorId === item.id ? '已复制' : '复制' }}
-                  </Button>
-                  <Button v-if="!item.resolved" size="sm" variant="outline" :disabled="busy" @click="resolveError(item.id)">
-                    <CheckCircle2 class="size-3.5" /> 标为已处理
-                  </Button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="expandedId === item.id" class="border-t border-border bg-muted/30">
-              <td colspan="4" class="px-4 py-3 space-y-2.5">
-                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
-                    <span><strong>完整接口：</strong><code class="font-mono text-foreground">{{ item.method }} {{ item.path }}</code></span>
-                    <span><strong>TraceId：</strong><code class="font-mono text-foreground">{{ item.traceId || '—' }}</code></span>
-                    <span><strong>用户 ID：</strong><code class="font-mono text-foreground">{{ item.userId || '匿名' }}</code></span>
-                    <span><strong>错误码：</strong><code class="font-mono text-foreground">{{ item.errorCode }}</code></span>
-                  </div>
-                  <Button size="sm" variant="outline" class="h-7 px-2.5 text-xs" @click="copyErrorDetail(item)">
-                    <Check v-if="copiedErrorId === item.id" class="size-3.5 text-emerald-500" />
-                    <Copy v-else class="size-3.5" /> {{ copiedErrorId === item.id ? '已复制完整堆栈' : '复制完整堆栈' }}
-                  </Button>
-                </div>
-                <div class="rounded-md border border-border bg-background px-3 py-2 text-xs">
-                  <div class="font-medium text-foreground break-all">{{ item.message }}</div>
-                  <div v-if="item.exceptionClass" class="mt-0.5 font-mono text-[11px] text-muted-foreground break-all">{{ item.exceptionClass }}</div>
-                </div>
-                <pre
-                  v-if="item.stackTrace"
-                  class="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border bg-background p-3 text-[11px] font-mono leading-relaxed select-text"
-                >{{ item.stackTrace }}</pre>
-                <p v-else class="text-xs text-muted-foreground">该异常无堆栈信息。</p>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </section>
+    <template v-if="activeTab === 'errors'">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-xs text-muted-foreground mr-1">错误类型：</span>
+        <Button
+          v-for="opt in ERROR_TYPE_OPTIONS"
+          :key="opt.value"
+          size="sm"
+          class="h-7 px-2.5 text-xs"
+          :variant="errorTypeFilter === opt.value ? 'default' : 'outline'"
+          @click="switchErrorType(opt.value)"
+        >
+          {{ opt.label }}
+        </Button>
+      </div>
+
+      <section class="rounded-xl border border-border bg-card overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[980px] text-sm text-left">
+            <thead class="text-muted-foreground bg-muted/50">
+              <tr>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[170px]">时间 / 状态</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[120px]">错误类型</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[250px]">接口路径 / Trace</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap">错误详情</th>
+                <th class="px-4 py-2.5 font-medium text-right whitespace-nowrap w-[260px]">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!loading && !(errorReports?.items?.length)" class="border-t border-border">
+                <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">当前筛选条件下无异常上报记录</td>
+              </tr>
+              <template v-for="item in errorReports?.items || []" :key="item.id">
+                <tr class="border-t border-border hover:bg-muted/20">
+                  <td class="px-4 py-2.5 whitespace-nowrap">
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="px-2 py-0.5 rounded-full text-xs font-mono whitespace-nowrap shrink-0"
+                        :class="item.httpStatus >= 500 ? 'bg-destructive/15 text-destructive' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'"
+                      >
+                        {{ item.httpStatus }}
+                      </span>
+                      <span
+                        v-if="item.resolved"
+                        class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] whitespace-nowrap shrink-0"
+                      >
+                        已处理
+                      </span>
+                    </div>
+                    <p class="text-[11px] text-muted-foreground mt-1 tabular-nums">{{ formatDateTime(item.createdAt) }}</p>
+                  </td>
+                  <td class="px-4 py-2.5 whitespace-nowrap">
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap" :class="errorTypeClass(item.errorType)">
+                      {{ errorTypeLabels[item.errorType || ''] || item.errorType || '—' }}
+                    </span>
+                  </td>
+                  <td class="px-4 py-2.5 font-mono text-xs max-w-[250px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="font-semibold shrink-0">{{ item.method }}</span>
+                      <span class="truncate" :title="item.path">{{ item.path }}</span>
+                    </div>
+                    <button
+                      v-if="item.traceId"
+                      type="button"
+                      class="mt-1 inline-flex items-center gap-1 text-[11px] text-primary hover:underline max-w-full"
+                      :title="`查看链路 ${item.traceId}`"
+                      @click="openTraceTimeline(item.traceId)"
+                    >
+                      <GitCommitHorizontal class="size-3 shrink-0" />
+                      <span class="truncate">{{ item.traceId }}</span>
+                    </button>
+                    <p v-else class="text-[11px] text-muted-foreground mt-1">Trace: —</p>
+                  </td>
+                  <td class="px-4 py-2.5 max-w-[300px]">
+                    <p class="text-sm font-medium truncate" :title="item.message">{{ item.message }}</p>
+                    <p class="text-[11px] text-muted-foreground font-mono truncate" :title="item.exceptionClass">{{ item.exceptionClass || '—' }}</p>
+                  </td>
+                  <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5 flex-nowrap">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        class="h-7 px-2 text-xs"
+                        @click="expandedId = expandedId === item.id ? null : item.id"
+                      >
+                        <ChevronUp v-if="expandedId === item.id" class="size-3.5" />
+                        <ChevronDown v-else class="size-3.5" /> 详情
+                      </Button>
+                      <Button size="sm" variant="outline" class="h-7 px-2 text-xs" @click="copyErrorDetail(item)">
+                        <Check v-if="copiedErrorId === item.id" class="size-3.5 text-emerald-500" />
+                        <Copy v-else class="size-3.5" /> {{ copiedErrorId === item.id ? '已复制' : '复制' }}
+                      </Button>
+                      <Button v-if="!item.resolved" size="sm" variant="outline" class="h-7 px-2 text-xs" :disabled="busy" @click="resolveError(item.id)">
+                        <CheckCircle2 class="size-3.5" /> 已处理
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="expandedId === item.id" class="border-t border-border bg-muted/30">
+                  <td colspan="5" class="px-4 py-3 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+                        <span><strong>完整接口：</strong><code class="font-mono text-foreground">{{ item.method }} {{ item.path }}</code></span>
+                        <span><strong>TraceId：</strong><code class="font-mono text-foreground">{{ item.traceId || '—' }}</code></span>
+                        <span><strong>用户 ID：</strong><code class="font-mono text-foreground">{{ item.userId || '匿名' }}</code></span>
+                        <span><strong>错误码：</strong><code class="font-mono text-foreground">{{ item.errorCode }}</code></span>
+                      </div>
+                      <div class="flex items-center gap-1.5">
+                        <Button v-if="item.traceId" size="sm" variant="outline" class="h-7 px-2.5 text-xs" @click="openTraceTimeline(item.traceId)">
+                          <GitCommitHorizontal class="size-3.5" /> 链路时间线
+                        </Button>
+                        <Button size="sm" variant="outline" class="h-7 px-2.5 text-xs" @click="copyErrorDetail(item)">
+                          <Check v-if="copiedErrorId === item.id" class="size-3.5 text-emerald-500" />
+                          <Copy v-else class="size-3.5" /> {{ copiedErrorId === item.id ? '已复制完整堆栈' : '复制完整堆栈' }}
+                        </Button>
+                      </div>
+                    </div>
+                    <div class="rounded-md border border-border bg-background px-3 py-2 text-xs">
+                      <div class="font-medium text-foreground break-all">{{ item.message }}</div>
+                      <div v-if="item.exceptionClass" class="mt-0.5 font-mono text-[11px] text-muted-foreground break-all">{{ item.exceptionClass }}</div>
+                    </div>
+                    <pre
+                      v-if="item.stackTrace"
+                      class="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border bg-background p-3 text-[11px] font-mono leading-relaxed select-text max-h-[320px]"
+                    >{{ item.stackTrace }}</pre>
+                    <p v-else class="text-xs text-muted-foreground">该异常无堆栈信息。</p>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+        <AdminPagination
+          :page="errorPage"
+          :page-size="errorPageSize"
+          :total="errorReports?.total ?? 0"
+          :loading="loading"
+          @update:page="p => { errorPage = p; void loadErrors() }"
+          @update:page-size="s => { errorPageSize = s; errorPage = 1; void loadErrors() }"
+        />
+      </section>
+    </template>
 
     <template v-else>
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -427,42 +663,164 @@ onMounted(() => { void loadAll() })
         </section>
       </div>
 
-      <section class="rounded-xl border border-border bg-card overflow-x-auto">
-        <div class="px-4 py-3 border-b border-border flex items-center gap-2 font-medium text-sm">
-          <Activity class="size-4 text-primary" />
-          <span>最近 API 请求链路日志（含 X-Trace-Id）</span>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-xs text-muted-foreground mr-1">状态筛选：</span>
+        <Button
+          v-for="opt in REQUEST_TYPE_OPTIONS"
+          :key="opt.value"
+          size="sm"
+          class="h-7 px-2.5 text-xs"
+          :variant="requestTypeFilter === opt.value ? 'default' : 'outline'"
+          @click="switchRequestType(opt.value)"
+        >
+          {{ opt.label }}
+        </Button>
+      </div>
+
+      <section class="rounded-xl border border-border bg-card overflow-hidden">
+        <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-medium text-sm">
+            <Activity class="size-4 text-primary" />
+            <span>最近 API 请求链路日志（保留最近 500 条，含 X-Trace-Id）</span>
+          </div>
         </div>
-        <table class="w-full min-w-[700px] text-sm text-left">
-          <thead class="text-muted-foreground bg-muted/50">
-            <tr>
-              <th class="px-4 py-2.5 font-medium whitespace-nowrap">时间</th>
-              <th class="px-4 py-2.5 font-medium whitespace-nowrap">方法 / 路径</th>
-              <th class="px-4 py-2.5 font-medium whitespace-nowrap">状态</th>
-              <th class="px-4 py-2.5 font-medium whitespace-nowrap">耗时</th>
-              <th class="px-4 py-2.5 font-medium whitespace-nowrap">Trace ID</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-if="!loading && !(logsData?.recentRequests?.length)" class="border-t border-border">
-              <td colspan="5" class="px-4 py-8 text-center text-muted-foreground">暂无请求记录</td>
-            </tr>
-            <tr v-for="(item, idx) in logsData?.recentRequests || []" :key="`${item.traceId}-${idx}`" class="border-t border-border">
-              <td class="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">{{ new Date(item.at).toLocaleTimeString('zh-CN') }}</td>
-              <td class="px-4 py-2 font-mono text-xs whitespace-nowrap"><span class="font-semibold mr-1.5">{{ item.method }}</span>{{ item.path }}</td>
-              <td class="px-4 py-2 whitespace-nowrap">
-                <span
-                  class="px-2 py-0.5 rounded-full text-xs font-mono"
-                  :class="item.status >= 400 ? 'bg-destructive/15 text-destructive' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'"
-                >
-                  {{ item.status }}
-                </span>
-              </td>
-              <td class="px-4 py-2 text-xs tabular-nums whitespace-nowrap">{{ item.durationMs }} ms</td>
-              <td class="px-4 py-2 font-mono text-xs text-muted-foreground whitespace-nowrap">{{ item.traceId || '—' }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[920px] text-sm text-left">
+            <thead class="text-muted-foreground bg-muted/50">
+              <tr>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[160px]">时间</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap">方法 / 路径</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[120px]">状态 / 类型</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[90px]">耗时</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[260px]">Trace ID（点击追踪）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!loading && !(logsData?.recentRequests?.length)" class="border-t border-border">
+                <td colspan="5" class="px-4 py-8 text-center text-muted-foreground">暂无请求记录</td>
+              </tr>
+              <tr v-for="(item, idx) in logsData?.recentRequests || []" :key="`${item.traceId}-${idx}`" class="border-t border-border hover:bg-muted/20">
+                <td class="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap tabular-nums">{{ formatDateTime(item.at) }}</td>
+                <td class="px-4 py-2.5 font-mono text-xs max-w-[340px]">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="font-semibold shrink-0">{{ item.method }}</span>
+                    <span class="truncate" :title="item.path">{{ item.path }}</span>
+                  </div>
+                </td>
+                <td class="px-4 py-2.5 whitespace-nowrap">
+                  <span
+                    class="px-2 py-0.5 rounded-full text-xs font-mono"
+                    :class="item.status >= 400 ? 'bg-destructive/15 text-destructive' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'"
+                  >
+                    {{ item.status }}
+                  </span>
+                </td>
+                <td class="px-4 py-2.5 text-xs tabular-nums whitespace-nowrap">{{ item.durationMs }} ms</td>
+                <td class="px-4 py-2.5 font-mono text-xs whitespace-nowrap max-w-[260px]">
+                  <button
+                    v-if="item.traceId"
+                    type="button"
+                    class="inline-flex items-center gap-1 text-primary hover:underline max-w-full"
+                    @click="openTraceTimeline(item.traceId)"
+                  >
+                    <GitCommitHorizontal class="size-3.5 shrink-0" />
+                    <span class="truncate">{{ item.traceId }}</span>
+                  </button>
+                  <span v-else class="text-muted-foreground">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <AdminPagination
+          :page="requestPage"
+          :page-size="requestPageSize"
+          :total="logsData?.total ?? 0"
+          :loading="loading"
+          @update:page="p => { requestPage = p; void loadRequests() }"
+          @update:page-size="s => { requestPageSize = s; requestPage = 1; void loadRequests() }"
+        />
       </section>
     </template>
+
+    <!-- 链路追踪时间线抽屉 -->
+    <div
+      v-if="traceDrawerOpen"
+      class="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]"
+      @click.self="traceDrawerOpen = false"
+    >
+      <div class="flex h-full w-full max-w-2xl flex-col bg-background border-l border-border shadow-2xl">
+        <header class="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+          <div class="min-w-0">
+            <h3 class="text-base font-semibold flex items-center gap-2">
+              <GitCommitHorizontal class="size-4 text-primary shrink-0" />
+              <span>链路追踪时间线</span>
+            </h3>
+            <p class="text-xs font-mono text-muted-foreground truncate mt-0.5">{{ traceData?.traceId || '加载中…' }}</p>
+          </div>
+          <Button variant="ghost" size="sm" class="h-8 w-8 p-0" aria-label="关闭链路抽屉" @click="traceDrawerOpen = false">
+            <X class="size-4" />
+          </Button>
+        </header>
+
+        <div class="flex-1 overflow-y-auto p-5 space-y-4">
+          <div v-if="traceLoading" class="py-12 text-center text-sm text-muted-foreground">正在聚合该 TraceId 的请求与异常记录…</div>
+          <template v-else-if="traceData">
+            <div class="grid grid-cols-2 gap-3 text-xs">
+              <div class="rounded-lg border border-border bg-card p-3">
+                <p class="text-muted-foreground">关联 API 请求</p>
+                <p class="text-lg font-semibold mt-1 tabular-nums">{{ traceData.requestCount }}</p>
+              </div>
+              <div class="rounded-lg border border-border bg-card p-3">
+                <p class="text-muted-foreground">关联异常上报</p>
+                <p class="text-lg font-semibold mt-1 tabular-nums text-destructive">{{ traceData.errorCount }}</p>
+              </div>
+            </div>
+
+            <div v-if="!traceData.timeline.length" class="rounded-lg border border-border bg-muted/20 p-6 text-center text-xs text-muted-foreground">
+              未在最近 500 条内存请求或错误上报库中找到该 TraceId 的节点（可能已超出内存窗口或已清理）。
+            </div>
+
+            <ol v-else class="relative border-l-2 border-border ml-3 space-y-4">
+              <li v-for="(node, idx) in traceData.timeline" :key="`${node.kind}-${idx}`" class="pl-5 relative">
+                <span
+                  class="absolute -left-[9px] top-1.5 size-4 rounded-full border-2 border-background"
+                  :class="node.kind === 'ERROR' || node.status >= 400 ? 'bg-destructive' : 'bg-emerald-500'"
+                />
+                <div class="rounded-xl border border-border bg-card p-3.5 space-y-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="px-2 py-0.5 rounded-full font-medium"
+                        :class="node.kind === 'ERROR' ? 'bg-destructive/15 text-destructive' : 'bg-primary/15 text-primary'"
+                      >
+                        {{ node.kind === 'ERROR' ? '异常上报' : 'API 请求' }}
+                      </span>
+                      <span class="px-2 py-0.5 rounded-full font-mono" :class="errorTypeClass(node.errorType)">
+                        HTTP {{ node.status }}
+                      </span>
+                      <span v-if="node.durationMs !== undefined" class="text-muted-foreground tabular-nums">{{ node.durationMs }} ms</span>
+                    </div>
+                    <time class="text-muted-foreground tabular-nums">{{ formatDateTime(node.at) }}</time>
+                  </div>
+                  <div class="font-mono text-xs break-all">
+                    <strong class="mr-1.5">{{ node.method }}</strong>{{ node.path }}
+                  </div>
+                  <div v-if="node.userId" class="text-[11px] text-muted-foreground">用户 ID：{{ node.userId }}</div>
+                  <template v-if="node.kind === 'ERROR'">
+                    <p class="text-xs font-medium text-destructive break-all">{{ node.message }}</p>
+                    <p v-if="node.exceptionClass" class="text-[11px] font-mono text-muted-foreground break-all">{{ node.exceptionClass }}</p>
+                    <pre
+                      v-if="node.stackTrace"
+                      class="mt-2 max-h-52 overflow-auto rounded-md border border-border bg-muted/30 p-2.5 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all"
+                    >{{ node.stackTrace }}</pre>
+                  </template>
+                </div>
+              </li>
+            </ol>
+          </template>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Megaphone, RefreshCw, Send } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { confirm } from '@repo/ui/confirm-dialog'
@@ -8,6 +8,7 @@ import { Select } from '@repo/ui/select'
 import { Textarea } from '@repo/ui/textarea'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
+import AdminPagination from '@/components/AdminPagination.vue'
 
 interface AdminMessageRecord {
   id: string
@@ -26,6 +27,12 @@ const publishing = ref(false)
 const error = ref('')
 const notice = ref('')
 const records = ref<AdminMessageRecord[]>([])
+const page = ref(1)
+const pageSize = ref(10)
+const pagedRecords = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return records.value.slice(start, start + pageSize.value)
+})
 
 const scope = ref<'ALL' | 'DIRECT'>('ALL')
 const target = ref('')
@@ -138,22 +145,56 @@ onMounted(() => { void load() })
       </Button>
     </form>
 
-    <div class="rounded-xl border border-border bg-card">
+    <section class="rounded-xl border border-border bg-card overflow-hidden">
       <div class="border-b border-border px-5 py-3 text-sm font-semibold">已发布消息记录 ({{ records.length }})</div>
-      <div v-if="loading" class="p-8 text-center text-xs text-muted-foreground">正在加载…</div>
-      <div v-else-if="!records.length" class="p-8 text-center text-xs text-muted-foreground">暂无已发布系统消息</div>
-      <div v-else class="divide-y divide-border">
-        <div v-for="r in records" :key="r.id" class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
-          <div class="min-w-0">
-            <div class="font-medium">{{ r.title }}</div>
-            <p class="text-xs text-muted-foreground">{{ r.content }}</p>
-          </div>
-          <div class="text-right text-xs text-muted-foreground">
-            <div>{{ r.scope === 'ALL' ? '全员' : '定向' }} · 已读 {{ r.readCount }} / {{ r.recipientCount }}</div>
-            <time>{{ new Date(r.createdAt).toLocaleString('zh-CN') }}</time>
-          </div>
-        </div>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[760px] text-sm text-left">
+          <thead class="text-muted-foreground bg-muted/50">
+            <tr>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[220px]">标题</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap">正文内容</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[100px]">范围</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[130px]">已读 / 触达</th>
+              <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[170px]">发布时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="loading && !records.length" class="border-t border-border">
+              <td colspan="5" class="px-4 py-8 text-center text-xs text-muted-foreground">正在加载…</td>
+            </tr>
+            <tr v-else-if="!records.length" class="border-t border-border">
+              <td colspan="5" class="px-4 py-8 text-center text-xs text-muted-foreground">暂无已发布系统消息</td>
+            </tr>
+            <tr v-for="r in pagedRecords" :key="r.id" class="border-t border-border hover:bg-muted/20">
+              <td class="px-4 py-3 font-medium max-w-[220px]">
+                <span class="block truncate" :title="r.title">{{ r.title }}</span>
+              </td>
+              <td class="px-4 py-3 text-xs text-muted-foreground max-w-[320px]">
+                <span class="block truncate" :title="r.content || ''">{{ r.content || '—' }}</span>
+              </td>
+              <td class="px-4 py-3 whitespace-nowrap">
+                <span class="px-2 py-0.5 rounded-full text-xs bg-muted">
+                  {{ r.scope === 'ALL' ? '全员' : '定向' }}
+                </span>
+              </td>
+              <td class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap tabular-nums">
+                {{ r.readCount }} / {{ r.recipientCount }}
+              </td>
+              <td class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap tabular-nums">
+                {{ new Date(r.createdAt).toLocaleString('zh-CN') }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </div>
+      <AdminPagination
+        :page="page"
+        :page-size="pageSize"
+        :total="records.length"
+        :loading="loading"
+        @update:page="p => { page = p }"
+        @update:page-size="s => { pageSize = s; page = 1 }"
+      />
+    </section>
   </div>
 </template>

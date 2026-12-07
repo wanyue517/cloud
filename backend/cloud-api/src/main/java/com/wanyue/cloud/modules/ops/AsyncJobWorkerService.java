@@ -111,6 +111,12 @@ public class AsyncJobWorkerService {
     }
 
     public Map<String, Object> listJobs(String status, String consumerGroup) {
+        return listJobs(status, consumerGroup, null, 1, 100);
+    }
+
+    public Map<String, Object> listJobs(String status, String consumerGroup, String keyword, int page, int pageSize) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(100, pageSize));
         Map<String, Long> summary = new LinkedHashMap<>();
         summary.put("PENDING", 0L);
         summary.put("RUNNING", 0L);
@@ -119,20 +125,39 @@ public class AsyncJobWorkerService {
         for (var row : db.queryForList("SELECT status, COUNT(*) cnt FROM async_job GROUP BY status")) {
             summary.put(String.valueOf(row.get("status")), ((Number) row.get("cnt")).longValue());
         }
-        StringBuilder sql = new StringBuilder(
-                "SELECT CAST(id AS CHAR) id, consumer_group consumerGroup, job_type jobType, payload, status, "
-                        + "retry_count retryCount, max_retries maxRetries, next_retry_at nextRetryAt, last_error lastError, "
-                        + "created_at createdAt, updated_at updatedAt FROM async_job WHERE 1=1");
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> params = new ArrayList<>();
         if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
-            sql.append(" AND status=?");
+            where.append(" AND status=?");
             params.add(status.trim().toUpperCase(Locale.ROOT));
         }
         if (consumerGroup != null && !consumerGroup.isBlank()) {
-            sql.append(" AND consumer_group=?");
+            where.append(" AND consumer_group=?");
             params.add(consumerGroup.trim());
         }
-        sql.append(" ORDER BY created_at DESC, id DESC LIMIT 100");
-        return Map.of("summary", summary, "items", db.queryForList(sql.toString(), params.toArray()));
+        if (keyword != null && !keyword.isBlank()) {
+            String like = "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%";
+            where.append(" AND (LOWER(consumer_group) LIKE ? OR LOWER(job_type) LIKE ? OR LOWER(COALESCE(last_error,'')) LIKE ? OR CAST(id AS CHAR)=?)");
+            params.add(like);
+            params.add(like);
+            params.add(like);
+            params.add(keyword.trim());
+        }
+        Long total = db.queryForObject("SELECT COUNT(*) FROM async_job" + where, Long.class, params.toArray());
+        String sql = "SELECT CAST(id AS CHAR) id, consumer_group consumerGroup, job_type jobType, payload, status, "
+                + "retry_count retryCount, max_retries maxRetries, next_retry_at nextRetryAt, last_error lastError, "
+                + "created_at createdAt, updated_at updatedAt FROM async_job" + where
+                + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(safeSize);
+        pageParams.add((long) (safePage - 1) * safeSize);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("summary", summary);
+        out.put("total", total == null ? 0L : total);
+        out.put("page", safePage);
+        out.put("pageSize", safeSize);
+        out.put("items", db.queryForList(sql, pageParams.toArray()));
+        return out;
     }
 }

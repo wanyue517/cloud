@@ -90,6 +90,15 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     taskId: 'T173',
     description: '检索管理员关键操作记录、权限变更与异常请求链路。',
   },
+  {
+    name: 'admin-monitor',
+    label: '服务器监控',
+    to: '/monitor',
+    group: '运维监控',
+    phase: 'P1',
+    taskId: 'T174',
+    description: '实时监控宿主机 CPU/内存/磁盘、JVM、MySQL、Redis 与服务端缓存治理。',
+  },
 ] as const
 
 export const ADMIN_NAV_GROUPS = ['概览', '运营与用户', '存储与策略', '运维监控'] as const

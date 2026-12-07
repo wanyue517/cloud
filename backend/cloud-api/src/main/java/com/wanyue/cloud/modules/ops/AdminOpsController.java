@@ -36,8 +36,11 @@ public class AdminOpsController {
     @GetMapping("/jobs")
     public R<Map<String, Object>> listJobs(
             @RequestParam(required = false) String status,
-            @RequestParam(required = false) String consumerGroup) {
-        return R.ok(jobs.listJobs(status, consumerGroup));
+            @RequestParam(required = false) String consumerGroup,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        return R.ok(jobs.listJobs(status, consumerGroup, keyword, page, pageSize));
     }
 
     @PostMapping("/jobs/{id}/retry")
@@ -79,16 +82,73 @@ public class AdminOpsController {
     }
 
     @GetMapping("/logs")
-    public R<Map<String, Object>> logs() {
-        return R.ok(observability.snapshot());
+    public R<Map<String, Object>> logs(
+            @RequestParam(required = false) String errorType,
+            @RequestParam(required = false) String traceId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        return R.ok(observability.snapshot(errorType, traceId, keyword, page, pageSize));
     }
 
     @GetMapping("/error-reports")
     public R<Map<String, Object>> listErrorReports(
             @RequestParam(required = false) Boolean resolved,
             @RequestParam(required = false) String level,
-            @RequestParam(defaultValue = "50") int limit) {
-        return R.ok(errorReports.list(resolved, level, limit));
+            @RequestParam(required = false) String errorType,
+            @RequestParam(required = false) String traceId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(required = false) Integer pageSize,
+            @RequestParam(required = false) Integer limit) {
+        int size = pageSize != null ? pageSize : (limit != null ? limit : 20);
+        return R.ok(errorReports.list(resolved, level, errorType, traceId, keyword, page, size));
+    }
+
+    @GetMapping("/traces/{traceId}")
+    public R<Map<String, Object>> traceTimeline(@PathVariable String traceId) {
+        String clean = traceId == null ? "" : traceId.trim();
+        var reqs = observability.findByTraceId(clean);
+        var errs = errorReports.findByTraceId(clean);
+        List<Map<String, Object>> timeline = new ArrayList<>();
+        for (var r : reqs) {
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("kind", "REQUEST");
+            node.put("at", r.getOrDefault("startedAt", r.get("at")));
+            node.put("finishedAt", r.get("at"));
+            node.put("method", r.get("method"));
+            node.put("path", r.get("path"));
+            node.put("status", r.get("status"));
+            node.put("errorType", r.get("errorType"));
+            node.put("durationMs", r.get("durationMs"));
+            node.put("userId", r.get("userId"));
+            timeline.add(node);
+        }
+        for (var e : errs) {
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("kind", "ERROR");
+            node.put("id", e.get("id"));
+            node.put("at", e.get("createdAt"));
+            node.put("method", e.get("method"));
+            node.put("path", e.get("path"));
+            node.put("status", e.get("httpStatus"));
+            node.put("errorCode", e.get("errorCode"));
+            node.put("errorType", e.get("errorType"));
+            node.put("level", e.get("level"));
+            node.put("exceptionClass", e.get("exceptionClass"));
+            node.put("message", e.get("message"));
+            node.put("stackTrace", e.get("stackTrace"));
+            node.put("userId", e.get("userId"));
+            node.put("resolved", e.get("resolved"));
+            timeline.add(node);
+        }
+        timeline.sort(Comparator.comparing(m -> String.valueOf(m.getOrDefault("at", ""))));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("traceId", clean);
+        out.put("requestCount", reqs.size());
+        out.put("errorCount", errs.size());
+        out.put("timeline", timeline);
+        return R.ok(out);
     }
 
     @PutMapping("/error-reports/{id}/resolve")

@@ -67,6 +67,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'settings/files', name: 'admin-settings-files', component: () => import('@/views/settings/files.vue') },
       { path: 'tasks', name: 'admin-tasks', component: () => import('@/views/tasks/index.vue') },
       { path: 'logs', name: 'admin-logs', component: () => import('@/views/logs/index.vue') },
+      { path: 'monitor', name: 'admin-monitor', component: () => import('@/views/monitor/index.vue') },
     ],
   },
   { path: '/unavailable', name: 'admin-unavailable', component: () => import('@/views/unavailable.vue') },

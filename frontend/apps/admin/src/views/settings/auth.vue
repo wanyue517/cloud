@@ -23,6 +23,8 @@ interface AuthSettingsPayload {
   allowRegister: boolean
   requireEmailVerify: boolean
   allowPasswordLogin: boolean
+  maxLoginFailures?: number
+  loginLockMinutes?: number
   smtpHost: string
   smtpPort: number
   smtpUsername: string
@@ -35,6 +37,8 @@ const form = reactive({
   allowRegister: true,
   requireEmailVerify: true,
   allowPasswordLogin: true,
+  maxLoginFailures: 5,
+  loginLockMinutes: 15,
   smtpHost: '',
   smtpPort: 587,
   smtpUsername: '',
@@ -54,6 +58,8 @@ function applyResponse(res: AuthSettingsPayload) {
   form.allowRegister = Boolean(res.allowRegister)
   form.requireEmailVerify = Boolean(res.requireEmailVerify)
   form.allowPasswordLogin = Boolean(res.allowPasswordLogin)
+  form.maxLoginFailures = Number(res.maxLoginFailures) || 5
+  form.loginLockMinutes = Number(res.loginLockMinutes) || 15
   form.smtpHost = res.smtpHost || ''
   form.smtpPort = Number(res.smtpPort) || 587
   form.smtpUsername = res.smtpUsername || ''
@@ -103,6 +109,8 @@ async function saveAuthAndSmtp() {
       allowRegister: form.allowRegister,
       requireEmailVerify: form.requireEmailVerify,
       allowPasswordLogin: form.allowPasswordLogin,
+      maxLoginFailures: Number(form.maxLoginFailures) || 5,
+      loginLockMinutes: Number(form.loginLockMinutes) || 15,
       smtpHost: form.smtpHost.trim(),
       smtpPort: Number(form.smtpPort) || 587,
       smtpUsername: form.smtpUsername.trim(),
@@ -184,12 +192,23 @@ onMounted(() => { void load() })
           <Switch :model-value="form.requireEmailVerify" :disabled="loading || savingAuth" @update:model-value="v => { form.requireEmailVerify = v }" />
         </div>
 
-        <div class="flex items-center justify-between gap-3 py-2 text-sm">
+        <div class="flex items-center justify-between gap-3 py-2 border-b border-border/60 text-sm">
           <div>
             <p class="font-medium">允许账号密码登录</p>
             <p class="text-xs text-muted-foreground">关闭后仅允许邮箱验证码或第三方 OAuth 登录</p>
           </div>
           <Switch :model-value="form.allowPasswordLogin" :disabled="loading || savingAuth" @update:model-value="v => { form.allowPasswordLogin = v }" />
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <label class="block space-y-1 text-sm">
+            <span>最大登录失败次数（3–20）</span>
+            <Input v-model.number="form.maxLoginFailures" type="number" min="3" max="20" :disabled="loading || savingAuth" />
+          </label>
+          <label class="block space-y-1 text-sm">
+            <span>失败锁定时长（分钟，1–1440）</span>
+            <Input v-model.number="form.loginLockMinutes" type="number" min="1" max="1440" :disabled="loading || savingAuth" />
+          </label>
         </div>
       </section>
 

@@ -10,6 +10,7 @@ import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
 import UploadModeSettings from './components/UploadModeSettings.vue'
 import PlaybackSettings from './components/PlaybackSettings.vue'
+import AdminPagination from '@/components/AdminPagination.vue'
 
 interface StorageProfileItem {
   id: string
@@ -36,6 +37,12 @@ interface StorageProfileItem {
 }
 
 const profiles = ref<StorageProfileItem[]>([])
+const page = ref(1)
+const pageSize = ref(10)
+const pagedProfiles = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return profiles.value.slice(start, start + pageSize.value)
+})
 const loading = ref(false)
 const busyId = ref('')
 const error = ref('')
@@ -419,22 +426,23 @@ onMounted(() => { void load() })
       </div>
     </section>
 
-    <section class="rounded-xl border border-border bg-card overflow-x-auto">
-      <table class="w-full min-w-[760px] text-sm text-left">
-        <thead class="text-muted-foreground bg-muted/50">
-          <tr>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">实例名称</th>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">驱动类型</th>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">目标路径 / 端点</th>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">对象 / 占用</th>
-            <th class="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && profiles.length === 0" class="border-t border-border">
-            <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">暂无存储配置</td>
-          </tr>
-          <tr v-for="item in profiles" :key="item.id" class="border-t border-border hover:bg-muted/20">
+    <section class="rounded-xl border border-border bg-card overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[940px] text-sm text-left">
+          <thead class="text-muted-foreground bg-muted/50">
+            <tr>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[260px]">实例名称</th>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[150px]">驱动类型</th>
+              <th class="px-4 py-3 font-medium whitespace-nowrap">目标路径 / 端点</th>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[150px]">对象 / 占用</th>
+              <th class="px-4 py-3 font-medium text-right whitespace-nowrap w-[280px]">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!loading && profiles.length === 0" class="border-t border-border">
+              <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">暂无存储配置</td>
+            </tr>
+            <tr v-for="item in pagedProfiles" :key="item.id" class="border-t border-border hover:bg-muted/20">
             <td class="px-4 py-3 font-medium whitespace-nowrap">
               <div class="flex items-center gap-2">
                 <Cloud v-if="item.provider === 'S3'" class="size-4 text-primary shrink-0" />
@@ -493,9 +501,18 @@ onMounted(() => { void load() })
                 </Button>
               </div>
             </td>
-          </tr>
-        </tbody>
-      </table>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <AdminPagination
+        :page="page"
+        :page-size="pageSize"
+        :total="profiles.length"
+        :loading="loading"
+        @update:page="p => { page = p }"
+        @update:page-size="s => { pageSize = s; page = 1 }"
+      />
     </section>
 
     <Dialog :open="modalOpen" @update:open="v => { if (!v && !saving && !formTesting) modalOpen = false }">

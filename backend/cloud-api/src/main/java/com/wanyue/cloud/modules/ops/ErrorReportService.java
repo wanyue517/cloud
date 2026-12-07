@@ -55,42 +55,113 @@ public class ErrorReportService {
     }
 
     public Map<String, Object> list(Boolean resolved, String level, int limit) {
-        int safeLimit = Math.max(1, Math.min(200, limit));
-        Long total = db.queryForObject("SELECT COUNT(*) FROM sys_error_report", Long.class);
+        return list(resolved, level, null, null, null, 1, limit);
+    }
+
+    public Map<String, Object> list(Boolean resolved, String level, String errorType, String traceId, String keyword, int page, int pageSize) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(200, pageSize));
+        Long totalAll = db.queryForObject("SELECT COUNT(*) FROM sys_error_report", Long.class);
         Long unresolved = db.queryForObject("SELECT COUNT(*) FROM sys_error_report WHERE resolved=0", Long.class);
         Long serverErrors = db.queryForObject("SELECT COUNT(*) FROM sys_error_report WHERE resolved=0 AND http_status>=500", Long.class);
 
-        StringBuilder sql = new StringBuilder(
-                "SELECT CAST(id AS CHAR) id, trace_id traceId, level, http_status httpStatus, error_code errorCode, "
-                        + "method, path, CAST(user_id AS CHAR) userId, exception_class exceptionClass, message, "
-                        + "stack_trace stackTrace, resolved, resolved_at resolvedAt, created_at createdAt "
-                        + "FROM sys_error_report WHERE 1=1");
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> args = new ArrayList<>();
         if (resolved != null) {
-            sql.append(" AND resolved=?");
+            where.append(" AND resolved=?");
             args.add(resolved ? 1 : 0);
         }
         if (level != null && !level.isBlank() && !"ALL".equalsIgnoreCase(level)) {
-            sql.append(" AND level=?");
+            where.append(" AND level=?");
             args.add(level.trim().toUpperCase(Locale.ROOT));
         }
-        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ?");
-        args.add(safeLimit);
+        if (errorType != null && !errorType.isBlank() && !"ALL".equalsIgnoreCase(errorType)) {
+            switch (errorType.trim().toUpperCase(Locale.ROOT)) {
+                case "SERVER_5XX" -> where.append(" AND http_status >= 500");
+                case "AUTH" -> where.append(" AND http_status IN (401, 403)");
+                case "NOT_FOUND" -> where.append(" AND http_status = 404");
+                case "CLIENT_4XX" -> where.append(" AND http_status >= 400 AND http_status < 500 AND http_status NOT IN (401, 403, 404)");
+                case "BIZ" -> where.append(" AND exception_class LIKE '%BizException'");
+                case "SYSTEM" -> where.append(" AND (exception_class IS NULL OR exception_class NOT LIKE '%BizException')");
+                default -> {
+                    where.append(" AND LOWER(exception_class) LIKE ?");
+                    args.add("%" + errorType.trim().toLowerCase(Locale.ROOT) + "%");
+                }
+            }
+        }
+        if (traceId != null && !traceId.isBlank()) {
+            where.append(" AND trace_id LIKE ?");
+            args.add("%" + traceId.trim() + "%");
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String like = "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%";
+            where.append(" AND (LOWER(path) LIKE ? OR LOWER(message) LIKE ? OR LOWER(exception_class) LIKE ? OR LOWER(trace_id) LIKE ?)");
+            args.add(like);
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
 
-        var items = db.queryForList(sql.toString(), args.toArray());
+        Long filteredTotal = db.queryForObject("SELECT COUNT(*) FROM sys_error_report" + where, Long.class, args.toArray());
+
+        String sql = "SELECT CAST(id AS CHAR) id, trace_id traceId, level, http_status httpStatus, error_code errorCode, "
+                + "method, path, CAST(user_id AS CHAR) userId, exception_class exceptionClass, message, "
+                + "stack_trace stackTrace, resolved, resolved_at resolvedAt, created_at createdAt "
+                + "FROM sys_error_report" + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(safeSize);
+        pageArgs.add((long) (safePage - 1) * safeSize);
+
+        var items = db.queryForList(sql, pageArgs.toArray());
         for (var row : items) {
-            Object res = row.get("resolved");
-            boolean isResolved = (res instanceof Boolean b) ? b : (res instanceof Number n && n.intValue() != 0);
-            row.put("resolved", isResolved);
-            row.put("createdAt", toUtcIso(row.get("createdAt")));
-            row.put("resolvedAt", toUtcIso(row.get("resolvedAt")));
+            enrichRow(row);
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("total", total == null ? 0L : total);
+        summary.put("total", totalAll == null ? 0L : totalAll);
         summary.put("unresolved", unresolved == null ? 0L : unresolved);
         summary.put("serverErrors", serverErrors == null ? 0L : serverErrors);
-        return Map.of("summary", summary, "items", items);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("summary", summary);
+        out.put("total", filteredTotal == null ? 0L : filteredTotal);
+        out.put("page", safePage);
+        out.put("pageSize", safeSize);
+        out.put("items", items);
+        return out;
+    }
+
+    public List<Map<String, Object>> findByTraceId(String traceId) {
+        if (traceId == null || traceId.isBlank()) return List.of();
+        var items = db.queryForList(
+                "SELECT CAST(id AS CHAR) id, trace_id traceId, level, http_status httpStatus, error_code errorCode, "
+                        + "method, path, CAST(user_id AS CHAR) userId, exception_class exceptionClass, message, "
+                        + "stack_trace stackTrace, resolved, resolved_at resolvedAt, created_at createdAt "
+                        + "FROM sys_error_report WHERE trace_id=? ORDER BY created_at ASC, id ASC LIMIT 50",
+                traceId.trim());
+        for (var row : items) {
+            enrichRow(row);
+        }
+        return items;
+    }
+
+    private static void enrichRow(Map<String, Object> row) {
+        Object res = row.get("resolved");
+        boolean isResolved = (res instanceof Boolean b) ? b : (res instanceof Number n && n.intValue() != 0);
+        row.put("resolved", isResolved);
+        row.put("createdAt", toUtcIso(row.get("createdAt")));
+        row.put("resolvedAt", toUtcIso(row.get("resolvedAt")));
+        int httpStatus = row.get("httpStatus") instanceof Number n ? n.intValue() : 500;
+        String exClass = row.get("exceptionClass") == null ? "" : String.valueOf(row.get("exceptionClass"));
+        row.put("errorType", classifyError(httpStatus, exClass));
+    }
+
+    public static String classifyError(int httpStatus, String exceptionClass) {
+        if (httpStatus >= 500) return "SERVER_5XX";
+        if (httpStatus == 401 || httpStatus == 403) return "AUTH";
+        if (httpStatus == 404) return "NOT_FOUND";
+        if (exceptionClass != null && exceptionClass.endsWith("BizException")) return "BIZ";
+        return "CLIENT_4XX";
     }
 
     public void resolve(long id) {

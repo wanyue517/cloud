@@ -8,6 +8,7 @@ import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
 import { getAdminMe } from '@/router'
+import AdminPagination from '@/components/AdminPagination.vue'
 
 interface AdminUser {
   id: string
@@ -20,7 +21,7 @@ interface AdminUser {
 
 const route = useRoute()
 const router = useRouter()
-const PAGE_SIZE = 50
+const pageSize = ref(20)
 
 function parsePage(raw: unknown): number {
   const num = Number(Array.isArray(raw) ? raw[0] : raw)
@@ -42,7 +43,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const params: Record<string, unknown> = { page: page.value, pageSize: PAGE_SIZE }
+    const params: Record<string, unknown> = { page: page.value, pageSize: pageSize.value }
     if (query.value.trim()) params.query = query.value.trim()
     if (statusFilter.value !== 'all') params.status = Number(statusFilter.value)
     const countParams: Record<string, unknown> = {}
@@ -149,70 +150,75 @@ onMounted(async () => {
       {{ error }}
     </p>
 
-    <section class="rounded-xl border border-border bg-card overflow-x-auto">
-      <table class="w-full min-w-[640px] text-sm text-left">
-        <thead class="text-muted-foreground bg-muted/50">
-          <tr>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">用户</th>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">角色</th>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">账号状态</th>
-            <th class="px-4 py-3 font-medium whitespace-nowrap">注册时间</th>
-            <th class="px-4 py-3 font-medium text-right whitespace-nowrap">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="loading && !users.length" class="border-t border-border">
-            <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">正在加载用户列表…</td>
-          </tr>
-          <tr v-else-if="!loading && users.length === 0" class="border-t border-border">
-            <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">未找到符合条件的用户记录</td>
-          </tr>
-          <tr v-for="user in users" :key="user.id" class="border-t border-border">
-            <td class="px-4 py-3">
-              <div class="font-medium">{{ user.displayName }}</div>
-              <div class="text-xs text-muted-foreground">{{ user.email || `ID: ${user.id}` }}</div>
-            </td>
-            <td class="px-4 py-3 whitespace-nowrap">
-              <span
-                class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
-                :class="user.isAdmin ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'"
-              >
-                {{ user.isAdmin ? '超级管理员' : '普通成员' }}
-              </span>
-            </td>
-            <td class="px-4 py-3 whitespace-nowrap">
-              <span
-                class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
-                :class="user.status === 1
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-destructive/15 text-destructive'"
-              >
-                {{ user.status === 1 ? '正常' : user.status === 0 ? '禁用' : '冻结' }}
-              </span>
-            </td>
-            <td class="px-4 py-3 text-muted-foreground whitespace-nowrap">{{ new Date(user.registeredAt).toLocaleString('zh-CN') }}</td>
-            <td class="px-4 py-3 text-right whitespace-nowrap">
-              <Button
-                v-if="!user.isAdmin && user.id !== myUserId"
-                :variant="user.status === 1 ? 'outline' : 'default'"
-                size="sm"
-                :class="user.status === 1 ? 'text-destructive' : ''"
-                :disabled="busyId === user.id"
-                @click="updateStatus(user, user.status === 1 ? 0 : 1)"
-              >
-                {{ user.status === 1 ? '禁用' : '启用' }}
-              </Button>
-              <span v-else class="text-xs text-muted-foreground">不可操作</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <section class="rounded-xl border border-border bg-card overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[780px] text-sm text-left">
+          <thead class="text-muted-foreground bg-muted/50">
+            <tr>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[260px]">用户</th>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[120px]">角色</th>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[110px]">账号状态</th>
+              <th class="px-4 py-3 font-medium whitespace-nowrap w-[180px]">注册时间</th>
+              <th class="px-4 py-3 font-medium text-right whitespace-nowrap w-[110px]">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="loading && !users.length" class="border-t border-border">
+              <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">正在加载用户列表…</td>
+            </tr>
+            <tr v-else-if="!loading && users.length === 0" class="border-t border-border">
+              <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">未找到符合条件的用户记录</td>
+            </tr>
+            <tr v-for="user in users" :key="user.id" class="border-t border-border hover:bg-muted/20">
+              <td class="px-4 py-3 max-w-[260px]">
+                <div class="font-medium truncate" :title="user.displayName">{{ user.displayName }}</div>
+                <div class="text-xs text-muted-foreground truncate" :title="user.email || `ID: ${user.id}`">{{ user.email || `ID: ${user.id}` }}</div>
+              </td>
+              <td class="px-4 py-3 whitespace-nowrap">
+                <span
+                  class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
+                  :class="user.isAdmin ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'"
+                >
+                  {{ user.isAdmin ? '超级管理员' : '普通成员' }}
+                </span>
+              </td>
+              <td class="px-4 py-3 whitespace-nowrap">
+                <span
+                  class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
+                  :class="user.status === 1
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-destructive/15 text-destructive'"
+                >
+                  {{ user.status === 1 ? '正常' : user.status === 0 ? '禁用' : '冻结' }}
+                </span>
+              </td>
+              <td class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap tabular-nums">{{ new Date(user.registeredAt).toLocaleString('zh-CN') }}</td>
+              <td class="px-4 py-3 text-right whitespace-nowrap">
+                <Button
+                  v-if="!user.isAdmin && user.id !== myUserId"
+                  :variant="user.status === 1 ? 'outline' : 'default'"
+                  size="sm"
+                  class="h-7 px-2.5 text-xs"
+                  :class="user.status === 1 ? 'text-destructive' : ''"
+                  :disabled="busyId === user.id"
+                  @click="updateStatus(user, user.status === 1 ? 0 : 1)"
+                >
+                  {{ user.status === 1 ? '禁用' : '启用' }}
+                </Button>
+                <span v-else class="text-xs text-muted-foreground">不可操作</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <AdminPagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        :loading="loading"
+        @update:page="goPage"
+        @update:page-size="s => { pageSize = s; goPage(1); void load() }"
+      />
     </section>
-
-    <div v-if="total > PAGE_SIZE" class="flex items-center justify-end gap-3">
-      <Button variant="outline" size="sm" :disabled="page <= 1 || loading" @click="goPage(page - 1)">上一页</Button>
-      <span class="px-2 text-sm text-muted-foreground">第 {{ page }} / {{ Math.max(1, Math.ceil(total / PAGE_SIZE)) }} 页</span>
-      <Button variant="outline" size="sm" :disabled="page * PAGE_SIZE >= total || loading" @click="goPage(page + 1)">下一页</Button>
-    </div>
   </div>
 </template>
