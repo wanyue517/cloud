@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowReactive, watch } from 'vue'
-import { showToast } from '@/lib/feedback'
+import { showConfirmDialog, showToast } from '@/lib/feedback'
+import { formatBytes } from '@repo/drive-core/format'
+import { networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
+import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 import {
   ArrowLeft,
   Image as ImageIcon,
@@ -116,7 +119,6 @@ const emit = defineEmits<{
   more: [node: DriveNode]
 }>()
 
-useOverlayLock(computed(() => props.open))
 const chromeVisible = ref(true)
 const downloading = ref(false)
 
@@ -135,7 +137,120 @@ function setVideoViewer(key: string, instance: unknown) {
 const previewKind = computed(() =>
   props.node ? resolvePreviewKind(props.node.name, props.node.mimeType) : 'unsupported',
 )
+const nativeVideoAvailable = supportsNativeVideoPlayer()
+// iOS App 端点击视频直接拉起原生 AVPlayer，不渲染 WebView 预览壳与任何自定义加载器/状态页
+const directNativeVideo = computed(() => nativeVideoAvailable && props.open && Boolean(props.node) && previewKind.value === 'video')
+useOverlayLock(computed(() => props.open && !directNativeVideo.value))
 const isMedia = computed(() => previewKind.value === 'image' || previewKind.value === 'video')
+
+let directNativeSeq = 0
+function resolveDirectVideoMime(name: string, mimeType?: string | null, assetType?: string): string {
+  if (assetType === 'VIDEO_MP4') return 'video/mp4'
+  if (assetType === 'VIDEO_HLS') return 'application/vnd.apple.mpegurl'
+  const clean = mimeType?.split(';')[0]?.trim().toLowerCase()
+  if (clean && clean !== 'application/octet-stream') return clean
+  const ext = name.toLowerCase().split('.').pop() ?? ''
+  if (ext === 'mov') return 'video/quicktime'
+  if (ext === 'mp4' || ext === 'm4v') return 'video/mp4'
+  if (ext === 'webm') return 'video/webm'
+  if (ext === 'mkv') return 'video/x-matroska'
+  return 'video/mp4'
+}
+
+async function launchDirectNativeVideo(node: DriveNode, versionId?: string) {
+  const seq = ++directNativeSeq
+  if (!networkStatus.online) {
+    showToast('当前无网络连接，请检查网络后重试')
+    emit('close')
+    return
+  }
+  if (shouldWarnVideoOnNetwork(networkPrefs, networkStatus)) {
+    try {
+      await showConfirmDialog({
+        title: '当前处于移动网络',
+        message: `该视频大小为 ${formatBytes(node.size)}，继续播放将消耗移动流量。`,
+        confirmButtonText: '继续播放',
+        cancelButtonText: '取消',
+      })
+    } catch {
+      if (seq === directNativeSeq) emit('close')
+      return
+    }
+    if (seq !== directNativeSeq) return
+  }
+  try {
+    const resolvedVersionId = versionId ?? node.currentVersionId ?? undefined
+    const [ticket, saved] = await Promise.all([
+      mobileDriveApi.streamTicket(node.spaceId, node.id, {
+        versionId: resolvedVersionId,
+        assetType: 'ORIGINAL',
+        forceProxy: false,
+        quality: 'AUTO',
+      }),
+      mobileDriveApi.getProgress(node.spaceId, node.id).catch(() => null),
+    ])
+    if (seq !== directNativeSeq) return
+
+    let originalUrl: string | undefined
+    let originalMimeType: string | undefined
+    if (ticket.assetType === 'VIDEO_MP4') {
+      const origTicket = await mobileDriveApi
+        .streamTicket(node.spaceId, node.id, {
+          versionId: resolvedVersionId,
+          assetType: 'ORIGINAL',
+          forceProxy: false,
+          quality: 'ORIGINAL',
+        })
+        .catch(() => null)
+      if (seq !== directNativeSeq) return
+      if (origTicket?.streamUrl && origTicket.streamUrl !== ticket.streamUrl) {
+        originalUrl = origTicket.streamUrl
+        originalMimeType = resolveDirectVideoMime(node.name, node.mimeType, 'ORIGINAL')
+      }
+    }
+
+    const resumePosition =
+      saved && saved.progressType === 'VIDEO' && Number.isFinite(saved.positionValue) && saved.positionValue >= 5
+        ? saved.positionValue
+        : 0
+
+    const result = await openNativeVideoPlayer({
+      url: ticket.streamUrl,
+      mimeType: resolveDirectVideoMime(node.name, node.mimeType, ticket.assetType),
+      resumePosition,
+      playbackRate: 1,
+      originalUrl,
+      originalMimeType,
+    })
+    if (seq !== directNativeSeq) return
+    if (result.currentTime >= 1) {
+      const nextPos = result.ended ? 0 : result.currentTime
+      void mobileDriveApi.saveProgress(node.spaceId, node.id, 'VIDEO', nextPos).catch(() => undefined)
+    }
+    if (result.failed && result.error?.trim()) {
+      showToast(result.error.trim())
+    }
+  } catch (err) {
+    if (seq !== directNativeSeq) return
+    showToast(normalizeErrorMessage(err, '视频加载失败，请检查网络后重试'))
+  } finally {
+    if (seq === directNativeSeq && props.open) {
+      emit('close')
+    }
+  }
+}
+
+watch(
+  () => [directNativeVideo.value, props.node?.spaceId, props.node?.id, props.versionId ?? props.node?.currentVersionId] as const,
+  ([isDirect]) => {
+    if (isDirect && props.node) {
+      void launchDirectNativeVideo(props.node, props.versionId)
+    } else {
+      directNativeSeq += 1
+    }
+  },
+  { immediate: true },
+)
 
 function mediaKindOf(node?: DriveNode | null): 'image' | 'video' | '' {
   if (!node || node.nodeType !== 'FILE') return ''
@@ -662,7 +777,7 @@ async function handleDownload() {
   <Teleport to="body">
     <Transition :name="dismissFinished ? 'media-dismissed' : 'm-fade'">
       <div
-        v-if="props.open && props.node"
+        v-if="props.open && props.node && !directNativeVideo"
         ref="shellRef"
         class="media-preview fixed inset-0 z-50 flex flex-col overflow-hidden"
         :class="[

@@ -4,7 +4,10 @@ export interface NativeVideoPlayOptions {
   url: string
   mimeType?: string
   startPosition?: number
+  resumePosition?: number
   playbackRate?: number
+  originalUrl?: string
+  originalMimeType?: string
 }
 
 export interface NativeVideoPlayResult {

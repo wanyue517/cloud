@@ -418,6 +418,10 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
   } else {
     el.src = ticket.streamUrl
     el.load()
+    // 无需串行干等 loadedmetadata 才开始拉取首段帧：直接触发起播，让浏览器一次 Range 即开始解码
+    if (pendingStartPos <= 0) {
+      playVideoNow()
+    }
   }
   armStallTimeout(seq, 25_000)
 }
@@ -442,10 +446,10 @@ function playVideoNow() {
   const seq = runSeq
   el.muted = false
   el.playbackRate = currentRate.value
-  if (el.readyState < 3 && phase.value !== 'loading') {
+  if (el.readyState < 2 && phase.value !== 'loading') {
     phase.value = 'buffering'
   }
-  if (el.readyState < 3) {
+  if (el.readyState < 2) {
     armStallTimeout(seq, 20_000)
   }
   const promise = el.play()
@@ -454,7 +458,7 @@ function playVideoNow() {
       if (seq !== runSeq || videoRef.value !== el) return
       if (el.paused || phase.value === 'error' || phase.value === 'paused') return
       if (phase.value === 'playing') return
-      if (el.readyState >= 3) {
+      if (el.readyState >= 2) {
         clearWaitingTimer()
         clearStallTimers()
         firstFrame.value = true
@@ -661,7 +665,7 @@ function onVideoLoadedData() {
   if (el.videoWidth > 0 && el.videoHeight > 0) {
     firstFrame.value = true
   }
-  if (phase.value === 'loading' && !el.paused && el.readyState >= 3) {
+  if ((phase.value === 'loading' || phase.value === 'buffering') && !el.paused && el.readyState >= 2) {
     clearWaitingTimer()
     clearStallTimers()
     phase.value = 'playing'
@@ -1031,13 +1035,13 @@ onBeforeUnmount(() => {
         <Play :size="26" class="translate-x-0.5 fill-white" />
       </span>
 
-      <!-- 原生 HTML5 视频画面：preload="metadata" 按需 Range 拉取，零冗余预下载 -->
+      <!-- 原生 HTML5 视频画面：preload="auto" 立即拉取首帧，消除串行二次等待 -->
       <video
         v-if="active && videoMounted"
         ref="videoRef"
         playsinline
         webkit-playsinline="true"
-        preload="metadata"
+        preload="auto"
         disablepictureinpicture
         controlslist="nodownload noplaybackrate noremoteplayback"
         class="viewer-video-element absolute inset-0 z-[2] h-full w-full object-contain transition-opacity duration-150"
