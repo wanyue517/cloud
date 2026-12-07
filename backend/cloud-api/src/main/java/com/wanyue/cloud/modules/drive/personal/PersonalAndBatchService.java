@@ -38,6 +38,8 @@ public class PersonalAndBatchService {
     private final LocalStorage storage;
     private final PasswordEncoder passwordEncoder;
     private final Path workerTmpDir;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.common.security.SensitiveRateLimiter rateLimiter;
 
     public PersonalAndBatchService(
             JdbcTemplate db,
@@ -101,11 +103,23 @@ public class PersonalAndBatchService {
         return new VaultPasswordStatus(true, 0, MAX_VAULT_FAILED_ATTEMPTS, false, null);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BizException.class)
     public VaultPasswordStatus resetVaultPassword(long user, ResetVaultPasswordInput input) {
+        String subject = String.valueOf(user);
+        if (rateLimiter != null) {
+            rateLimiter.checkBlocked("reset_vault_pwd", subject, MAX_VAULT_FAILED_ATTEMPTS,
+                    "登录密码错误次数过多，请 15 分钟后再试");
+        }
         String loginHash = currentLoginPasswordHash(user);
         if (!passwordEncoder.matches(input.loginPassword(), loginHash)) {
+            if (rateLimiter != null) {
+                rateLimiter.checkAndRecord("reset_vault_pwd", subject, MAX_VAULT_FAILED_ATTEMPTS,
+                        VAULT_LOCKOUT_MINUTES * 60, "登录密码错误次数过多，请 15 分钟后再试");
+            }
             throw new BizException(HttpStatus.FORBIDDEN, 403, "登录密码错误，无法重置私密空间密码");
+        }
+        if (rateLimiter != null) {
+            rateLimiter.reset("reset_vault_pwd", subject);
         }
         db.update(
                 "INSERT INTO vault_password_credential(user_id, password_hash, failed_attempts, locked_until) VALUES (?, ?, 0, NULL) "

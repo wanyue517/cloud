@@ -181,11 +181,16 @@ export async function keepSessionAlive(minIntervalMs = 6 * 60 * 60 * 1000): Prom
 }
 
 export async function logout() {
+  const refreshToken = getRefreshToken()
   try {
-    await request.post('/v1/auth/logout')
+    await request.post('/v1/auth/logout', undefined, {
+      headers: refreshToken ? { 'X-Refresh-Token': refreshToken } : undefined,
+      skipRefresh: true,
+      silent: true,
+    })
+  } catch {
+    // 即使网络异常或令牌已过期，也必须清理本地会话状态
   } finally {
-    clearAccessToken()
-    clearRefreshToken()
-    clearSessionState()
+    clearLocalSession()
   }
 }

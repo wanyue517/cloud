@@ -95,6 +95,9 @@ public class PreviewAssetService {
         if (existing.isPresent()) {
             var asset = existing.get();
             if ("READY".equals(asset.status())) {
+                if ("VIDEO_MP4".equals(normalizedType) && findReadyRemoteVideo(versionId).isPresent()) {
+                    return asset;
+                }
                 try {
                     resolveReadyAssetPath(versionId, normalizedType);
                     return asset;
@@ -462,28 +465,37 @@ public class PreviewAssetService {
         } catch (IOException e) {
             throw new IOException("FFmpeg 未安装或不可执行 (" + ffmpegBin + ")，请安装 FFmpeg 后重试");
         }
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        Thread drainer = new Thread(() -> {
-            try (InputStream in = process.getInputStream()) {
-                output.write(in.readNBytes(16 * 1024));
-                in.transferTo(OutputStream.nullOutputStream());
-            } catch (IOException ignored) {}
-        });
-        drainer.start();
-        boolean finished = process.waitFor(Math.max(5, videoTranscodeTimeoutSeconds), TimeUnit.SECONDS);
-        if (!finished) {
-            process.destroyForcibly();
-            Files.deleteIfExists(temp);
-            throw new IOException("FFmpeg 视频转码超时（超过 " + videoTranscodeTimeoutSeconds + " 秒）");
+        boolean moved = false;
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            Thread drainer = new Thread(() -> {
+                try (InputStream in = process.getInputStream()) {
+                    output.write(in.readNBytes(16 * 1024));
+                    in.transferTo(OutputStream.nullOutputStream());
+                } catch (IOException ignored) {}
+            });
+            drainer.start();
+            boolean finished = process.waitFor(Math.max(5, videoTranscodeTimeoutSeconds), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                throw new IOException("FFmpeg 视频转码超时（超过 " + videoTranscodeTimeoutSeconds + " 秒）");
+            }
+            drainer.join(2000);
+            if (process.exitValue() != 0 || !Files.isRegularFile(temp)) {
+                org.slf4j.LoggerFactory.getLogger(PreviewAssetService.class).warn("FFmpeg failed for version {} ({}): {}", versionId, assetType, output.toString(StandardCharsets.UTF_8));
+                throw new IOException("FFmpeg 转码失败，退出码: " + process.exitValue());
+            }
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
+            markReady(assetId, key, "video/mp4", Files.size(target));
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+            if (!moved) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) {}
+            }
         }
-        drainer.join(2000);
-        if (process.exitValue() != 0 || !Files.isRegularFile(temp)) {
-            Files.deleteIfExists(temp);
-            org.slf4j.LoggerFactory.getLogger(PreviewAssetService.class).warn("FFmpeg failed for version {} ({}): {}", versionId, assetType, output.toString(StandardCharsets.UTF_8));
-            throw new IOException("FFmpeg 转码失败，退出码: " + process.exitValue());
-        }
-        Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        markReady(assetId, key, "video/mp4", Files.size(target));
     }
 
     static List<String> compatibilityArguments(VideoProbe probe) {
@@ -524,7 +536,7 @@ public class PreviewAssetService {
 
     private void markReady(String assetId, String storageKey, String mimeType, long sizeBytes) {
         db.update(
-                "UPDATE preview_asset SET status='READY', storage_key=?, mime_type=?, size_bytes=?, error_message=NULL, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                "UPDATE preview_asset SET status='READY', storage_profile_id=NULL, storage_key=?, mime_type=?, size_bytes=?, error_message=NULL, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
                 storageKey, mimeType, sizeBytes, Long.parseLong(assetId));
     }
 

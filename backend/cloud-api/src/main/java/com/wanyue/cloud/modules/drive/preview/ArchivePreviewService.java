@@ -130,9 +130,11 @@ public class ArchivePreviewService {
     }
 
     private ArchiveListing listZip(SeekableByteChannel channel) throws IOException {
+        acquireExtractSlot();
         List<ArchiveEntry> entries = new ArrayList<>();
         boolean truncated = false;
         int total = 0;
+        int maxScan = Math.max(maxEntries * 10, 50_000);
         try (ZipFile zip = openZip(channel)) {
             Enumeration<ZipArchiveEntry> en = zip.getEntries();
             while (en.hasMoreElements()) {
@@ -142,6 +144,7 @@ public class ArchivePreviewService {
                 total++;
                 if (entries.size() >= maxEntries) {
                     truncated = true;
+                    if (total >= maxScan) break;
                     continue;
                 }
                 entries.add(new ArchiveEntry(
@@ -152,6 +155,8 @@ public class ArchivePreviewService {
                         Math.max(0L, e.getCompressedSize()),
                         e.getTime() > 0 ? Instant.ofEpochMilli(e.getTime()).toString() : ""));
             }
+        } finally {
+            extractSlots.release();
         }
         return new ArchiveListing("ZIP", total, truncated, entries);
     }
@@ -160,6 +165,7 @@ public class ArchivePreviewService {
     private final java.util.concurrent.Semaphore extractSlots = new java.util.concurrent.Semaphore(4);
 
     private ArchiveListing listTar(InputStream rawStream, boolean gzip) throws IOException {
+        acquireExtractSlot();
         List<ArchiveEntry> entries = new ArrayList<>();
         boolean truncated = false;
         int total = 0;
@@ -183,6 +189,8 @@ public class ArchivePreviewService {
                         Math.max(0L, e.getSize()),
                         e.getLastModifiedDate() != null ? e.getLastModifiedDate().toInstant().toString() : ""));
             }
+        } finally {
+            extractSlots.release();
         }
         return new ArchiveListing(gzip ? "TAR.GZ" : "TAR", total, truncated, entries);
     }
@@ -204,7 +212,7 @@ public class ArchivePreviewService {
                         throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "该文件存在安全风险，暂不支持在线解压");
                     }
                     try (InputStream in = zip.getInputStream(e)) {
-                        return new ExtractedEntry(extractBaseName(safe), readBounded(in, maxExtractBytes));
+                        return new ExtractedEntry(extractBaseName(safe), readBounded(in, maxExtractBytes, e.getCompressedSize(), maxCompressionRatio));
                     }
                 }
             }
@@ -279,6 +287,10 @@ public class ArchivePreviewService {
     }
 
     private static byte[] readBounded(InputStream in, long maxBytes) throws IOException {
+        return readBounded(in, maxBytes, -1L, 0.0);
+    }
+
+    private static byte[] readBounded(InputStream in, long maxBytes, long compressedSize, double maxRatio) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         long total = 0;
@@ -287,6 +299,10 @@ public class ArchivePreviewService {
             total += n;
             if (total > maxBytes) {
                 throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "解压输出超出安全大小上限");
+            }
+            if (compressedSize > 0 && maxRatio > 0 && total > 1024L * 1024L
+                    && ((double) total / (double) compressedSize) > maxRatio) {
+                throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "该文件存在安全风险，暂不支持在线解压");
             }
             out.write(buf, 0, n);
         }

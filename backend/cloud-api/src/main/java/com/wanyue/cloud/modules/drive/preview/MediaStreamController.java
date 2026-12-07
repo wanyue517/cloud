@@ -77,10 +77,23 @@ public class MediaStreamController {
         String fileName;
         String mimeType;
         if ("VIDEO_MP4".equalsIgnoreCase(claims.assetType()) || "LIVE_PHOTO_MP4".equalsIgnoreCase(claims.assetType())) {
-            if ("LIVE_PHOTO_MP4".equalsIgnoreCase(claims.assetType())) livePhotos.validateTicketSources(claims.spaceId(), claims.nodeId(), claims.versionId());
-            path = assetService.resolveReadyAssetPath(claims.versionId(), claims.assetType().toUpperCase(Locale.ROOT));
-            fileName = path.getFileName().toString();
-            mimeType = "video/mp4";
+            if ("LIVE_PHOTO_MP4".equalsIgnoreCase(claims.assetType())) {
+                livePhotos.validateTicketSources(claims.spaceId(), claims.nodeId(), claims.versionId());
+            }
+            var remotePreview = "VIDEO_MP4".equalsIgnoreCase(claims.assetType())
+                    ? assetService.findReadyRemoteVideo(claims.versionId())
+                    : java.util.Optional.<PreviewAssetService.RemotePreviewRef>empty();
+            if (remotePreview.isPresent()) {
+                var ref = remotePreview.get();
+                fileName = claims.versionId() + ".mp4";
+                mimeType = "video/mp4";
+                source = new DriveModels.MediaSource(
+                        claims.versionId(), ref.profileId(), ref.storageKey(), ref.sizeBytes(), fileName, mimeType, "");
+            } else {
+                path = assetService.resolveReadyAssetPath(claims.versionId(), claims.assetType().toUpperCase(Locale.ROOT));
+                fileName = path.getFileName().toString();
+                mimeType = "video/mp4";
+            }
         } else {
             source = drive.mediaSourceByVerifiedTicket(claims.spaceId(), claims.nodeId(), claims.versionId());
             fileName = source.name();

@@ -278,9 +278,9 @@ public class PreviewController {
                 ? storage.playbackPolicy(source.profileId())
                 : new StorageRouterService.PlaybackPolicy("PROXY", "");
         String policy = playbackPolicy.mode();
-        boolean directAllowed = "DIRECT".equals(policy) || "AUTO".equals(policy);
+        // 私密空间/隐藏视频强制走受控 PROXY，确保锁库、删档或禁用账号后立即失效，不签发 30 分钟不可撤销直连 URL
+        boolean directAllowed = privateSessionId == null && ("DIRECT".equals(policy) || "AUTO".equals(policy));
         // 优先返回 R2/S3 上的轻量 faststart 预览副本（零服务器带宽、秒开），除非用户显式选择「原画」
-        // 远程对象存储（R2/OSS/COS/S3）始终直连源站（私密空间通过身份鉴权后同样直连，避免被服务器带宽卡死）。
         if (video && !preferOriginal && !forceProxy && directAllowed
                 && ("ORIGINAL".equals(normalizedAsset) || "VIDEO_MP4".equals(normalizedAsset))) {
             var remotePreview = assetService.findReadyRemoteVideo(resolvedVersion);

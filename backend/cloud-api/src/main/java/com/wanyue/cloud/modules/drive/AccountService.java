@@ -62,6 +62,7 @@ public class AccountService {
             throw new BizException(HttpStatus.BAD_REQUEST, 400, "当前账号未设置登录密码");
         }
         String hash = String.valueOf(rows.get(0).get("password_hash"));
+        rateLimiter.checkBlocked("verify_pwd", String.valueOf(uid), 10, "密码错误次数过多，请 10 分钟后再试");
         if (!passwordEncoder.matches(password, hash)) {
             rateLimiter.checkAndRecord("verify_pwd", String.valueOf(uid), 10, 600, "密码错误次数过多，请 10 分钟后再试");
             throw new BizException(HttpStatus.FORBIDDEN, 403, "密码错误，请重新输入");
@@ -78,6 +79,7 @@ public class AccountService {
             throw new BizException(HttpStatus.BAD_REQUEST, 400, "当前账号未设置登录密码");
         }
         String hash = String.valueOf(rows.get(0).get("password_hash"));
+        rateLimiter.checkBlocked("change_pwd", String.valueOf(uid), 10, "原密码错误次数过多，请 10 分钟后再试");
         if (!passwordEncoder.matches(currentPassword, hash)) {
             rateLimiter.checkAndRecord("change_pwd", String.valueOf(uid), 10, 600, "原密码错误次数过多，请 10 分钟后再试");
             throw new BizException(HttpStatus.FORBIDDEN, 403, "原密码错误");

@@ -362,7 +362,8 @@ onMounted(() => { void load() })
 
 async function runStorageGc(dryRun: boolean) {
   if (gcBusy.value) return
-  const grace = Math.max(0, Math.min(10080, Number(gcGraceMinutes.value) || 60))
+  const parsedGrace = Number(gcGraceMinutes.value)
+  const grace = Math.max(0, Math.min(10080, Number.isFinite(parsedGrace) ? parsedGrace : 60))
   if (!dryRun) {
     const ok = await confirm({
       title: '执行物理孤儿对象回收',

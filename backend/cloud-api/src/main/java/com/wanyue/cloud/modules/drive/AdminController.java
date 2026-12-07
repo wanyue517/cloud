@@ -45,8 +45,11 @@ public class AdminController {
 
     private void audit(Authentication auth, String action, String targetType, String targetId, String detail) {
         if (auditService == null) return;
-        Long uid = com.wanyue.cloud.common.security.SecurityContextUtil.currentUserId(auth);
-        auditService.record(uid, action, targetType, targetId, detail);
+        Authentication effective = auth != null ? auth
+                : org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (effective != null && effective.getPrincipal() instanceof com.wanyue.cloud.common.security.UserIdPrincipal principal) {
+            auditService.record(principal.userId(), action, targetType, targetId, detail);
+        }
     }
 
     private void evictStorageProfileCache() {

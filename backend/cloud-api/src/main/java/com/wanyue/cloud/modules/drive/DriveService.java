@@ -1348,13 +1348,39 @@ public class DriveService {
                 "SELECT id FROM file_version WHERE file_id=? ORDER BY version_number DESC", Long.class, fileId);
         if (allIds.size() <= limit) return;
         List<Long> pruned = new ArrayList<>();
+        Set<Long> candidateComponents = new LinkedHashSet<>();
         for (int i = limit; i < allIds.size(); i++) {
             long vid = allIds.get(i);
             if (vid != keepVersionId) {
+                for (var pair : db.queryForList(
+                        "SELECT video_node_id, poster_node_id FROM live_photo_pair WHERE photo_version_id=?", vid)) {
+                    if (pair.get("video_node_id") != null) candidateComponents.add(((Number) pair.get("video_node_id")).longValue());
+                    if (pair.get("poster_node_id") != null) candidateComponents.add(((Number) pair.get("poster_node_id")).longValue());
+                }
                 db.update("DELETE FROM preview_asset WHERE version_id=?", vid);
                 db.update("DELETE FROM live_photo_pair WHERE photo_version_id=?", vid);
                 db.update("DELETE FROM file_version WHERE id=?", vid);
                 pruned.add(vid);
+            }
+        }
+        if (!candidateComponents.isEmpty()) {
+            var spaceRows = db.queryForList("SELECT space_id FROM file_node WHERE id=?", fileId);
+            if (!spaceRows.isEmpty()) {
+                long spaceId = ((Number) spaceRows.get(0).get("space_id")).longValue();
+                for (long compId : candidateComponents) {
+                    Long refs = db.queryForObject(
+                            "SELECT COUNT(*) FROM live_photo_pair WHERE video_node_id=? OR poster_node_id=?",
+                            Long.class, compId, compId);
+                    if (refs == null || refs == 0) {
+                        Long owned = db.queryForObject(
+                                "SELECT COUNT(*) FROM file_node WHERE id=? AND space_id=? AND live_photo_owner_id=?",
+                                Long.class, compId, spaceId, fileId);
+                        if (owned != null && owned > 0) {
+                            purgeNodeMetadata(spaceId, compId);
+                            db.update("DELETE FROM file_node WHERE id=? AND space_id=? AND live_photo_owner_id=?", compId, spaceId, fileId);
+                        }
+                    }
+                }
             }
         }
         cancelVideoStreamingAfterCommit(pruned);

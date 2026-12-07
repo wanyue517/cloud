@@ -304,8 +304,9 @@ async function loadPrivateOverview() {
     privateSpaces.value = res.spaces
     privateItems.value = res.items
     vaultUnlocked.value = true
-    if (!createPrivateSpaceId.value && res.spaces.length) {
-      createPrivateSpaceId.value = res.spaces[0]!.id
+    const enabledSpaces = res.spaces.filter(s => s.privateEnabled)
+    if ((!createPrivateSpaceId.value || !enabledSpaces.some(s => s.id === createPrivateSpaceId.value)) && enabledSpaces.length) {
+      createPrivateSpaceId.value = enabledSpaces[0]!.id
     }
   } catch (e) {
     if (e instanceof RequestError && e.httpStatus === 423) {
@@ -487,9 +488,10 @@ async function onPrivateFileSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
+  const enabledPrivateSpaces = privateSpaces.value.filter(s => s.privateEnabled)
   const privateTarget =
-    privateSpaces.value.find(s => s.id === createPrivateSpaceId.value)?.id
-    || privateSpaces.value[0]?.id
+    enabledPrivateSpaces.find(s => s.id === createPrivateSpaceId.value)?.id
+    || enabledPrivateSpaces[0]?.id
   if (!files.length) return
   if (!privateTarget) {
     const msg = '请先创建一个私密空间，再向私密空间上传文件'

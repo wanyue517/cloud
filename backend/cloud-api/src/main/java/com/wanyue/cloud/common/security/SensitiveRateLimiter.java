@@ -23,12 +23,35 @@ public class SensitiveRateLimiter {
         this.redis = redis;
     }
 
+    public void checkBlocked(String scope, String subjectKey, int maxAttempts, String errorMessage) {
+        String key = "cloud:rl:" + scope + ":" + subjectKey;
+        long current = currentCount(key);
+        if (current >= maxAttempts) {
+            throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, errorMessage);
+        }
+    }
+
     public void checkAndRecord(String scope, String subjectKey, int maxAttempts, int windowSeconds, String errorMessage) {
         String key = "cloud:rl:" + scope + ":" + subjectKey;
         long count = increment(key, windowSeconds);
         if (count > maxAttempts) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, errorMessage);
         }
+    }
+
+    private long currentCount(String key) {
+        try {
+            String raw = redis.opsForValue().get(key);
+            if (raw != null && !raw.isBlank()) {
+                return Long.parseLong(raw);
+            }
+        } catch (Exception ignored) {
+        }
+        LocalWindow existing = localWindows.get(key);
+        if (existing == null || existing.resetAtMs() <= System.currentTimeMillis()) {
+            return 0L;
+        }
+        return existing.count();
     }
 
     public void reset(String scope, String subjectKey) {

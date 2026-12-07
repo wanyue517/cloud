@@ -47,11 +47,13 @@ public class AccountController {
         if (!"Cloudlane".equals(requestedWith)) throw new BizException(HttpStatus.FORBIDDEN, 403, "请求来源无效");
         boolean mobileApp = WebSessionService.isMobileAppClient(clientType);
         String bodyToken = body != null && body.get("refreshToken") instanceof String s ? s : null;
+        // Never allow a forged X-Client-Type: IOS/ANDROID header to read the browser's HttpOnly cookie
+        // and exfiltrate the rotated refresh token in plaintext JSON.
         String effectiveToken = mobileApp
-                ? firstNonBlank(headerToken, bodyToken, cookieToken)
+                ? firstNonBlank(headerToken, bodyToken)
                 : firstNonBlank(cookieToken, headerToken, bodyToken);
         var refreshed = sessions.refresh(effectiveToken);
-        if (mobileApp) {
+        if (mobileApp && WebSessionService.isMobileAppClient(refreshed.clientType())) {
             return R.ok(Map.of(
                     "accessToken", refreshed.accessToken(),
                     "expiresIn", refreshed.expiresIn(),

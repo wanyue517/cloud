@@ -122,13 +122,12 @@ interface GcPayload {
 
 interface AuditLogItem {
   id: string
-  adminUserId?: string | null
-  adminName?: string
+  actorUserId?: string | null
+  actorName?: string | null
   action: string
   targetType: string
   targetId?: string | null
-  detail?: string | null
-  ipAddress?: string | null
+  summary?: string | null
   traceId?: string | null
   createdAt: string
 }
@@ -807,7 +806,7 @@ watch(
                 <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[130px]">操作人</th>
                 <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[180px]">动作 / 目标</th>
                 <th class="px-4 py-2.5 font-medium whitespace-nowrap">操作详情</th>
-                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[130px]">来源 IP</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[150px]">追踪号</th>
               </tr>
             </thead>
             <tbody>
@@ -817,16 +816,16 @@ watch(
               <tr v-for="item in auditLogs?.items || []" :key="item.id" class="border-t border-border hover:bg-muted/20">
                 <td class="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap tabular-nums">{{ formatDateTime(item.createdAt) }}</td>
                 <td class="px-4 py-2.5 text-xs font-medium whitespace-nowrap">
-                  {{ item.adminName || (item.adminUserId ? `#${item.adminUserId}` : '系统管理员') }}
+                  {{ item.actorName || (item.actorUserId ? `#${item.actorUserId}` : '系统管理员') }}
                 </td>
                 <td class="px-4 py-2.5 whitespace-nowrap">
                   <span class="px-2 py-0.5 rounded bg-muted font-mono text-[11px]">{{ item.action }}</span>
                   <span class="ml-1.5 text-xs text-muted-foreground">{{ item.targetType }}</span>
                 </td>
                 <td class="px-4 py-2.5 text-xs text-foreground max-w-[360px]">
-                  <span class="block truncate" :title="item.detail || ''">{{ item.detail || '—' }}</span>
+                  <span class="block truncate" :title="item.summary || ''">{{ item.summary || '—' }}</span>
                 </td>
-                <td class="px-4 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">{{ item.ipAddress || '—' }}</td>
+                <td class="px-4 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">{{ item.traceId || '—' }}</td>
               </tr>
             </tbody>
           </table>

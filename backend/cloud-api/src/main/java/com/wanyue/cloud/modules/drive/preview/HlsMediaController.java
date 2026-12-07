@@ -26,7 +26,8 @@ public class HlsMediaController {
 
     @RequestMapping(value = "/hls", method = {RequestMethod.GET, RequestMethod.HEAD})
     public ResponseEntity<?> hls(@RequestParam String ticket, @RequestParam String file,
-            @RequestHeader(required = false) HttpHeaders requestHeaders) throws IOException {
+            @RequestHeader(required = false) HttpHeaders requestHeaders,
+            jakarta.servlet.http.HttpServletRequest request) throws IOException {
         JwtTokenProvider.MediaStreamTicket claims;
         try {
             claims = jwt.verifyMediaStreamTicket(ticket);
@@ -78,21 +79,19 @@ public class HlsMediaController {
                         .header(HttpHeaders.CONTENT_RANGE, "bytes */" + length).build();
             }
             long slice = end - start + 1;
-            var channel = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ);
-            channel.position(start);
-            var bounded = new java.io.FilterInputStream(java.nio.channels.Channels.newInputStream(channel)) {
-                long remaining = slice;
-                @Override public int read() throws IOException {
-                    if (remaining <= 0) return -1;
-                    int b = super.read();
-                    if (b >= 0) remaining--;
-                    return b;
-                }
-                @Override public int read(byte[] b, int off, int len) throws IOException {
-                    if (remaining <= 0) return -1;
-                    int n = super.read(b, off, (int) Math.min(len, remaining));
-                    if (n > 0) remaining -= n;
-                    return n;
+            boolean head = request != null && "HEAD".equalsIgnoreCase(request.getMethod());
+            org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody body = head ? null : out -> {
+                try (var channel = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ)) {
+                    channel.position(start);
+                    byte[] buffer = new byte[64 * 1024];
+                    long remaining = slice;
+                    while (remaining > 0) {
+                        int toRead = (int) Math.min(buffer.length, remaining);
+                        int read = channel.read(java.nio.ByteBuffer.wrap(buffer, 0, toRead));
+                        if (read < 0) break;
+                        out.write(buffer, 0, read);
+                        remaining -= read;
+                    }
                 }
             };
             return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
@@ -102,12 +101,13 @@ public class HlsMediaController {
                     .header("X-Content-Type-Options", "nosniff")
                     .contentType(mediaType)
                     .contentLength(slice)
-                    .body(new org.springframework.core.io.InputStreamResource(bounded));
+                    .body(body);
         }
+        boolean head = request != null && "HEAD".equalsIgnoreCase(request.getMethod());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                 .contentType(mediaType)
                 .contentLength(length)
-                .header("X-Content-Type-Options", "nosniff").body(new FileSystemResource(path));
+                .header("X-Content-Type-Options", "nosniff").body(head ? null : new FileSystemResource(path));
     }
 }

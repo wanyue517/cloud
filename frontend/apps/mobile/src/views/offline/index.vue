@@ -86,7 +86,9 @@ async function openOfflineEntry(entry: OfflineEntry) {
   if (networkStatus.online) {
     try { await mobileDriveApi.versions(entry.spaceId, entry.nodeId, true) }
     catch (err) {
-      const status = (err as { status?: number; response?: { status?: number } })?.response?.status ?? (err as { status?: number })?.status
+      const status = (err as { httpStatus?: number; status?: number; response?: { status?: number } })?.httpStatus
+        ?? (err as { response?: { status?: number } })?.response?.status
+        ?? (err as { status?: number })?.status
       if ([403, 404, 423].includes(status ?? 0)) { await removeOfflineFile(entry.nodeId); entries.value = listOfflineEntries(); showToast('云端文件已失效或转为私密，已清理本地副本') }
       else showToast('无法验证云端权限，请重试或在离线状态下查看已保存文件')
       return
@@ -119,7 +121,9 @@ async function handleCheckUpdates() {
         const versions = await mobileDriveApi.versions(entry.spaceId, entry.nodeId, true)
         remoteState[entry.nodeId] = { revision: versions.length || entry.revision }
       } catch (err) {
-        const status = (err as { response?: { status?: number }; status?: number })?.response?.status ?? (err as { status?: number })?.status
+        const status = (err as { httpStatus?: number; response?: { status?: number }; status?: number })?.httpStatus
+          ?? (err as { response?: { status?: number } })?.response?.status
+          ?? (err as { status?: number })?.status
         if (status === 404 || status === 403 || status === 423) {
           remoteState[entry.nodeId] = null
         }

@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { pageScrollMemory, resetCurrentPageScroll } from '@/lib/page-scroll'
 import { triggerBlobDownload } from '@/lib/file-actions'
 import { enqueueNativeDownload } from '@/stores/downloads'
-import { isNativeApp } from '@/native'
+import { supportsSaveToPhotos } from '@/native/download'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
@@ -161,7 +161,9 @@ async function handleBatchSaveToPhotos() {
   const chosen = items.value.filter(i => selectedIds.value.has(i.id))
   if (chosen.length === 0) return
   for (const item of chosen) {
-    enqueueNativeDownload(nodeForItem(item), undefined, 'photos')
+    void enqueueNativeDownload(nodeForItem(item), undefined, 'photos').catch((err) => {
+      showToast(normalizeErrorMessage(err, `保存 ${item.name} 到相册失败`))
+    })
   }
   showToast(`已添加 ${chosen.length} 项到下载队列并保存到相册`)
   exitSelectMode()
@@ -377,7 +379,7 @@ onMounted(() => {
       <span class="text-xs font-medium text-foreground">已选 {{ selectedIds.size }} 项</span>
       <div class="flex items-center gap-2">
         <button
-          v-if="isNativeApp()"
+          v-if="supportsSaveToPhotos()"
           type="button"
           class="inline-flex items-center gap-1 rounded-full bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
           :disabled="selectedIds.size === 0 || busyAction"

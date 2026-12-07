@@ -161,12 +161,13 @@ public class ThumbnailService {
             try {
                 videoWorkers.execute(() -> {
                     try {
-                        if (getOrGenerateVideo(versionId, fileName, input, width).isEmpty())
+                        if (getOrGenerateVideo(versionId, fileName, input, width).isEmpty()) {
                             if (videoCooldown.size() > 500) {
                                 long nowNano = System.nanoTime();
                                 videoCooldown.entrySet().removeIf(e -> e.getValue() <= nowNano);
                             }
                             videoCooldown.put(cached, System.nanoTime() + TimeUnit.SECONDS.toNanos(15));
+                        }
                     } finally { pendingVideo.remove(cached); }
                 });
             } catch (java.util.concurrent.RejectedExecutionException busy) {
@@ -385,10 +386,10 @@ public class ThumbnailService {
                 }
             }
             if (decoded == null) return Optional.empty();
-            BufferedImage img = ImageIO.read(decoded.toFile());
+            int orientation = jpegOrientation(decoded);
+            BufferedImage img = readSampledFile(decoded, maxWidth, orientation);
             if (img == null) return Optional.empty();
             try {
-                int orientation = jpegOrientation(decoded);
                 BufferedImage oriented = orientJpeg(img, orientation);
                 try {
                     return writeScaledJpeg(oriented, target, maxWidth);
@@ -420,11 +421,11 @@ public class ThumbnailService {
             Path tmp = Files.createTempFile(thumbDir, "raw-jpeg-", ".tmp.jpg");
             try {
                 Files.write(tmp, bestJpeg);
-                BufferedImage img = ImageIO.read(tmp.toFile());
+                int orientation = jpegOrientation(tmp);
+                if (orientation == 1) orientation = jpegOrientation(src);
+                BufferedImage img = readSampledFile(tmp, maxWidth, orientation);
                 if (img == null) return Optional.empty();
                 try {
-                    int orientation = jpegOrientation(tmp);
-                    if (orientation == 1) orientation = jpegOrientation(src);
                     BufferedImage oriented = orientJpeg(img, orientation);
                     try {
                         return writeScaledJpeg(oriented, target, maxWidth);
@@ -439,6 +440,21 @@ public class ThumbnailService {
             }
         } catch (Exception ignored) {
             return Optional.empty();
+        }
+    }
+
+    private BufferedImage readSampledFile(Path imageFile, int maxWidth, int orientation) throws IOException {
+        try (ImageInputStream input = ImageIO.createImageInputStream(imageFile.toFile())) {
+            if (input == null) return null;
+            java.util.Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) return null;
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                return readSampledImage(reader, maxWidth, orientation);
+            } finally {
+                reader.dispose();
+            }
         }
     }
 
@@ -779,7 +795,11 @@ public class ThumbnailService {
                 double pw = Math.max(1.0, pageSize.getWidth());
                 double ph = Math.max(1.0, pageSize.getHeight());
                 double scale = maxWidth / pw;
-                int w = Math.max(1, maxWidth);
+                int maxH = Math.max(maxWidth, maxWidth * 2);
+                if (ph * scale > maxH) {
+                    scale = maxH / ph;
+                }
+                int w = Math.max(1, (int) Math.round(pw * scale));
                 int h = Math.max(1, (int) Math.round(ph * scale));
                 BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
                 Graphics2D g = img.createGraphics();

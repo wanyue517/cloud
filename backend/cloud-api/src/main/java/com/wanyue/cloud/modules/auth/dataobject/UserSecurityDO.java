@@ -1,5 +1,6 @@
 package com.wanyue.cloud.modules.auth.dataobject;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.wanyue.cloud.common.domain.BaseDO;
@@ -22,7 +23,7 @@ public class UserSecurityDO extends BaseDO {
     @TableField("failed_login_count")
     private Integer failedLoginCount;
     /** 临时登录锁定截止时间（UTC） */
-    @TableField("locked_until")
+    @TableField(value = "locked_until", updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime lockedUntil;
     /** 是否允许密码登录：0否，1是 */
     @TableField("password_login_enabled")
