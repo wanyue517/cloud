@@ -2064,18 +2064,33 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         return status == .authorized || status == .limited
     }
 
-    private func isCharging() -> Bool {
-        var charging = false
-        let group = DispatchGroup()
-        group.enter()
+    private var cachedIsCharging: Bool = false
+    private var assetBackoffUntil: [String: TimeInterval] = [:]
+    private var batteryObserverInstalled: Bool = false
+
+    private func ensureBatteryMonitoringOnMain() {
         DispatchQueue.main.async {
-            UIDevice.current.isBatteryMonitoringEnabled = true
-            let state = UIDevice.current.batteryState
-            charging = (state == .charging || state == .full)
-            group.leave()
+            if !self.batteryObserverInstalled {
+                self.batteryObserverInstalled = true
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                NotificationCenter.default.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                    let st = UIDevice.current.batteryState
+                    self?.workQueue.async {
+                        self?.cachedIsCharging = (st == .charging || st == .full)
+                    }
+                }
+            }
+            let st = UIDevice.current.batteryState
+            self.workQueue.async {
+                self.cachedIsCharging = (st == .charging || st == .full)
+            }
         }
-        group.wait()
-        return charging
+    }
+
+    private func isCharging() -> Bool {
+        // 严禁在 workQueue 上同步等待主线程，避免与 drainCompleted 发生 AB-BA 死锁
+        ensureBatteryMonitoringOnMain()
+        return cachedIsCharging
     }
 
     private func checkNetwork(wifiOnly: Bool, completion: @escaping (Bool) -> Void) {
@@ -2100,8 +2115,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             lock.unlock()
             guard !already else { return }
             monitor.cancel()
-            // Fallback to URLRequest.allowsCellularAccess enforcement.
-            completion(true)
+            // 仅 Wi-Fi 模式下探测超时时保守拒绝，避免蜂窝网络偷跑 iCloud 流量
+            completion(!wifiOnly)
         }
     }
 
@@ -2167,8 +2182,12 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             } catch {
                 self.workQueue.async {
                     self.isDispatching = false
+                    // 对单张失败资产加入 1 小时退避，避免坏图或超限视频永久卡死后续上万张照片
+                    self.assetBackoffUntil[key] = Date().timeIntervalSince1970 + 3600
                     self.consecutiveFailures += 1
-                    if self.consecutiveFailures < 3 && !self.isAppActive {
+                    let msg = error.localizedDescription
+                    let isQuotaError = msg.contains("413") || msg.contains("容量不足") || msg.contains("超出")
+                    if !isQuotaError && self.consecutiveFailures < 3 && !self.isAppActive {
                         self.startNextAsset(config: config, uploadedInRun: uploadedInRun)
                     } else {
                         if uploadedInRun > 0 { self.notifyCompleted(config: config, count: uploadedInRun) }
@@ -2189,8 +2208,10 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             for k in completed.completedKeys { ledger.insert(k) }
             for k in completed.skippedKeys { ledger.insert("skip:" + k) }
         }
+        let nowTs = Date().timeIntervalSince1970
         let isSkipped = { (key: String) -> Bool in
-            ledger.contains(key) || (config.conflictPolicy == "SKIP" && ledger.contains("skip:" + key))
+            if let until = self.assetBackoffUntil[key], until > nowTs { return true }
+            return ledger.contains(key) || (config.conflictPolicy == "SKIP" && ledger.contains("skip:" + key))
         }
 
         let options = PHFetchOptions()
@@ -2666,13 +2687,22 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
             let ok = error == nil && (200..<300).contains(code)
             guard ok else {
-                let failedUploadId = state.uploadId
-                self.cancelRemoteUpload(uploadId: failedUploadId, config: config)
-                self.cleanupSessionDir(state.sessionDir)
-                self.clearPendingUpload()
                 self.consecutiveFailures += 1
-                if !self.isAppActive && self.consecutiveFailures < 3 && self.canRun(config) {
-                    self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+                // 瞬时网络抖动（无 HTTP 响应码或 5xx）保留 pendingUpload 以便下次唤醒断点续传；仅 4xx 客户端硬错才取消远端会话
+                let isHardClientError = (400..<500).contains(code) && code != 401 && code != 403 && code != 408 && code != 429
+                if isHardClientError {
+                    let failedUploadId = state.uploadId
+                    self.cancelRemoteUpload(uploadId: failedUploadId, config: config)
+                    self.cleanupSessionDir(state.sessionDir)
+                    self.clearPendingUpload()
+                    self.assetBackoffUntil[state.assetKey] = Date().timeIntervalSince1970 + 3600
+                }
+                if code != 413 && !self.isAppActive && self.consecutiveFailures < 3 && self.canRun(config) {
+                    if isHardClientError {
+                        self.startNextAsset(config: config, uploadedInRun: state.uploadedInRun)
+                    } else {
+                        self.finishBGTask(success: false)
+                    }
                 } else {
                     if state.uploadedInRun > 0 { self.notifyCompleted(config: config, count: state.uploadedInRun) }
                     self.finishBGTask(success: false)
@@ -3324,7 +3354,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                     chunkSize: 0,
                     chunkCount: 0,
                     nextChunkIndex: 0,
-                    sha256: nil,
+                    sha256: sha256,
                     conflictPolicy: nil,
                     attempts: 0,
                     createdAt: Date().timeIntervalSince1970

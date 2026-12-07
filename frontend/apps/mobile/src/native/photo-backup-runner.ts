@@ -300,6 +300,8 @@ export function startPhotoBackupRunner() {
     if (value) {
       void mergeNativeBackgroundCompletions().then(() => runPhotoBackup())
     } else {
+      // 切后台瞬间先终止前台 JS 引擎，避免与原生后台引擎并发重复上传同一资产
+      controller?.abort()
       void syncNativeBackupSettings(true)
     }
   })

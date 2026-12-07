@@ -103,6 +103,8 @@ export function clearPrivateSpaceToken(spaceId?: string) {
   if (spaceId) {
     const session = scopes.get(spaceId)
     if (session) remove(session, 'lock')
+    // 同步清理全局 vault 令牌，避免锁定私密空间后仍自动回退到全局令牌产生“假锁定”
+    if (vault) remove(vault, 'lock')
     broadcastLock(spaceId)
   } else {
     clearTimeout(vault?.timer)

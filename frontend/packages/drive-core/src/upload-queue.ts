@@ -190,7 +190,12 @@ export function createUploadQueue(
     }
   }
 
+  let runSeq = 0
+  const runTokens = new Map<string, number>()
+
   function runOne(next: UploadQueueItem) {
+    const token = ++runSeq
+    runTokens.set(next.id, token)
     activeCount++
     const ctrl = new AbortController()
     controllers.set(next.id, ctrl)
@@ -204,6 +209,7 @@ export function createUploadQueue(
     notify()
 
     void executor(next, (percent, message) => {
+      if (runTokens.get(next.id) !== token) return
       next.percent = percent
       if (message !== undefined) next.message = message
       const totalBytes = next.file?.size || 0
@@ -220,6 +226,7 @@ export function createUploadQueue(
       notifyProgressThrottled()
     }, ctrl.signal)
       .then(() => {
+        if (runTokens.get(next.id) !== token) return
         if (next.status === 'uploading') {
           next.percent = 100
           next.status = 'completed'
@@ -230,6 +237,7 @@ export function createUploadQueue(
         }
       })
       .catch(err => {
+        if (runTokens.get(next.id) !== token) return
         next.speedBps = 0
         next.etaSeconds = null
         const currentStatus = next.status as UploadTaskStatus
@@ -244,8 +252,11 @@ export function createUploadQueue(
         }
       })
       .finally(() => {
-        controllers.delete(next.id)
-        meters.delete(next.id)
+        if (runTokens.get(next.id) === token) {
+          controllers.delete(next.id)
+          meters.delete(next.id)
+          runTokens.delete(next.id)
+        }
         activeCount = Math.max(0, activeCount - 1)
         notify()
         pump()

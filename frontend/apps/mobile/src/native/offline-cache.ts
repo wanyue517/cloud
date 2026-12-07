@@ -11,9 +11,24 @@ export interface OfflineEntry {
   hasUpdate?: boolean
 }
 
-const OFFLINE_INDEX_KEY = 'cloudlane.mobile.offlineIndex'
+const OFFLINE_INDEX_KEY_PREFIX = 'cloudlane.mobile.offlineIndex'
 const OFFLINE_LIMIT_MB_KEY = 'cloudlane.mobile.offlineLimitMb'
 const DEFAULT_LIMIT_MB = 512
+
+function scopedIndexKey(): string {
+  try {
+    const uid = globalThis.localStorage?.getItem('cloudlane.userId') || globalThis.localStorage?.getItem('cloudlane.uid') || ''
+    return uid ? `${OFFLINE_INDEX_KEY_PREFIX}.${uid}` : OFFLINE_INDEX_KEY_PREFIX
+  } catch {
+    return OFFLINE_INDEX_KEY_PREFIX
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('cloudlane-session-reset', () => {
+    void clearAllOfflineFiles().catch(() => {})
+  })
+}
 
 /**
  * 安全红线：严禁私密空间文件或隐藏文件进入离线缓存。
@@ -49,7 +64,7 @@ export function setOfflineLimitMb(mb: number): number {
 
 export function listOfflineEntries(): OfflineEntry[] {
   try {
-    const raw = globalThis.localStorage?.getItem(OFFLINE_INDEX_KEY)
+    const raw = globalThis.localStorage?.getItem(scopedIndexKey())
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as OfflineEntry[]) : []
@@ -60,7 +75,7 @@ export function listOfflineEntries(): OfflineEntry[] {
 
 function saveOfflineEntries(entries: OfflineEntry[]): void {
   try {
-    globalThis.localStorage?.setItem(OFFLINE_INDEX_KEY, JSON.stringify(entries))
+    globalThis.localStorage?.setItem(scopedIndexKey(), JSON.stringify(entries))
   } catch {
     // ignore
   }

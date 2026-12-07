@@ -2283,12 +2283,12 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
       <DialogContent>
         <DialogHeader>
           <DialogTitle>解锁私密空间</DialogTitle>
-          <DialogDescription>私密空间受密码保护，请输入当前账号登录密码以解锁访问。</DialogDescription>
+          <DialogDescription>私密空间受独立密码保护，请输入私密空间密码以解锁访问。</DialogDescription>
         </DialogHeader>
         <form class="space-y-4 mt-2" @submit.prevent="submitPrivateUnlock">
           <label class="block space-y-1.5 text-sm">
-            <span>账号密码</span>
-            <Input v-model="privateUnlockPassword" type="password" autocomplete="current-password" placeholder="输入登录密码" :disabled="privateUnlockBusy" />
+            <span>私密空间密码</span>
+            <Input v-model="privateUnlockPassword" type="password" autocomplete="off" placeholder="输入私密空间密码" :disabled="privateUnlockBusy" />
           </label>
           <div class="block space-y-1.5 text-sm">
             <span>空闲自动锁定时间（分钟）</span>
