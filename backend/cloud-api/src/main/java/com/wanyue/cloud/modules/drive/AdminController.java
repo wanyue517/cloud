@@ -683,6 +683,8 @@ public class AdminController {
             @Min(1) @Max(64) Integer uploadChunkSizeMb,
             @Min(1) @Max(102400) Long uploadMaxFileMb,
             @Min(1) @Max(100) Integer uploadMaxConcurrentSessions,
+            @Min(1) @Max(6) Integer clientUploadConcurrency,
+            @Min(1) @Max(6) Integer clientDownloadConcurrency,
             @Min(1) @Max(168) Integer uploadSessionTtlHours,
             @Min(0) @Max(102400) Long userDefaultQuotaGb,
             @Min(16) @Max(512) Integer maxDirectoryDepth,
@@ -696,6 +698,8 @@ public class AdminController {
         data.put("uploadChunkSizeMb", policyService.uploadChunkSizeMb());
         data.put("uploadMaxFileMb", policyService.uploadMaxFileMb());
         data.put("uploadMaxConcurrentSessions", policyService.uploadMaxConcurrentSessions());
+        data.put("clientUploadConcurrency", policyService.clientUploadConcurrency());
+        data.put("clientDownloadConcurrency", policyService.clientDownloadConcurrency());
         data.put("uploadSessionTtlHours", policyService.uploadSessionTtlHours());
         data.put("userDefaultQuotaGb", policyService.userDefaultQuotaGb());
         data.put("maxDirectoryDepth", policyService.maxDirectoryDepth());
@@ -711,6 +715,8 @@ public class AdminController {
         if (input.uploadChunkSizeMb() != null) policyService.put("upload_chunk_size_mb", String.valueOf(input.uploadChunkSizeMb()));
         if (input.uploadMaxFileMb() != null) policyService.put("upload_max_file_mb", String.valueOf(input.uploadMaxFileMb()));
         if (input.uploadMaxConcurrentSessions() != null) policyService.put("upload_max_concurrent_sessions", String.valueOf(input.uploadMaxConcurrentSessions()));
+        if (input.clientUploadConcurrency() != null) policyService.put("client_upload_concurrency", String.valueOf(input.clientUploadConcurrency()));
+        if (input.clientDownloadConcurrency() != null) policyService.put("client_download_concurrency", String.valueOf(input.clientDownloadConcurrency()));
         if (input.uploadSessionTtlHours() != null) policyService.put("upload_session_ttl_hours", String.valueOf(input.uploadSessionTtlHours()));
         if (input.userDefaultQuotaGb() != null) policyService.put("user_default_quota_gb", String.valueOf(input.userDefaultQuotaGb()));
         if (input.maxDirectoryDepth() != null) policyService.put("max_directory_depth", String.valueOf(input.maxDirectoryDepth()));

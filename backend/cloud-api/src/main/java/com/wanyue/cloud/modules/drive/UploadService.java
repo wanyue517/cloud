@@ -244,8 +244,8 @@ public class UploadService {
         drive.resolveNodeAccess(user, number(s, "space_id"), number(s, "parent_id"), true, true);
         drive.checkQuota(user, number(s, "size_bytes"));
         String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
-        db.update("UPDATE upload_session SET status='QUEUED',completion_requested_at=UTC_TIMESTAMP(3),completion_sha256=COALESCE(?,completion_sha256),backup_conflict=COALESCE(?,backup_conflict),completion_error=NULL,completion_private_token=? WHERE id=?",
-                expectedSha256, backupConflict, cipher.encrypt(token), id);
+        db.update("UPDATE upload_session SET status='QUEUED',completion_requested_at=UTC_TIMESTAMP(3),last_activity_at=UTC_TIMESTAMP(3),expires_at=GREATEST(expires_at, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR)),completion_sha256=COALESCE(?,completion_sha256),backup_conflict=COALESCE(?,backup_conflict),completion_error=NULL,completion_private_token=? WHERE id=?",
+                IDLE_EXPIRE_HOURS, expectedSha256, backupConflict, cipher.encrypt(token), id);
         return status(user, id, false);
     }
 
@@ -363,10 +363,11 @@ public class UploadService {
             Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
             int updated = db.update(
                     "UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3), "
+                            + "expires_at=GREATEST(expires_at, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR)), "
                             + "status=CASE WHEN status='FAILED' THEN 'UPLOADING' ELSE status END, "
                             + "completion_error=CASE WHEN status='FAILED' THEN NULL ELSE completion_error END "
                             + "WHERE id=? AND user_id=? AND status IN ('UPLOADING','FAILED')",
-                    id, user);
+                    IDLE_EXPIRE_HOURS, id, user);
             if (updated == 0) {
                 Files.deleteIfExists(target);
                 throw BizException.conflict("上传已结束");

@@ -675,7 +675,23 @@ export function endNativeUploadLease() {
   if (!supportsNativeLivePhoto()) return Promise.resolve()
   return bridge.uploadLeaseEnd()
 }
-export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH', includeLocation = false): Promise<'backed-up' | 'skipped'> {
+export interface BackupAssetProgress {
+  name: string
+  percent: number
+  phase: 'preparing' | 'uploading' | 'processing'
+}
+
+export async function uploadBackupAsset(
+  asset: BackupAsset,
+  spaceId: string,
+  parentId: string,
+  signal: AbortSignal,
+  scope: string,
+  wifiOnly: boolean,
+  conflict: BackupConflict = 'KEEP_BOTH',
+  includeLocation = false,
+  onProgress?: (info: BackupAssetProgress) => void,
+): Promise<'backed-up' | 'skipped'> {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true
   let item: MediaSelection | undefined
@@ -683,15 +699,29 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
     signal.throwIfAborted()
     item = await bridge.backupExport({ id: asset.id, key: asset.key, includeLocation })
     signal.throwIfAborted()
+    const displayName = item.kind === 'live' ? item.photo.name : item.file.name
+    onProgress?.({ name: displayName, percent: 0, phase: 'uploading' })
     const stable = item.kind === 'live' ? await stableBackupIdentity(scope, asset.key, 'stem') : undefined
     const journal = openBackupJournal(scope, asset.key, stable?.stem)
     const save = () => writeBackupJournal(scope, asset.key, journal)
-    const upload = async (resource: Resource, role: string) => {
+    const upload = async (resource: Resource, role: string, rangeStart = 0, rangeEnd = 100) => {
       // Live resources are an immutable group, never skip/replace individual tracks.
       const identity = role === 'file' ? undefined : await stableBackupIdentity(scope, asset.key, role)
       const track = backupTrack(journal, role, identity?.requestId)
       save()
-      return uploadResource(resource, spaceId, parentId, () => {}, signal, { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' })
+      return uploadResource(
+        resource,
+        spaceId,
+        parentId,
+        (pct: number) => {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)))
+          const mapped = Math.min(99, Math.round(rangeStart + (clamped / 100) * (rangeEnd - rangeStart)))
+          const phase = clamped >= 100 ? 'processing' : 'uploading'
+          onProgress?.({ name: displayName, percent: mapped, phase })
+        },
+        signal,
+        { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' },
+      )
     }
     const saveSource = async (nodeId: string, role: string, versionId?: string) => {
       if (!item?.metadata) return
@@ -703,20 +733,22 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
       await mobileDriveApi.saveMediaSource({ ...rest, ...(includeLocation ? { latitude, longitude, altitude } : {}), spaceId, nodeId, versionId, sha256 }, signal)
     }
     if (item.kind === 'live') {
-      const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo')
+      const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo', 0, 45)
       const version = journal.photoVersionId || (await mobileDriveApi.versions(spaceId, photo))[0]?.id
       if (!version) throw new Error('照片版本不存在')
       journal.photoVersionId = version
       save()
-      const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video')
-      const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster')
+      const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video', 45, 90)
+      const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster', 90, 98)
       signal.throwIfAborted()
+      onProgress?.({ name: displayName, percent: 99, phase: 'processing' })
       // Save on the exact still-photo version, never on the poster or paired MOV.
       await saveSource(photo, 'photo', version)
       await mobileDriveApi.pairLivePhoto(spaceId, photo, version, video, poster)
     } else {
-      const id = await upload(item.file, 'file')
+      const id = await upload(item.file, 'file', 0, 99)
       if (!id) return 'skipped'
+      onProgress?.({ name: displayName, percent: 99, phase: 'processing' })
       await saveSource(id, 'file')
     }
     return 'backed-up'

@@ -310,7 +310,7 @@ defineExpose({
                 <span class="absolute text-[10px] font-semibold tabular-nums text-foreground">{{ item.percent }}%</span>
               </div>
               <button
-                v-if="item.status === 'downloading'"
+                v-if="item.status === 'queued' || item.status === 'downloading'"
                 type="button"
                 class="m-icon-action text-destructive"
                 aria-label="取消下载"

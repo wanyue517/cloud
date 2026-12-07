@@ -36,6 +36,8 @@ public class PublicSiteController {
         data.put("allowPasswordLogin", policy.allowPasswordLogin());
         data.put("uploadChunkSizeMb", policy.uploadChunkSizeMb());
         data.put("uploadMaxFileMb", policy.uploadMaxFileMb());
+        data.put("clientUploadConcurrency", policy.clientUploadConcurrency());
+        data.put("clientDownloadConcurrency", policy.clientDownloadConcurrency());
         data.put("oauthProviders", oauthProviders);
         return R.ok(data);
     }

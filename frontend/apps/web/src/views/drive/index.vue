@@ -1266,7 +1266,9 @@ watch(sort, value => localStorage.setItem('cloudlane.sort', value))
 watch(layout, value => { if (!resizingTree.value) saveLayoutPreferences(value) }, { deep: true })
 
 onMounted(async () => {
-  void loadSiteConfig(true)
+  void loadSiteConfig(true).then(cfg => {
+    uploadQueue.setConcurrency(cfg.clientUploadConcurrency)
+  })
   document.addEventListener('keydown', key)
   window.addEventListener('resize', handleResize)
   try {

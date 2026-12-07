@@ -147,14 +147,20 @@ export async function waitForUploadCompletion(deps: {
 /**
  * 轻量任务队列状态机（类 Uppy Core 语义）：支持单任务暂停、继续、重试与取消。
  */
+export interface UploadQueueOptions {
+  concurrency?: number
+}
+
 export function createUploadQueue(
   executor: (item: UploadQueueItem, onProgress: (percent: number, message?: string) => void, signal: AbortSignal) => Promise<void>,
   onStateChange?: (items: UploadQueueItem[]) => void,
+  options?: UploadQueueOptions,
 ) {
   const items: UploadQueueItem[] = []
   const controllers = new Map<string, AbortController>()
   const meters = new Map<string, ReturnType<typeof createQueueSpeedMeter>>()
-  let running = false
+  let maxConcurrent = Math.max(1, Math.min(6, Math.round(options?.concurrency ?? 3)))
+  let activeCount = 0
   let seq = 0
 
   let lastProgressNotifyAt = 0
@@ -184,69 +190,73 @@ export function createUploadQueue(
     }
   }
 
-  async function pump() {
-    if (running) return
-    running = true
-    try {
-      while (true) {
-        const next = items.find(i => i.status === 'queued')
-        if (!next) break
-        const ctrl = new AbortController()
-        controllers.set(next.id, ctrl)
-        const meter = createQueueSpeedMeter()
-        meters.set(next.id, meter)
-        next.status = 'uploading'
-        next.message = ''
+  function runOne(next: UploadQueueItem) {
+    activeCount++
+    const ctrl = new AbortController()
+    controllers.set(next.id, ctrl)
+    const meter = createQueueSpeedMeter()
+    meters.set(next.id, meter)
+    next.status = 'uploading'
+    next.message = ''
+    next.speedBps = 0
+    next.etaSeconds = null
+    next.attempts++
+    notify()
+
+    void executor(next, (percent, message) => {
+      next.percent = percent
+      if (message !== undefined) next.message = message
+      const totalBytes = next.file?.size || 0
+      const loadedBytes = Math.round((Math.max(0, Math.min(100, percent)) / 100) * totalBytes)
+      next.loadedBytes = loadedBytes
+      if (percent >= 100 || (next.message && next.message.includes('合并'))) {
         next.speedBps = 0
         next.etaSeconds = null
-        next.attempts++
-        notify()
-        try {
-          await executor(next, (percent, message) => {
-            next.percent = percent
-            if (message !== undefined) next.message = message
-            const totalBytes = next.file?.size || 0
-            const loadedBytes = Math.round((Math.max(0, Math.min(100, percent)) / 100) * totalBytes)
-            next.loadedBytes = loadedBytes
-            if (percent >= 100 || (next.message && next.message.includes('合并'))) {
-              next.speedBps = 0
-              next.etaSeconds = null
-            } else if (totalBytes > 0) {
-              const sample = meter.sample(loadedBytes, totalBytes)
-              next.speedBps = sample.speedBps
-              next.etaSeconds = sample.etaSeconds
-            }
-            notifyProgressThrottled()
-          }, ctrl.signal)
-          if (next.status === 'uploading') {
-            next.percent = 100
-            next.status = 'completed'
-            next.message = ''
-            next.speedBps = 0
-            next.etaSeconds = null
-            next.loadedBytes = next.file?.size || 0
-          }
-        } catch (err) {
+      } else if (totalBytes > 0) {
+        const sample = meter.sample(loadedBytes, totalBytes)
+        next.speedBps = sample.speedBps
+        next.etaSeconds = sample.etaSeconds
+      }
+      notifyProgressThrottled()
+    }, ctrl.signal)
+      .then(() => {
+        if (next.status === 'uploading') {
+          next.percent = 100
+          next.status = 'completed'
+          next.message = ''
           next.speedBps = 0
           next.etaSeconds = null
-          const currentStatus = next.status as UploadTaskStatus
-          if (currentStatus === 'paused' || currentStatus === 'cancelled') {
-            // 保持用户主动触发的状态
-          } else if (ctrl.signal.aborted) {
-            next.status = 'paused'
-            next.message = '已暂停，可点击继续续传'
-          } else {
-            next.status = 'error'
-            next.message = err instanceof Error ? err.message : '上传失败'
-          }
-        } finally {
-          controllers.delete(next.id)
-          meters.delete(next.id)
-          notify()
+          next.loadedBytes = next.file?.size || 0
         }
-      }
-    } finally {
-      running = false
+      })
+      .catch(err => {
+        next.speedBps = 0
+        next.etaSeconds = null
+        const currentStatus = next.status as UploadTaskStatus
+        if (currentStatus === 'paused' || currentStatus === 'cancelled') {
+          // 保持用户主动触发的状态
+        } else if (ctrl.signal.aborted) {
+          next.status = 'paused'
+          next.message = '已暂停，可点击继续续传'
+        } else {
+          next.status = 'error'
+          next.message = err instanceof Error ? err.message : '上传失败'
+        }
+      })
+      .finally(() => {
+        controllers.delete(next.id)
+        meters.delete(next.id)
+        activeCount = Math.max(0, activeCount - 1)
+        notify()
+        pump()
+      })
+  }
+
+  function pump() {
+    while (activeCount < maxConcurrent) {
+      const next = items.find(i => i.status === 'queued')
+      if (!next) break
+      runOne(next)
     }
   }
 
@@ -311,6 +321,13 @@ export function createUploadQueue(
         }
       }
       notify()
+    },
+    setConcurrency(n: number) {
+      const safe = Math.max(1, Math.min(6, Math.round(Number(n) || 3)))
+      if (safe !== maxConcurrent) {
+        maxConcurrent = safe
+        pump()
+      }
     },
     snapshot: () => items.map(i => ({ ...i })),
   }

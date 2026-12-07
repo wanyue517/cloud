@@ -210,7 +210,7 @@ async function handleBackupFilesSelected(event: Event) {
       },
       { conflict, scope: destination },
     )
-    if (enqueued) showToast(`已入队 ${freshFiles.length} 项，将在云端校验重复内容`)
+    if (enqueued) showToast(`已加入上传队列，共 ${freshFiles.length} 项`)
   } finally {
     backingUp.value = false
   }
@@ -219,8 +219,8 @@ async function handleBackupFilesSelected(event: Event) {
 async function handleResetLedger() {
   try {
     await showConfirmDialog({
-      title: '重置增量备份记录',
-      message: '清空本地已备份及跳过记录后，下次扫描将重新比对云端内容。旧版无哈希的文件可能需要按同名策略处理。',
+      title: '重置已备份记录',
+      message: '清空已备份记录后，下次扫描将重新检查相册中的照片。',
       confirmButtonText: '确认重置',
       confirmButtonColor: 'var(--destructive)',
     })
@@ -231,7 +231,7 @@ async function handleResetLedger() {
   clearBackedUpLedger(ledgerScope.value)
   refreshLedger()
   resetBackupScan()
-  showToast('已重置本地增量记录')
+  showToast('已重置备份记录')
 }
 </script>
 
@@ -248,9 +248,9 @@ async function handleResetLedger() {
           <div class="flex items-center gap-2.5 min-w-0">
             <CloudIllustration kind="backup" class="size-12" />
             <div class="min-w-0">
-              <p class="text-sm font-semibold text-foreground">相册自动增量备份</p>
+              <p class="text-sm font-semibold text-foreground">相册自动备份</p>
               <p class="text-xs text-muted-foreground">
-                {{ autoSupported ? '前台自动扫描，已开始的直传分片可由 iOS 在后台继续；系统暂停后自动续传' : '当前平台仅支持手动增量备份' }}
+                {{ autoSupported ? '自动备份相册新照片，切到后台也会尽量继续完成' : '当前平台仅支持手动选择照片备份' }}
               </p>
             </div>
           </div>
@@ -263,8 +263,30 @@ async function handleResetLedger() {
         </div>
 
         <div class="rounded-xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground flex items-center justify-between gap-2">
-          <span>{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
+          <span class="truncate">{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
           <span class="shrink-0 tabular-nums font-medium text-foreground">已备份 {{ ledgerCount }} 项<span v-if="skippedCount"> · 跳过 {{ skippedCount }}</span></span>
+        </div>
+
+        <!-- 实时备份进度列表（极简无卡片，一行一个，支持多任务并发展示） -->
+        <div v-if="backupRun.activeTasks.length > 0" class="divide-y divide-border/50 border-t border-border/60 pt-1">
+          <div
+            v-for="task in backupRun.activeTasks"
+            :key="task.key"
+            class="py-2 space-y-1.5"
+          >
+            <div class="flex items-center justify-between gap-3 text-xs">
+              <span class="min-w-0 truncate text-foreground">{{ task.name }}</span>
+              <span class="shrink-0 tabular-nums text-muted-foreground">
+                {{ task.phase === 'preparing' ? '准备中' : task.phase === 'processing' ? '处理中' : `${task.percent}%` }}
+              </span>
+            </div>
+            <div class="h-0.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                class="h-full rounded-full bg-primary transition-[width] duration-200"
+                :style="{ width: `${task.phase === 'preparing' ? 12 : Math.max(4, Math.min(100, task.percent))}%` }"
+              />
+            </div>
+          </div>
         </div>
         <div v-if="autoSupported" class="flex items-center justify-between gap-3 border-t border-border pt-3">
           <div>
@@ -361,7 +383,7 @@ async function handleResetLedger() {
         >
           <span class="inline-flex items-center gap-1.5">
             <RefreshCw :size="15" />
-            <span>选择相册媒体立即增量备份</span>
+            <span>选择照片立即备份</span>
           </span>
         </IosButton>
 
@@ -372,7 +394,7 @@ async function handleResetLedger() {
             @click="handleResetLedger"
           >
             <Trash2 :size="13" />
-            <span>重置本地增量指纹记录</span>
+            <span>重置已备份记录</span>
           </button>
         </div>
       </div>

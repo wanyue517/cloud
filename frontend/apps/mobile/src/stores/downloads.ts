@@ -8,7 +8,7 @@ import { saveNativeLivePhoto, supportsNativeLivePhoto } from '@/native/live-phot
 import { saveNativeDownload, saveNativeMediaToPhotos, supportsSaveToPhotos } from '@/native/download'
 import { showToast } from '@/lib/feedback'
 
-export type DownloadTaskStatus = 'downloading' | 'saving' | 'completed' | 'error' | 'cancelled'
+export type DownloadTaskStatus = 'queued' | 'downloading' | 'saving' | 'completed' | 'error' | 'cancelled'
 export type DownloadTarget = 'photos' | 'file'
 
 export interface DownloadTaskItem {
@@ -30,7 +30,18 @@ export interface DownloadTaskItem {
 }
 
 let seq = 0
+let maxConcurrentDownloads = 3
+let activeDownloadWorkers = 0
 const controllers = new Map<string, AbortController>()
+const pendingResolvers = new Map<string, { resolve: () => void; reject: (err: unknown) => void }>()
+
+export function setDownloadConcurrency(n: number) {
+  const safe = Math.max(1, Math.min(6, Math.round(Number(n) || 3)))
+  if (safe !== maxConcurrentDownloads) {
+    maxConcurrentDownloads = safe
+    pumpDownloads()
+  }
+}
 
 export const downloadState = reactive<{
   items: DownloadTaskItem[]
@@ -39,7 +50,7 @@ export const downloadState = reactive<{
 })
 
 export const activeDownloadItems = computed(() =>
-  downloadState.items.filter(i => i.status === 'downloading' || i.status === 'saving'),
+  downloadState.items.filter(i => i.status === 'queued' || i.status === 'downloading' || i.status === 'saving'),
 )
 
 export const completedDownloadItems = computed(() =>
@@ -85,16 +96,49 @@ export async function enqueueNativeDownload(
     size: Number(node.size || 0),
     target,
     mediaKind,
-    status: 'downloading',
+    status: 'queued',
     percent: 0,
     loadedBytes: 0,
     speedBps: 0,
     etaSeconds: null,
-    message: '准备下载…',
+    message: '排队等待下载…',
     createdAt: Date.now(),
   })
   downloadState.items.unshift(item)
-  await runDownloadItem(item)
+  return new Promise<void>((resolve, reject) => {
+    pendingResolvers.set(item.id, { resolve, reject })
+    pumpDownloads()
+  })
+}
+
+function pumpDownloads() {
+  while (activeDownloadWorkers < maxConcurrentDownloads) {
+    // Pick oldest queued item (items are unshifted, so scan from the end)
+    let next: DownloadTaskItem | undefined
+    for (let i = downloadState.items.length - 1; i >= 0; i--) {
+      if (downloadState.items[i]!.status === 'queued') {
+        next = downloadState.items[i]
+        break
+      }
+    }
+    if (!next) break
+    activeDownloadWorkers++
+    const target = next
+    void runDownloadItem(target)
+      .then(() => {
+        pendingResolvers.get(target.id)?.resolve()
+      })
+      .catch(err => {
+        const resolver = pendingResolvers.get(target.id)
+        if (resolver) resolver.reject(err)
+        else showToast(normalizeErrorMessage(err, '下载失败'))
+      })
+      .finally(() => {
+        pendingResolvers.delete(target.id)
+        activeDownloadWorkers = Math.max(0, activeDownloadWorkers - 1)
+        pumpDownloads()
+      })
+  }
 }
 
 async function runDownloadItem(item: DownloadTaskItem): Promise<void> {
@@ -198,14 +242,20 @@ export function cancelDownloadTask(id: string) {
   item.etaSeconds = null
   item.message = '已取消'
   controllers.get(id)?.abort('cancelled')
+  pendingResolvers.get(id)?.resolve()
+  pendingResolvers.delete(id)
 }
 
 export function retryDownloadTask(id: string) {
   const item = downloadState.items.find(i => i.id === id)
   if (!item || (item.status !== 'error' && item.status !== 'cancelled')) return
-  void runDownloadItem(item).catch(err => {
-    showToast(normalizeErrorMessage(err, '下载失败'))
-  })
+  item.status = 'queued'
+  item.percent = 0
+  item.loadedBytes = 0
+  item.speedBps = 0
+  item.etaSeconds = null
+  item.message = '排队等待下载…'
+  pumpDownloads()
 }
 
 export function clearFinishedDownloadTasks() {

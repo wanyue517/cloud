@@ -5,6 +5,8 @@ import { createTransferSpeedMeter, formatBytes } from '@repo/drive-core/format'
 import { createUploadQueue, type UploadQueueItem } from '@repo/drive-core/upload-queue'
 import { getPrivateSpaceToken, isTrackedPrivateSpace, onPrivateSessionChange } from '@repo/session/private-session'
 import { mobileDriveApi } from '@/api/drive'
+import { request } from '@repo/session/request'
+import { setDownloadConcurrency } from '@/stores/downloads'
 import type { BackupConflict } from '@/native/photo-backup'
 import { networkPrefs, networkStatus, shouldConfirmUploadOnNetwork } from '@/lib/network'
 import { executeChunkedUpload } from '@/lib/upload-engine'
@@ -1047,6 +1049,8 @@ export function initUploadNetworkBridge() {
     }
   })
 
+  syncClientTransferConcurrency()
+
   onAppStateChange(active => {
     appInBackground = !active
     if (!active) {
@@ -1056,6 +1060,7 @@ export function initUploadNetworkBridge() {
       if (runningCount > 0) syncNativeUploadLease(runningCount)
       return
     }
+    syncClientTransferConcurrency()
     if (supportsNativeLivePhoto()) {
       void hydrateNativeManualUploads()
     }
@@ -1069,4 +1074,14 @@ export function initUploadNetworkBridge() {
       }
     }
   })
+}
+
+function syncClientTransferConcurrency() {
+  void request
+    .get<{ clientUploadConcurrency?: number; clientDownloadConcurrency?: number }>('/v1/public/site-config', undefined, { silent: true })
+    .then(cfg => {
+      if (cfg?.clientUploadConcurrency) queue.setConcurrency(cfg.clientUploadConcurrency)
+      if (cfg?.clientDownloadConcurrency) setDownloadConcurrency(cfg.clientDownloadConcurrency)
+    })
+    .catch(() => { /* keep default concurrency */ })
 }

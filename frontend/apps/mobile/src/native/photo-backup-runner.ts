@@ -25,7 +25,19 @@ import type { BackupAsset, BackupCursor } from './live-photo'
 import { failureRecord, globalBackupDelay, loadBackupFailures, priorityBackupKeys, saveBackupFailures } from './backup-schedule'
 import { backupLedgerScope, loadBackedUpLedger, loadPhotoBackupConfig, markBackedUpFingerprints, shouldRunAutoBackup, skippedBackupKey } from './photo-backup'
 
-export const backupRun = reactive({ running: false, message: '', revision: 0 })
+export interface BackupActiveTask {
+  key: string
+  name: string
+  percent: number
+  phase: 'preparing' | 'uploading' | 'processing'
+}
+
+export const backupRun = reactive<{
+  running: boolean
+  message: string
+  revision: number
+  activeTasks: BackupActiveTask[]
+}>({ running: false, message: '', revision: 0, activeTasks: [] })
 let active = true
 let backgroundExpired = false
 let retryAfter = 0
@@ -180,9 +192,30 @@ export async function runPhotoBackup() {
       if (failures[item.key] && failures[item.key]!.due > Date.now()) return true
       if (!await canContinue()) return false
       attempts++
-      backupRun.message = `正在增量备份 · 已完成 ${uploaded} 项`
+      backupRun.message = `正在备份 · 已完成 ${uploaded} 项`
+      const taskRow: BackupActiveTask = reactive({
+        key: item.key,
+        name: '正在读取照片…',
+        percent: 0,
+        phase: 'preparing',
+      })
+      backupRun.activeTasks.push(taskRow)
       try {
-        const result = await uploadBackupAsset(item, config.targetSpaceId, config.targetParentId || '0', abort.signal, ledgerScope, loadPhotoBackupConfig(scope).wifiOnly, config.conflictPolicy, config.includeLocation)
+        const result = await uploadBackupAsset(
+          item,
+          config.targetSpaceId,
+          config.targetParentId || '0',
+          abort.signal,
+          ledgerScope,
+          loadPhotoBackupConfig(scope).wifiOnly,
+          config.conflictPolicy,
+          config.includeLocation,
+          progress => {
+            taskRow.name = progress.name
+            taskRow.percent = progress.percent
+            taskRow.phase = progress.phase
+          },
+        )
         const key = result === 'skipped' ? skippedBackupKey(item.key) : item.key
         markBackedUpFingerprints([key], ledgerScope)
         ledger.add(key)
@@ -210,6 +243,9 @@ export async function runPhotoBackup() {
         saveBackupFailures(ledgerScope, failures)
         // Allow later assets to continue, but stop on a series of unknown failures.
         if (++consecutiveFailures >= 3) { blocked = true; retryAfter = Date.now() + 30000 }
+      } finally {
+        const idx = backupRun.activeTasks.findIndex(t => t.key === item.key)
+        if (idx >= 0) backupRun.activeTasks.splice(idx, 1)
       }
       return true
     }
@@ -249,6 +285,7 @@ export async function runPhotoBackup() {
     clearInterval(guardTimer)
     if (nativeStarted) await endNativeBackup(outcome).catch(() => {})
     if (controller === abort) controller = undefined
+    backupRun.activeTasks.splice(0, backupRun.activeTasks.length)
     backupRun.running = false
     backupRun.revision++
     if (rescanRequested) { rescanRequested = false; void runPhotoBackup() }
