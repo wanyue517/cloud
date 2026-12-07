@@ -211,7 +211,8 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
                 playerVC.originalSource = (orig, originalMime)
             }
             if #available(iOS 16.0, *) {
-                playerVC.speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map { rate in
+                let speedValues: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+                playerVC.speeds = speedValues.map { rate in
                     let label = rate == floor(rate) ? String(format: "%.0fx", rate) : "\(rate)x"
                     return AVPlaybackSpeed(rate: rate, localizedName: label)
                 }
@@ -1849,12 +1850,12 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController, UIGe
         label.font = .systemFont(ofSize: 13, weight: .semibold)
         label.textColor = .white
         label.translatesAutoresizingMaskIntoConstraints = false
-        badge.addSubview(label)
+        badge.contentView.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 14),
-            label.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -14),
-            label.topAnchor.constraint(equalTo: badge.topAnchor, constant: 7),
-            label.bottomAnchor.constraint(equalTo: badge.bottomAnchor, constant: -7),
+            label.leadingAnchor.constraint(equalTo: badge.contentView.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: badge.contentView.trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: badge.contentView.topAnchor, constant: 7),
+            label.bottomAnchor.constraint(equalTo: badge.contentView.bottomAnchor, constant: -7),
         ])
         view.addSubview(badge)
         NSLayoutConstraint.activate([
@@ -1885,7 +1886,7 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController, UIGe
         }
     }
 
-    private func makeBlurPill() -> UIView {
+    private func makeBlurPill() -> UIVisualEffectView {
         let container = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
         container.translatesAutoresizingMaskIntoConstraints = false
         container.layer.cornerRadius = 18
@@ -1933,12 +1934,12 @@ private final class CloudlaneVideoPlayerController: AVPlayerViewController, UIGe
         stack.addArrangedSubview(text)
         stack.addArrangedSubview(jumpBtn)
         stack.addArrangedSubview(closeBtn)
-        pill.addSubview(stack)
+        pill.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -10),
-            stack.topAnchor.constraint(equalTo: pill.topAnchor, constant: 7),
-            stack.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -7),
+            stack.leadingAnchor.constraint(equalTo: pill.contentView.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: pill.contentView.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: pill.contentView.topAnchor, constant: 7),
+            stack.bottomAnchor.constraint(equalTo: pill.contentView.bottomAnchor, constant: -7),
         ])
         view.addSubview(pill)
         NSLayoutConstraint.activate([
