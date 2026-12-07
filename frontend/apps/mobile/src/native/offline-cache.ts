@@ -201,25 +201,52 @@ export async function removeOfflineFile(nodeId: string): Promise<void> {
 }
 
 export async function clearAllOfflineFiles(): Promise<void> {
-  const entries = listOfflineEntries()
-  for (const e of entries) {
-    await removeOfflineFile(e.nodeId)
-  }
-  saveOfflineEntries([])
+  // 同步收集当前及全部历史作用域下的离线条目与索引键，避免 await 期间 activeOfflineScope 被清空导致后续文件实体泄漏
+  const allEntries: OfflineEntry[] = []
+  const seenPaths = new Set<string>()
+  const keysToRemove: string[] = []
   try {
     const ls = globalThis.localStorage
     if (ls) {
-      const toRemove: string[] = []
       for (let i = 0; i < ls.length; i++) {
         const k = ls.key(i)
         if (k && (k === OFFLINE_INDEX_KEY_PREFIX || k.startsWith(`${OFFLINE_INDEX_KEY_PREFIX}.`))) {
-          toRemove.push(k)
+          keysToRemove.push(k)
+          try {
+            const parsed = JSON.parse(ls.getItem(k) || '[]')
+            if (Array.isArray(parsed)) {
+              for (const item of parsed as OfflineEntry[]) {
+                if (item && item.nodeId && !seenPaths.has(item.localPath || item.nodeId)) {
+                  seenPaths.add(item.localPath || item.nodeId)
+                  allEntries.push(item)
+                }
+              }
+            }
+          } catch {
+            // ignore malformed entry
+          }
         }
       }
-      for (const k of toRemove) ls.removeItem(k)
+      for (const k of keysToRemove) ls.removeItem(k)
     }
   } catch {
     // ignore
+  }
+  for (const target of allEntries) {
+    try {
+      const { Filesystem, Directory } = await import('@capacitor/filesystem')
+      await Filesystem.deleteFile({ path: target.localPath, directory: Directory.Data })
+    } catch {
+      // ignore
+    }
+    try {
+      if (typeof caches !== 'undefined') {
+        const cache = await caches.open('cloudlane-offline-v1')
+        await cache.delete(`/offline/${target.nodeId}`)
+      }
+    } catch {
+      // ignore
+    }
   }
 }
 

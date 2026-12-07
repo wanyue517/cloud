@@ -420,7 +420,6 @@ public class PersonalAndBatchService {
         }
         long jobId = IdWorker.getId();
         Path batchZipsDir = workerTmpDir.resolve("batch-zips");
-        Files.createDirectories(batchZipsDir);
         Path tmpZipPath = batchZipsDir.resolve("batch-" + jobId + ".zip.tmp");
         Path zipPath = batchZipsDir.resolve("batch-" + jobId + ".zip");
         List<BatchItemOutcome> outcomes = new ArrayList<>();
@@ -431,6 +430,7 @@ public class PersonalAndBatchService {
         Set<String> usedNames = new HashSet<>();
 
         try {
+            Files.createDirectories(batchZipsDir);
             var spRows = db.queryForList("SELECT kind FROM space WHERE id=? AND deleted=0 AND status='ACTIVE'", spaceId);
             if (spRows.isEmpty()) throw BizException.notFound("空间不存在或已停用");
             String spaceKind = String.valueOf(spRows.get(0).get("kind"));
