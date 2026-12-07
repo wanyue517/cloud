@@ -54,6 +54,20 @@ public class AdminOpsController {
         return R.ok();
     }
 
+    @PostMapping("/jobs/retry-dead-letter")
+    public R<Map<String, Object>> retryAllDeadLetter(Authentication auth) {
+        int count = jobs.retryAllDeadLetter();
+        auditService.record(SecurityContextUtil.currentUserId(auth), "RETRY_ALL_DEAD_LETTER", "ASYNC_JOB", "DEAD_LETTER", "批量重试死信任务 " + count + " 条");
+        return R.ok(Map.of("retried", count));
+    }
+
+    @DeleteMapping("/jobs/{id}")
+    public R<Void> discardJob(Authentication auth, @PathVariable long id) {
+        jobs.discardDeadLetter(id);
+        auditService.record(SecurityContextUtil.currentUserId(auth), "DISCARD_ASYNC_JOB", "ASYNC_JOB", String.valueOf(id), "丢弃死信任务 #" + id);
+        return R.ok();
+    }
+
     @PostMapping("/storage/gc")
     public R<Map<String, Object>> runStorageGc(
             Authentication auth,

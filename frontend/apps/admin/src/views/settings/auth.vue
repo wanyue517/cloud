@@ -51,6 +51,8 @@ const providers = ref<OAuthProviderItem[]>([])
 const loading = ref(false)
 const savingAuth = ref(false)
 const savingProvider = ref('')
+const testSmtpEmail = ref('')
+const testingSmtp = ref(false)
 const error = ref('')
 const notice = ref('')
 
@@ -125,6 +127,24 @@ async function saveAuthAndSmtp() {
     toast.error(msg)
   } finally {
     savingAuth.value = false
+  }
+}
+
+async function sendTestSmtp() {
+  if (testingSmtp.value) return
+  const target = testSmtpEmail.value.trim()
+  if (!target || !target.includes('@')) {
+    toast.error('请先输入用于接收测试邮件的有效邮箱地址')
+    return
+  }
+  testingSmtp.value = true
+  try {
+    const res = await request.post<{ ok: boolean; elapsedMs: number }>('/v1/admin/settings/auth/test-smtp', { to: target })
+    toast.success(`测试邮件已发送至 ${target}（耗时 ${res.elapsedMs} ms）`)
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '发送测试邮件失败')
+  } finally {
+    testingSmtp.value = false
   }
 }
 
@@ -259,7 +279,19 @@ onMounted(() => { void load() })
           />
         </label>
 
-        <div class="flex justify-end pt-1">
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+          <div class="flex items-center gap-2 flex-1 min-w-[220px]">
+            <Input
+              v-model="testSmtpEmail"
+              type="email"
+              placeholder="输入测试收件邮箱（先保存配置再测）"
+              class="h-8 text-xs"
+              :disabled="loading || testingSmtp"
+            />
+            <Button type="button" variant="outline" size="sm" class="shrink-0 h-8 text-xs" :disabled="loading || testingSmtp" @click="sendTestSmtp">
+              {{ testingSmtp ? '发送中…' : '发送测试邮件' }}
+            </Button>
+          </div>
           <Button type="submit" :disabled="loading || savingAuth">
             <Save class="size-4" /> {{ savingAuth ? '正在保存…' : '保存认证与邮件设置' }}
           </Button>

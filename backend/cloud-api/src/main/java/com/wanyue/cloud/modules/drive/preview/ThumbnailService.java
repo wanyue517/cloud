@@ -162,6 +162,10 @@ public class ThumbnailService {
                 videoWorkers.execute(() -> {
                     try {
                         if (getOrGenerateVideo(versionId, fileName, input, width).isEmpty())
+                            if (videoCooldown.size() > 500) {
+                                long nowNano = System.nanoTime();
+                                videoCooldown.entrySet().removeIf(e -> e.getValue() <= nowNano);
+                            }
                             videoCooldown.put(cached, System.nanoTime() + TimeUnit.SECONDS.toNanos(15));
                     } finally { pendingVideo.remove(cached); }
                 });
@@ -357,8 +361,7 @@ public class ThumbnailService {
                     heifConvertBin, "-q", "90",
                     src.toAbsolutePath().toString(),
                     outBase.toAbsolutePath().toString()
-            ).redirectErrorStream(true).start();
-            try (var in = proc.getInputStream()) { in.readAllBytes(); }
+            ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
             boolean finished = proc.waitFor(35, TimeUnit.SECONDS);
             if (!finished) {
                 proc.destroyForcibly();

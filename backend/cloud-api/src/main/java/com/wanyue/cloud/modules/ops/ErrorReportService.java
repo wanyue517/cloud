@@ -6,11 +6,10 @@ import com.wanyue.cloud.common.security.UserIdPrincipal;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.MDC;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -18,6 +17,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.*;
 
 /**
  * 后台全局错误上报与持久记录服务：
@@ -27,30 +27,51 @@ import java.util.*;
 public class ErrorReportService {
     private static final int MAX_STACK_CHARS = 65536;
     private final JdbcTemplate db;
+    private final ExecutorService asyncWriter = new ThreadPoolExecutor(
+            1, 2, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(512),
+            r -> {
+                Thread t = new Thread(r, "error-report-writer");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.DiscardPolicy());
 
     public ErrorReportService(JdbcTemplate db) {
         this.db = db;
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(HttpServletRequest req, int httpStatus, int errorCode, String message, Throwable ex) {
         try {
-            String traceId = MDC.get("traceId");
-            if (traceId == null) traceId = "";
-            String method = req != null && req.getMethod() != null ? req.getMethod() : "";
-            String path = req != null && req.getRequestURI() != null ? req.getRequestURI() : "";
-            Long userId = resolveCurrentUserId();
-            String level = httpStatus >= 500 ? "ERROR" : "WARN";
-            String exClass = ex != null ? ex.getClass().getName() : "";
-            String safeMsg = message == null ? (ex != null && ex.getMessage() != null ? ex.getMessage() : "未知异常") : message;
-            if (safeMsg.length() > 980) safeMsg = safeMsg.substring(0, 980);
-            String stack = formatStack(ex);
-            db.update(
-                    "INSERT INTO sys_error_report(id, trace_id, level, http_status, error_code, method, path, user_id, exception_class, message, stack_trace, resolved, created_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, UTC_TIMESTAMP(3))",
-                    IdWorker.getId(), traceId, level, httpStatus, errorCode, method, path, userId, exClass, safeMsg, stack);
+            final String traceId = MDC.get("traceId") != null ? MDC.get("traceId") : "";
+            final String method = req != null && req.getMethod() != null ? req.getMethod() : "";
+            final String path = req != null && req.getRequestURI() != null ? req.getRequestURI() : "";
+            final Long userId = resolveCurrentUserId();
+            final String level = httpStatus >= 500 ? "ERROR" : "WARN";
+            final String exClass = ex != null ? ex.getClass().getName() : "";
+            String rawMsg = message == null ? (ex != null && ex.getMessage() != null ? ex.getMessage() : "未知异常") : message;
+            final String safeMsg = rawMsg.length() > 980 ? rawMsg.substring(0, 980) : rawMsg;
+            final String stack = formatStack(ex);
+            asyncWriter.execute(() -> {
+                try {
+                    db.update(
+                            "INSERT INTO sys_error_report(id, trace_id, level, http_status, error_code, method, path, user_id, exception_class, message, stack_trace, resolved, created_at) "
+                                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, UTC_TIMESTAMP(3))",
+                            IdWorker.getId(), traceId, level, httpStatus, errorCode, method, path, userId, exClass, safeMsg, stack);
+                } catch (Exception ignored) {
+                    // 错误上报自身绝不能影响主链路
+                }
+            });
         } catch (Exception ignored) {
             // 错误上报自身绝不能影响主链路响应
+        }
+    }
+
+    @Scheduled(fixedDelay = 86_400_000L, initialDelay = 600_000L)
+    public void pruneExpiredReports() {
+        try {
+            db.update("DELETE FROM sys_error_report WHERE created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 30 DAY)");
+        } catch (Exception ignored) {
         }
     }
 

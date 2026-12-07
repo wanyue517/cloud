@@ -39,7 +39,7 @@ public class AccountService {
                 uid);
         data.put("admin", isAdmin);
         data.put("usedBytes", driveService.usedBytes(uid));
-        data.put("quotaBytes", policyService.userDefaultQuotaBytes());
+        data.put("quotaBytes", driveService.effectiveQuotaBytes(uid));
         return data;
     }
 

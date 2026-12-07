@@ -934,6 +934,12 @@ function setThumbUrl(key: string, url: string) {
     }
     thumbAttempts.delete(oldest)
     thumbWaiting.delete(oldest)
+    const evictedNodeId = oldest.split(':')[0]
+    if (evictedNodeId) {
+      visibleThumbNodeIds.delete(evictedNodeId)
+      const evictedEl = thumbNodeIdToEl.get(evictedNodeId)
+      if (evictedEl && thumbObserver) thumbObserver.observe(evictedEl)
+    }
   }
 }
 function clearThumbnailMemory() {

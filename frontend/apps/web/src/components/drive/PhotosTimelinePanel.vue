@@ -130,6 +130,9 @@ function setThumbUrl(key: string, url: string) {
       URL.revokeObjectURL(thumbUrls[oldest]!)
       delete thumbUrls[oldest]
     }
+    visibleKeys.delete(oldest)
+    const evictedEl = keyToEl.get(oldest)
+    if (evictedEl && thumbObserver) thumbObserver.observe(evictedEl)
   }
 }
 

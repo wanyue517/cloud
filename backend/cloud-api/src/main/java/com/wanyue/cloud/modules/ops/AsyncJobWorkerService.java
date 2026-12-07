@@ -114,6 +114,20 @@ public class AsyncJobWorkerService {
         if (updated != 1) throw BizException.notFound("任务不存在或当前状态不可重试");
     }
 
+    @Transactional
+    public int retryAllDeadLetter() {
+        return db.update(
+                "UPDATE async_job SET status='PENDING', retry_count=0, last_error=NULL, "
+                        + "next_retry_at=UTC_TIMESTAMP(3), updated_at=UTC_TIMESTAMP(3) "
+                        + "WHERE status='DEAD_LETTER'");
+    }
+
+    @Transactional
+    public void discardDeadLetter(long jobId) {
+        int deleted = db.update("DELETE FROM async_job WHERE id=? AND status IN ('DEAD_LETTER', 'FAILED')", jobId);
+        if (deleted != 1) throw BizException.notFound("仅允许丢弃死信状态的任务");
+    }
+
     public Map<String, Object> listJobs(String status, String consumerGroup) {
         return listJobs(status, consumerGroup, null, 1, 100);
     }

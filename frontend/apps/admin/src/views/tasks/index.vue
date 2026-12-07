@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, Ban, ChevronDown, ChevronUp, GitCommitHorizontal, Layers, Lock, RefreshCw, RotateCcw, Search, Trash2 } from '@lucide/vue'
+import { AlertTriangle, Ban, ChevronDown, ChevronUp, Eye, GitCommitHorizontal, Layers, Lock, RefreshCw, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { confirm } from '@repo/ui/confirm-dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
@@ -60,6 +61,7 @@ interface AsyncJobItem {
   id: string
   consumerGroup: string
   jobType: string
+  payload?: string | null
   status: string
   retryCount: number
   maxRetries: number
@@ -95,6 +97,9 @@ const cleaning = ref(false)
 const cleaningStale = ref(false)
 const cancellingId = ref('')
 const retryingId = ref('')
+const batchRetrying = ref(false)
+const discardingId = ref('')
+const detailJob = ref<AsyncJobItem | null>(null)
 const error = ref('')
 const notice = ref('')
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -281,12 +286,52 @@ async function retryJob(id: string) {
   notice.value = ''
   try {
     await request.post(`/v1/admin/jobs/${id}/retry`)
-    notice.value = `任务 ${id} 已重新放回待执行队列`
+    toast.success(`任务 #${id.slice(-6)} 已重新放回待执行队列`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '重试失败'
+    toast.error(e instanceof Error ? e.message : '重试失败')
   } finally {
     retryingId.value = ''
+  }
+}
+
+async function retryAllDeadLetter() {
+  const ok = await confirm({
+    title: '批量重试所有死信任务',
+    description: `将把全部 ${jobSummary.value.DEAD_LETTER || 0} 条死信作业重置为待执行并重新调度。确定继续吗？`,
+    confirmText: '确认批量重试',
+  })
+  if (!ok) return
+  batchRetrying.value = true
+  try {
+    const res = await request.post<{ retried: number }>('/v1/admin/jobs/retry-dead-letter')
+    toast.success(`已重新入队 ${res.retried} 条死信作业`)
+    await load()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '批量重试失败')
+  } finally {
+    batchRetrying.value = false
+  }
+}
+
+async function discardJob(id: string) {
+  const ok = await confirm({
+    title: '丢弃死信作业',
+    description: `确定永久删除死信作业 #${id} 吗？删除后不可恢复。`,
+    confirmText: '确认丢弃',
+    variant: 'destructive',
+  })
+  if (!ok) return
+  discardingId.value = id
+  try {
+    await request.delete(`/v1/admin/jobs/${id}`)
+    toast.success(`已丢弃死信作业 #${id.slice(-6)}`)
+    if (detailJob.value?.id === id) detailJob.value = null
+    await load()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '丢弃失败')
+  } finally {
+    discardingId.value = ''
   }
 }
 
@@ -339,6 +384,15 @@ onMounted(() => { void load() })
         </Button>
         <Button v-if="activeTab === 'uploads'" variant="outline" size="sm" :disabled="cleaning" @click="cleanupExpired">
           <Trash2 class="size-4" /> {{ cleaning ? '正在清理…' : '清理过期分片' }}
+        </Button>
+        <Button
+          v-if="activeTab === 'jobs' && (jobSummary.DEAD_LETTER || 0) > 0"
+          variant="outline"
+          size="sm"
+          :disabled="batchRetrying"
+          @click="retryAllDeadLetter"
+        >
+          <RotateCcw class="size-4" /> {{ batchRetrying ? '提交中…' : `批量重试死信 (${jobSummary.DEAD_LETTER})` }}
         </Button>
       </div>
     </div>
@@ -616,7 +670,7 @@ onMounted(() => { void load() })
                 <th class="px-4 py-3 font-medium whitespace-nowrap w-[150px]">状态 / 重试</th>
                 <th class="px-4 py-3 font-medium whitespace-nowrap">最后错误</th>
                 <th class="px-4 py-3 font-medium whitespace-nowrap w-[165px]">创建时间</th>
-                <th class="px-4 py-3 font-medium text-right whitespace-nowrap w-[100px]">操作</th>
+                <th class="px-4 py-3 font-medium text-right whitespace-nowrap w-[180px]">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -640,17 +694,31 @@ onMounted(() => { void load() })
                   {{ formatTime(job.createdAt) }}
                 </td>
                 <td class="px-4 py-3 text-right whitespace-nowrap">
-                  <Button
-                    v-if="job.status === 'DEAD_LETTER' || job.status === 'PENDING'"
-                    size="sm"
-                    variant="outline"
-                    class="h-7 px-2.5 text-xs"
-                    :disabled="retryingId === job.id"
-                    @click="retryJob(job.id)"
-                  >
-                    <RotateCcw class="size-3.5" /> 重试
-                  </Button>
-                  <span v-else class="text-xs text-muted-foreground">—</span>
+                  <div class="inline-flex items-center gap-1.5">
+                    <Button size="sm" variant="ghost" class="h-7 px-2 text-xs" @click="detailJob = job">
+                      <Eye class="size-3.5" /> 详情
+                    </Button>
+                    <Button
+                      v-if="job.status === 'DEAD_LETTER' || job.status === 'PENDING'"
+                      size="sm"
+                      variant="outline"
+                      class="h-7 px-2 text-xs"
+                      :disabled="retryingId === job.id"
+                      @click="retryJob(job.id)"
+                    >
+                      <RotateCcw class="size-3.5" /> 重试
+                    </Button>
+                    <Button
+                      v-if="job.status === 'DEAD_LETTER'"
+                      size="sm"
+                      variant="outline"
+                      class="h-7 px-2 text-xs text-destructive"
+                      :disabled="discardingId === job.id"
+                      @click="discardJob(job.id)"
+                    >
+                      <Trash2 class="size-3.5" /> 丢弃
+                    </Button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -666,5 +734,35 @@ onMounted(() => { void load() })
         />
       </section>
     </template>
+
+    <Dialog :open="!!detailJob" @update:open="v => { if (!v) detailJob = null }">
+      <DialogContent class="max-w-2xl">
+        <template v-if="detailJob">
+          <DialogHeader>
+            <DialogTitle>异步作业详情 #{{ detailJob.id }}</DialogTitle>
+            <DialogDescription>{{ detailJob.consumerGroup }} · {{ detailJob.jobType }} · 重试 {{ detailJob.retryCount }}/{{ detailJob.maxRetries }}</DialogDescription>
+          </DialogHeader>
+          <div class="space-y-3 text-xs">
+            <div v-if="detailJob.lastError" class="space-y-1">
+              <p class="font-medium text-destructive">最后一次错误</p>
+              <pre class="rounded-lg border border-destructive/30 bg-destructive/5 p-3 whitespace-pre-wrap break-all max-h-40 overflow-auto font-mono">{{ detailJob.lastError }}</pre>
+            </div>
+            <div class="space-y-1">
+              <p class="font-medium text-muted-foreground">任务载荷 (Payload)</p>
+              <pre class="rounded-lg border border-border bg-muted/40 p-3 whitespace-pre-wrap break-all max-h-56 overflow-auto font-mono">{{ detailJob.payload || '{}' }}</pre>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button v-if="detailJob.status === 'DEAD_LETTER'" variant="outline" class="text-destructive" :disabled="discardingId === detailJob.id" @click="discardJob(detailJob.id)">
+              <Trash2 class="size-3.5" /> 丢弃任务
+            </Button>
+            <Button v-if="detailJob.status === 'DEAD_LETTER' || detailJob.status === 'PENDING'" variant="outline" :disabled="retryingId === detailJob.id" @click="retryJob(detailJob.id)">
+              <RotateCcw class="size-3.5" /> 立即重试
+            </Button>
+            <Button @click="detailJob = null">关闭</Button>
+          </DialogFooter>
+        </template>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

@@ -62,8 +62,16 @@ public class DriveService {
         return pending == null ? 0L : pending;
     }
 
+    public long effectiveQuotaBytes(long user) {
+        var rows = db.queryForList("SELECT quota_bytes FROM sys_user WHERE id=? AND deleted=0", user);
+        if (!rows.isEmpty() && rows.get(0).get("quota_bytes") != null) {
+            return ((Number) rows.get(0).get("quota_bytes")).longValue();
+        }
+        return policy.userDefaultQuotaBytes();
+    }
+
     public void checkQuota(long user, long incomingBytes) {
-        long quotaBytes = policy.userDefaultQuotaBytes();
+        long quotaBytes = effectiveQuotaBytes(user);
         if (quotaBytes <= 0) return;
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
             db.queryForList("SELECT id FROM sys_user WHERE id=? FOR UPDATE", user);

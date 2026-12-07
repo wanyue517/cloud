@@ -361,21 +361,29 @@ watch(autoRefreshSec, sec => {
   }
   if (sec > 0) {
     refreshTimer = setInterval(() => {
-      if (!loading.value) void loadCurrent(false)
+      if (!loading.value && !document.hidden) void loadCurrent(false)
     }, sec * 1000)
   }
 })
+
+function onVisibilityChange() {
+  if (!document.hidden && autoRefreshSec.value > 0 && !loading.value) {
+    void loadCurrent(false)
+  }
+}
 
 watch(activeTab, () => {
   void loadCurrent(false)
 })
 
 onMounted(() => {
-  void loadCurrent(true)
+  void loadCurrent(false)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   if (refreshTimer) clearInterval(refreshTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 

@@ -34,6 +34,20 @@ public class AdminController {
     private final com.wanyue.cloud.modules.ops.SystemPolicyService policyService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.wanyue.cloud.modules.drive.storage.StorageRouterService storageRouter;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AdminUserService adminUserService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.ops.AdminAuditService auditService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.common.mail.MailService mailService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DriveService driveService;
+
+    private void audit(Authentication auth, String action, String targetType, String targetId, String detail) {
+        if (auditService == null) return;
+        Long uid = com.wanyue.cloud.common.security.SecurityContextUtil.currentUserId(auth);
+        auditService.record(uid, action, targetType, targetId, detail);
+    }
 
     private void evictStorageProfileCache() {
         if (storageRouter != null) storageRouter.evictCache();
@@ -86,6 +100,7 @@ public class AdminController {
         int limit = Math.max(1, Math.min(100, pageSize));
         StringBuilder sql = new StringBuilder(
                 "SELECT CAST(u.id AS CHAR) id, u.display_name displayName, u.status, u.registered_at registeredAt, "
+                        + "u.quota_bytes customQuotaBytes, "
                         + "COALESCE((SELECT ai.identifier FROM auth_identity ai WHERE ai.user_id=u.id AND ai.identity_type='EMAIL' AND ai.deleted=0 ORDER BY ai.is_primary DESC, ai.id ASC LIMIT 1), '') email, "
                         + "EXISTS(SELECT 1 FROM auth_user_role ur JOIN auth_role r ON r.id=ur.role_id WHERE ur.user_id=u.id AND ur.deleted=0 AND r.role_code='SUPER_ADMIN') isAdmin "
                         + "FROM sys_user u WHERE u.deleted=0 ");
@@ -106,8 +121,13 @@ public class AdminController {
         args.add(limit);
         args.add((long) (safe - 1) * limit);
         var rows = db.queryForList(sql.toString(), args.toArray());
+        long defaultQuota = policyService.userDefaultQuotaBytes();
         for (var row : rows) {
             row.put("isAdmin", toBool(row.get("isAdmin")));
+            long uid = Long.parseLong(String.valueOf(row.get("id")));
+            row.put("usedBytes", driveService != null ? driveService.usedBytes(uid) : 0L);
+            Object custom = row.get("customQuotaBytes");
+            row.put("quotaBytes", custom != null ? ((Number) custom).longValue() : defaultQuota);
         }
         return R.ok(rows);
     }
@@ -145,6 +165,50 @@ public class AdminController {
         if (db.update("UPDATE sys_user SET status=? WHERE id=? AND deleted=0", input.status(), id) != 1)
             throw BizException.notFound("用户不存在");
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", id);
+        audit(auth, "UPDATE_USER_STATUS", "USER", String.valueOf(id), "修改用户 #" + id + " 状态为 " + input.status());
+        return R.ok();
+    }
+
+    public record CreateUserInput(
+            @NotBlank @Email @Size(max = 120) String email,
+            @Size(max = 60) String displayName,
+            @NotBlank @Size(min = 8, max = 32) String password,
+            @Min(0) @Max(102400) Long quotaGb) {}
+
+    public record UpdateQuotaInput(@Min(0) @Max(102400) Long quotaGb) {}
+
+    public record ResetPasswordInput(@NotBlank @Size(min = 8, max = 32) String newPassword) {}
+
+    @PostMapping("/users")
+    public R<Map<String, Object>> createUser(Authentication auth, @Valid @RequestBody CreateUserInput input) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        String userId = adminUserService.createUser(input.email(), input.displayName(), input.password(), input.quotaGb());
+        audit(auth, "CREATE_USER", "USER", userId, "管理员创建用户 " + input.email().strip());
+        return R.ok(Map.of("id", userId));
+    }
+
+    @PutMapping("/users/{id}/quota")
+    public R<Void> updateUserQuota(Authentication auth, @PathVariable long id, @Valid @RequestBody UpdateQuotaInput input) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        adminUserService.updateQuota(id, input.quotaGb());
+        audit(auth, "UPDATE_USER_QUOTA", "USER", String.valueOf(id),
+                "调整用户 #" + id + " 配额为 " + (input.quotaGb() == null ? "系统默认" : input.quotaGb() + " GB"));
+        return R.ok();
+    }
+
+    @PostMapping("/users/{id}/force-logout")
+    public R<Void> forceLogoutUser(Authentication auth, @PathVariable long id) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        adminUserService.forceLogout(DriveController.user(auth), id);
+        audit(auth, "FORCE_LOGOUT_USER", "USER", String.valueOf(id), "强制下线用户 #" + id + " 所有设备");
+        return R.ok();
+    }
+
+    @PostMapping("/users/{id}/reset-password")
+    public R<Void> resetUserPassword(Authentication auth, @PathVariable long id, @Valid @RequestBody ResetPasswordInput input) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        adminUserService.resetPassword(DriveController.user(auth), id, input.newPassword());
+        audit(auth, "RESET_USER_PASSWORD", "USER", String.valueOf(id), "管理员重置用户 #" + id + " 登录密码");
         return R.ok();
     }
 
@@ -258,6 +322,7 @@ public class AdminController {
         saveUploadSettings(id, input);
         savePlaybackSettings(id, input);
         evictStorageProfileCache();
+        audit(null, "CREATE_STORAGE_PROFILE", "STORAGE_PROFILE", String.valueOf(id), "新建存储实例 " + input.name().strip() + " (" + provider + ")");
         return R.ok(String.valueOf(id));
     }
 
@@ -295,6 +360,7 @@ public class AdminController {
         saveUploadSettings(id, input);
         savePlaybackSettings(id, input);
         evictStorageProfileCache();
+        audit(null, "UPDATE_STORAGE_PROFILE", "STORAGE_PROFILE", String.valueOf(id), "更新存储实例 #" + id + " (" + input.name().strip() + ")");
         return R.ok();
     }
 
@@ -363,6 +429,7 @@ public class AdminController {
         db.update("UPDATE storage_profile SET is_default=FALSE WHERE is_default=TRUE");
         db.update("UPDATE storage_profile SET is_default=TRUE WHERE id=?", id);
         evictStorageProfileCache();
+        audit(null, "SET_DEFAULT_STORAGE", "STORAGE_PROFILE", String.valueOf(id), "切换默认存储实例为 #" + id);
         return R.ok();
     }
 
@@ -389,6 +456,7 @@ public class AdminController {
         }
         db.update("DELETE FROM storage_profile WHERE id=?", id);
         evictStorageProfileCache();
+        audit(null, "DELETE_STORAGE_PROFILE", "STORAGE_PROFILE", String.valueOf(id), "删除存储实例 #" + id);
         return R.ok();
     }
 
@@ -413,6 +481,7 @@ public class AdminController {
         saveStorageRoute("storage.route.site_assets", input.siteAssetsProfileId());
         saveStorageRoute("storage.route.user_avatars", input.userAvatarsProfileId());
         policyService.invalidateCache();
+        audit(null, "UPDATE_STORAGE_ROUTING", "STORAGE_ROUTING", "ALL", "更新业务存储路由配置");
         return getStorageRouting();
     }
 
@@ -661,20 +730,23 @@ public class AdminController {
     }
 
     @PostMapping("/tasks/cleanup-expired")
-    public R<Map<String, Object>> cleanupExpiredTasks() {
+    public R<Map<String, Object>> cleanupExpiredTasks(Authentication auth) {
         int cleaned = uploadService.cleanExpiredAndCount();
+        audit(auth, "CLEANUP_EXPIRED_UPLOADS", "UPLOAD_TASK", "EXPIRED", "清理过期上传任务 " + cleaned + " 条");
         return R.ok(Map.of("cleaned", cleaned));
     }
 
     @PostMapping("/tasks/cleanup-stale")
-    public R<Map<String, Object>> cleanupStaleTasks(@RequestParam(defaultValue = "15") int staleMinutes) {
+    public R<Map<String, Object>> cleanupStaleTasks(Authentication auth, @RequestParam(defaultValue = "15") int staleMinutes) {
         int cleaned = uploadService.cleanStaleUploading(staleMinutes);
+        audit(auth, "CLEANUP_STALE_UPLOADS", "UPLOAD_TASK", "STALE", "清理停滞上传任务（>" + staleMinutes + " 分钟）" + cleaned + " 条");
         return R.ok(Map.of("cleaned", cleaned));
     }
 
     @PostMapping("/tasks/{id}/cancel")
-    public R<Void> forceCancelTask(@PathVariable long id) {
+    public R<Void> forceCancelTask(Authentication auth, @PathVariable long id) {
         uploadService.adminForceCancel(id);
+        audit(auth, "FORCE_CANCEL_UPLOAD", "UPLOAD_TASK", String.valueOf(id), "管理员强制终止上传任务 #" + id);
         return R.ok();
     }
 
@@ -725,6 +797,7 @@ public class AdminController {
         db.update("UPDATE user_version_policy SET max_versions=? WHERE max_versions > ?",
                 input.maxFileVersions(), input.maxFileVersions());
         policyService.invalidateCache();
+        audit(null, "UPDATE_FILE_POLICY", "SYSTEM_POLICY", "FILES", "更新文件、上传与并发传输策略");
         return filePolicy();
     }
 
@@ -761,6 +834,7 @@ public class AdminController {
         }
         upsertPolicy("site_logo_url", input.siteLogoUrl() == null ? "" : input.siteLogoUrl().strip());
         upsertPolicy("site_announcement", input.siteAnnouncement() == null ? "" : input.siteAnnouncement().strip());
+        audit(null, "UPDATE_SITE_SETTINGS", "SYSTEM_POLICY", "SITE", "更新站点品牌与公告配置");
         return siteSettings();
     }
 
@@ -821,7 +895,31 @@ public class AdminController {
             upsertPolicy("smtp_password_cipher", cipher.encrypt(input.smtpPassword().strip()));
         }
         policyService.invalidateCache();
+        audit(null, "UPDATE_AUTH_SETTINGS", "SYSTEM_POLICY", "AUTH", "更新认证与 SMTP 邮件配置");
         return authSettings();
+    }
+
+    public record TestSmtpInput(@NotBlank @Email @Size(max = 120) String to) {}
+
+    @PostMapping("/settings/auth/test-smtp")
+    public R<Map<String, Object>> testSmtp(Authentication auth, @Valid @RequestBody TestSmtpInput input) {
+        if (mailService == null) {
+            throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "邮件服务未启用");
+        }
+        long start = System.currentTimeMillis();
+        try {
+            String from = readPolicy("smtp_from", "");
+            if (from.isBlank()) from = readPolicy("smtp_username", "noreply@localhost");
+            mailService.sendText(
+                    from,
+                    input.to().strip(),
+                    "【挽月云盘】SMTP 邮件连通性测试",
+                    "这是一封来自挽月云盘管理后台的 SMTP 测试邮件。收到此邮件说明您的发信配置已生效。");
+            audit(auth, "TEST_SMTP", "SYSTEM_POLICY", "SMTP", "发送 SMTP 测试邮件至 " + input.to().strip());
+            return R.ok(Map.of("ok", true, "elapsedMs", System.currentTimeMillis() - start));
+        } catch (Exception e) {
+            throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 16004, "SMTP 发信失败：" + e.getMessage());
+        }
     }
 
     public record OAuthProviderInput(

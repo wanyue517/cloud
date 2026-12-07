@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   SearchCheck,
+  ShieldCheck,
   Trash2,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
@@ -118,6 +119,26 @@ interface GcPayload {
   reclaimedBytes: number
 }
 
+interface AuditLogItem {
+  id: string
+  adminUserId?: string | null
+  adminName?: string
+  action: string
+  targetType: string
+  targetId?: string | null
+  detail?: string | null
+  ipAddress?: string | null
+  traceId?: string | null
+  createdAt: string
+}
+
+interface AuditLogsPayload {
+  total: number
+  page: number
+  pageSize: number
+  items: AuditLogItem[]
+}
+
 const ERROR_TYPE_OPTIONS = [
   { value: 'ALL', label: '全部类型' },
   { value: 'SERVER_5XX', label: '5xx 服务端异常' },
@@ -146,7 +167,7 @@ const errorTypeLabels: Record<string, string> = {
   OK: '正常',
 }
 
-const activeTab = ref<'errors' | 'requests'>('errors')
+const activeTab = ref<'errors' | 'requests' | 'audit'>('errors')
 const errorFilter = ref<'unresolved' | 'all' | 'resolved'>('unresolved')
 const errorTypeFilter = ref('ALL')
 const requestTypeFilter = ref('ALL')
@@ -155,6 +176,9 @@ const errorPage = ref(1)
 const errorPageSize = ref(20)
 const requestPage = ref(1)
 const requestPageSize = ref(20)
+const auditPage = ref(1)
+const auditPageSize = ref(20)
+const auditLogs = ref<AuditLogsPayload | null>(null)
 const expandedId = ref<string | null>(null)
 const copiedErrorId = ref<string | null>(null)
 
@@ -281,13 +305,23 @@ async function loadRequests() {
   logsData.value = await request.get<LogsPayload>('/v1/admin/logs', params)
 }
 
+async function loadAuditLogs() {
+  const params: Record<string, unknown> = {
+    page: auditPage.value,
+    pageSize: auditPageSize.value,
+  }
+  if (keyword.value.trim()) params.keyword = keyword.value.trim()
+  auditLogs.value = await request.get<AuditLogsPayload>('/v1/admin/audit-logs', params)
+}
+
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const [, , consRes] = await Promise.all([
+    const [, , , consRes] = await Promise.all([
       loadErrors(),
       loadRequests(),
+      loadAuditLogs(),
       request.get<ConsistencyPayload>('/v1/admin/search/consistency'),
     ])
     consistency.value = consRes
@@ -408,7 +442,10 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => {
     errorPage.value = 1
     requestPage.value = 1
-    void (activeTab.value === 'errors' ? loadErrors() : loadRequests())
+    auditPage.value = 1
+    if (activeTab.value === 'errors') void loadErrors()
+    else if (activeTab.value === 'requests') void loadRequests()
+    else void loadAuditLogs()
   }, 250)
 })
 
@@ -476,6 +513,9 @@ watch(
         </Button>
         <Button size="sm" :variant="activeTab === 'requests' ? 'default' : 'ghost'" @click="activeTab = 'requests'">
           <Activity class="size-4" /> 请求链路日志与运维
+        </Button>
+        <Button size="sm" :variant="activeTab === 'audit' ? 'default' : 'ghost'" @click="activeTab = 'audit'; if (!auditLogs) void loadAuditLogs()">
+          <ShieldCheck class="size-4" /> 操作审计日志 ({{ auditLogs?.total ?? 0 }})
         </Button>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -636,7 +676,7 @@ watch(
       </section>
     </template>
 
-    <template v-else>
+    <template v-else-if="activeTab === 'requests'">
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <section class="rounded-xl border border-border bg-card p-5 space-y-3">
           <div class="flex items-center justify-between gap-2">
@@ -758,6 +798,58 @@ watch(
           :loading="loading"
           @update:page="p => { requestPage = p; void loadRequests() }"
           @update:page-size="s => { requestPageSize = s; requestPage = 1; void loadRequests() }"
+        />
+      </section>
+    </template>
+
+    <template v-else>
+      <section class="rounded-xl border border-border bg-card overflow-hidden">
+        <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-medium text-sm">
+            <ShieldCheck class="size-4 text-primary" />
+            <span>管理员关键操作持久化审计记录</span>
+          </div>
+          <span class="text-xs text-muted-foreground">共 {{ (auditLogs?.total ?? 0).toLocaleString() }} 条</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[920px] text-sm text-left">
+            <thead class="text-muted-foreground bg-muted/50">
+              <tr>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[165px]">时间</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[130px]">操作人</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[180px]">动作 / 目标</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap">操作详情</th>
+                <th class="px-4 py-2.5 font-medium whitespace-nowrap w-[130px]">来源 IP</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!loading && !(auditLogs?.items?.length)" class="border-t border-border">
+                <td colspan="5" class="px-4 py-10 text-center text-muted-foreground">暂无管理操作审计记录</td>
+              </tr>
+              <tr v-for="item in auditLogs?.items || []" :key="item.id" class="border-t border-border hover:bg-muted/20">
+                <td class="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap tabular-nums">{{ formatDateTime(item.createdAt) }}</td>
+                <td class="px-4 py-2.5 text-xs font-medium whitespace-nowrap">
+                  {{ item.adminName || (item.adminUserId ? `#${item.adminUserId}` : '系统管理员') }}
+                </td>
+                <td class="px-4 py-2.5 whitespace-nowrap">
+                  <span class="px-2 py-0.5 rounded bg-muted font-mono text-[11px]">{{ item.action }}</span>
+                  <span class="ml-1.5 text-xs text-muted-foreground">{{ item.targetType }}</span>
+                </td>
+                <td class="px-4 py-2.5 text-xs text-foreground max-w-[360px]">
+                  <span class="block truncate" :title="item.detail || ''">{{ item.detail || '—' }}</span>
+                </td>
+                <td class="px-4 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">{{ item.ipAddress || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <DataPagination
+          :page="auditPage"
+          :page-size="auditPageSize"
+          :total="auditLogs?.total ?? 0"
+          :loading="loading"
+          @update:page="p => { auditPage = p; void loadAuditLogs() }"
+          @update:page-size="s => { auditPageSize = s; auditPage = 1; void loadAuditLogs() }"
         />
       </section>
     </template>

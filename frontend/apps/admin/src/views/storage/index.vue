@@ -53,6 +53,9 @@ const routingUserFiles = ref('')
 const routingSiteAssets = ref('')
 const routingUserAvatars = ref('')
 const routingSaving = ref(false)
+const gcBusy = ref(false)
+const gcGraceMinutes = ref(60)
+const gcReport = ref<{ dryRun: boolean; graceMinutes: number; orphanCount: number; deletedCount: number; reclaimedBytes: number } | null>(null)
 
 const routingOptions = computed<SelectOption[]>(() => [
   { value: '', label: '跟随系统默认存储实例' },
@@ -356,6 +359,58 @@ async function saveProfile() {
 }
 
 onMounted(() => { void load() })
+
+async function runStorageGc(dryRun: boolean) {
+  if (gcBusy.value) return
+  const grace = Math.max(0, Math.min(10080, Number(gcGraceMinutes.value) || 60))
+  if (!dryRun) {
+    const ok = await confirm({
+      title: '执行物理孤儿对象回收',
+      description: `将物理删除所有无引用且超过 ${grace} 分钟宽限期的孤儿对象（支持 LOCAL / S3 / DB），删除后不可恢复。确定继续吗？`,
+      confirmText: '确认回收',
+      variant: 'destructive',
+    })
+    if (!ok) return
+  }
+  gcBusy.value = true
+  try {
+    const res = await request.post<{ dryRun: boolean; graceMinutes: number; orphanCount: number; deletedCount: number; reclaimedBytes: number }>(
+      `/v1/admin/storage/gc?dryRun=${dryRun ? 'true' : 'false'}&graceMinutes=${grace}`,
+    )
+    gcReport.value = res
+    toast.success(
+      dryRun
+        ? `扫描完成：发现 ${res.orphanCount} 个孤儿对象（预计可释放 ${formatBytes(res.reclaimedBytes)}）`
+        : `回收完成：已清理 ${res.deletedCount} 个孤儿对象，释放 ${formatBytes(res.reclaimedBytes)}`,
+    )
+    if (!dryRun) await load()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '执行孤儿回收失败')
+  } finally {
+    gcBusy.value = false
+  }
+}
+
+async function runPurgeTrash() {
+  if (gcBusy.value) return
+  const ok = await confirm({
+    title: '立即清理过期回收站',
+    description: '将立即物理清理所有已超过系统保留天数的回收站文件。确定执行吗？',
+    confirmText: '确认清理',
+    variant: 'destructive',
+  })
+  if (!ok) return
+  gcBusy.value = true
+  try {
+    const res = await request.post<{ purgedNodes: number }>('/v1/admin/storage/purge-trash')
+    toast.success(`已清理 ${res.purgedNodes} 个过期回收站节点`)
+    await load()
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '清理过期回收站失败')
+  } finally {
+    gcBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -423,6 +478,36 @@ onMounted(() => { void load() })
           <Select v-model="routingUserAvatars" :options="routingOptions" :disabled="routingSaving" aria-label="用户头像存储方案" />
           <p class="text-[11px] text-muted-foreground">用户个人中心上传的头像图片</p>
         </div>
+      </div>
+    </section>
+
+    <section class="rounded-xl border border-border bg-card p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold flex items-center gap-2"><Trash2 class="size-4 text-primary" /> 存储回收与孤儿对象治理</h3>
+          <p class="text-xs text-muted-foreground mt-0.5">支持跨 LOCAL / S3 / DB 扫描无引用孤儿对象并延迟回收，或立即清理已超期的回收站文件。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>宽限期(分)</span>
+            <Input v-model.number="gcGraceMinutes" type="number" min="0" max="10080" class="w-20 h-8 text-xs" :disabled="gcBusy" />
+          </label>
+          <Button size="sm" variant="outline" :disabled="gcBusy" @click="runStorageGc(true)">
+            演练扫描
+          </Button>
+          <Button size="sm" variant="outline" class="text-destructive" :disabled="gcBusy" @click="runStorageGc(false)">
+            执行物理回收
+          </Button>
+          <Button size="sm" variant="outline" :disabled="gcBusy" @click="runPurgeTrash">
+            清理过期回收站
+          </Button>
+        </div>
+      </div>
+      <div v-if="gcReport" class="rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground flex flex-wrap gap-4">
+        <span>模式：<strong class="text-foreground">{{ gcReport.dryRun ? '演练扫描（未删除）' : '已执行物理回收' }}</strong></span>
+        <span>孤儿对象：<strong class="text-foreground tabular-nums">{{ gcReport.orphanCount }}</strong></span>
+        <span>已删除：<strong class="text-foreground tabular-nums">{{ gcReport.deletedCount }}</strong></span>
+        <span>{{ gcReport.dryRun ? '预计可释放' : '已释放空间' }}：<strong class="text-foreground tabular-nums">{{ formatBytes(gcReport.reclaimedBytes) }}</strong></span>
       </div>
     </section>
 
