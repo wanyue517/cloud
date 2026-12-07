@@ -8,7 +8,7 @@ import { Select } from '@repo/ui/select'
 import { Textarea } from '@repo/ui/textarea'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
-import AdminPagination from '@/components/AdminPagination.vue'
+import { DataPagination } from '@repo/ui/pagination'
 
 interface AdminMessageRecord {
   id: string
@@ -187,7 +187,7 @@ onMounted(() => { void load() })
           </tbody>
         </table>
       </div>
-      <AdminPagination
+      <DataPagination
         :page="page"
         :page-size="pageSize"
         :total="records.length"

@@ -1,20 +1,25 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { ChevronDown, ChevronUp, Layers, Lock, RefreshCw, RotateCcw, Search, Trash2 } from '@lucide/vue'
+import { useRouter } from 'vue-router'
+import { AlertTriangle, Ban, ChevronDown, ChevronUp, GitCommitHorizontal, Layers, Lock, RefreshCw, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { confirm } from '@repo/ui/confirm-dialog'
 import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
-import AdminPagination from '@/components/AdminPagination.vue'
+import { DataPagination } from '@repo/ui/pagination'
 
 interface ChildUploadSession {
   id: string
   status: string
+  isStale?: boolean
   chunkCount: number
   uploadMode?: string | null
+  clientType?: string | null
+  traceId?: string | null
   completionError?: string | null
   createdAt: string
+  lastActivityAt?: string | null
   expiresAt?: string | null
 }
 
@@ -25,15 +30,20 @@ interface AdminTaskItem {
   sizeBytes: number
   chunkCount: number
   status: string
+  isStale?: boolean
   uploadMode?: string | null
+  clientType?: string | null
+  traceId?: string | null
   completionError?: string | null
   createdAt: string
+  lastActivityAt?: string | null
   expiresAt: string
   ownerName: string
   spaceName: string
   sessionCount?: number
   completedCount?: number
   activeCount?: number
+  staleCount?: number
   failedCount?: number
   sessions?: ChildUploadSession[]
 }
@@ -75,12 +85,15 @@ const pageSize = ref(20)
 const total = ref(0)
 const expandedId = ref<string | null>(null)
 
-const summary = ref<Record<string, number>>({ UPLOADING: 0, QUEUED: 0, PROCESSING: 0, FAILED: 0, COMPLETED: 0, CANCELLED: 0, EXPIRED: 0 })
+const router = useRouter()
+const summary = ref<Record<string, number>>({ UPLOADING: 0, STALE: 0, QUEUED: 0, PROCESSING: 0, FAILED: 0, COMPLETED: 0, CANCELLED: 0, EXPIRED: 0 })
 const items = ref<AdminTaskItem[]>([])
 const jobSummary = ref<Record<string, number>>({ PENDING: 0, RUNNING: 0, SUCCEEDED: 0, DEAD_LETTER: 0 })
 const jobs = ref<AsyncJobItem[]>([])
 const loading = ref(false)
 const cleaning = ref(false)
+const cleaningStale = ref(false)
+const cancellingId = ref('')
 const retryingId = ref('')
 const error = ref('')
 const notice = ref('')
@@ -89,6 +102,7 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 const statusLabels: Record<string, string> = {
   ALL: '全部',
   UPLOADING: '上传中',
+  STALE: '已中断(僵尸)',
   QUEUED: '等待合并',
   PROCESSING: '合并校验中',
   FAILED: '处理失败',
@@ -105,7 +119,10 @@ const jobStatusLabels: Record<string, string> = {
   DEAD_LETTER: '死信队列',
 }
 
-function statusBadgeClass(status: string) {
+function statusBadgeClass(status: string, isStale?: boolean) {
+  if (isStale && status === 'UPLOADING') {
+    return 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
+  }
   switch (status) {
     case 'COMPLETED':
     case 'SUCCEEDED':
@@ -113,6 +130,8 @@ function statusBadgeClass(status: string) {
     case 'FAILED':
     case 'DEAD_LETTER':
       return 'bg-destructive/15 text-destructive'
+    case 'STALE':
+      return 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
     case 'UPLOADING':
     case 'QUEUED':
     case 'PROCESSING':
@@ -124,6 +143,16 @@ function statusBadgeClass(status: string) {
     default:
       return 'bg-muted text-muted-foreground'
   }
+}
+
+function displayStatusLabel(status: string, isStale?: boolean) {
+  if (isStale && status === 'UPLOADING') return '已中断(僵尸)'
+  return statusLabels[status] || status
+}
+
+function openTrace(traceId?: string | null) {
+  if (!traceId) return
+  void router.push({ path: '/logs', query: { traceId } })
 }
 
 function formatBytes(bytes: number) {
@@ -177,7 +206,7 @@ async function load() {
 async function cleanupExpired() {
   const ok = await confirm({
     title: '清理过期分片会话',
-    description: '将删除所有已过期的未完成分片上传会话及临时分片文件，释放磁盘空间。确定执行吗？',
+    description: '将清理所有已超过有效期或超过 2 小时无活跃的未完成上传会话及临时分片（不会影响已完成/已取消历史记录）。确定执行吗？',
     confirmText: '确认清理',
     variant: 'destructive',
   })
@@ -187,7 +216,7 @@ async function cleanupExpired() {
   notice.value = ''
   try {
     const res = await request.post<{ cleaned: number }>('/v1/admin/tasks/cleanup-expired')
-    toast.success(`已完成过期分片清理，共回收 ${res.cleaned} 个过期上传会话`)
+    toast.success(`已完成过期分片清理，共回收 ${res.cleaned} 个上传会话`)
     await load()
   } catch (e) {
     const msg = e instanceof Error ? e.message : '清理失败'
@@ -195,6 +224,54 @@ async function cleanupExpired() {
     toast.error(msg)
   } finally {
     cleaning.value = false
+  }
+}
+
+async function cleanupStale() {
+  const ok = await confirm({
+    title: '一键清理僵尸上传任务',
+    description: '将清理所有处于“上传中”且超过 15 分钟无任何分片活动的异常中断会话，并释放临时分片/对象存储碎片。确定执行吗？',
+    confirmText: '确认清理僵尸任务',
+    variant: 'destructive',
+  })
+  if (!ok) return
+  cleaningStale.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await request.post<{ cleaned: number }>('/v1/admin/tasks/cleanup-stale?staleMinutes=15')
+    toast.success(`已清理 ${res.cleaned} 个僵尸上传会话`)
+    await load()
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '清理僵尸任务失败'
+    error.value = msg
+    toast.error(msg)
+  } finally {
+    cleaningStale.value = false
+  }
+}
+
+async function forceCancelTask(id: string) {
+  const ok = await confirm({
+    title: '强制终止上传会话',
+    description: `将终止上传会话 #${id} 并清理其临时分片/对象存储未完成分段，状态将标记为已取消。确定执行吗？`,
+    confirmText: '确认终止',
+    variant: 'destructive',
+  })
+  if (!ok) return
+  cancellingId.value = id
+  error.value = ''
+  notice.value = ''
+  try {
+    await request.post(`/v1/admin/tasks/${id}/cancel`)
+    toast.success(`会话 #${id.slice(-6)} 已强制终止并清理`)
+    await load()
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '终止任务失败'
+    error.value = msg
+    toast.error(msg)
+  } finally {
+    cancellingId.value = ''
   }
 }
 
@@ -253,9 +330,12 @@ onMounted(() => { void load() })
         <h2 class="text-xl font-semibold">后台任务中心</h2>
         <p class="text-sm text-muted-foreground mt-1">统一管理全站分片上传会话与 Worker 异步作业；同一文件的多次分片上传自动聚合，私密空间任务自动隐藏文件名。</p>
       </div>
-      <div class="flex items-center gap-2 shrink-0">
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
         <Button variant="outline" size="sm" :disabled="loading" @click="load">
           <RefreshCw class="size-4" :class="{ 'animate-spin': loading }" /> 刷新
+        </Button>
+        <Button v-if="activeTab === 'uploads'" variant="outline" size="sm" :disabled="cleaningStale" @click="cleanupStale">
+          <AlertTriangle class="size-4 text-orange-500" /> {{ cleaningStale ? '清理中…' : '清理僵尸任务' }}
         </Button>
         <Button v-if="activeTab === 'uploads'" variant="outline" size="sm" :disabled="cleaning" @click="cleanupExpired">
           <Trash2 class="size-4" /> {{ cleaning ? '正在清理…' : '清理过期分片' }}
@@ -286,9 +366,9 @@ onMounted(() => { void load() })
     <p v-if="notice" role="status" class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">{{ notice }}</p>
 
     <template v-if="activeTab === 'uploads'">
-      <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+      <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
         <button
-          v-for="key in ['UPLOADING', 'QUEUED', 'PROCESSING', 'FAILED', 'COMPLETED', 'CANCELLED', 'EXPIRED']"
+          v-for="key in ['UPLOADING', 'STALE', 'QUEUED', 'PROCESSING', 'FAILED', 'COMPLETED', 'CANCELLED', 'EXPIRED']"
           :key="key"
           type="button"
           class="rounded-xl border bg-card p-4 text-left transition-colors hover:bg-muted/40"
@@ -296,14 +376,16 @@ onMounted(() => { void load() })
           @click="switchFilter(statusFilter === key ? 'ALL' : key)"
         >
           <p class="text-xs text-muted-foreground whitespace-nowrap">{{ statusLabels[key] }}</p>
-          <p class="text-2xl font-semibold mt-1.5 tabular-nums">{{ (summary[key] || 0).toLocaleString() }}</p>
+          <p class="text-2xl font-semibold mt-1.5 tabular-nums" :class="key === 'STALE' && (summary[key] || 0) > 0 ? 'text-orange-600 dark:text-orange-400' : ''">
+            {{ (summary[key] || 0).toLocaleString() }}
+          </p>
         </button>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-1.5">
           <Button
-            v-for="key in ['ALL', 'UPLOADING', 'QUEUED', 'PROCESSING', 'FAILED', 'COMPLETED', 'CANCELLED', 'EXPIRED']"
+            v-for="key in ['ALL', 'UPLOADING', 'STALE', 'QUEUED', 'PROCESSING', 'FAILED', 'COMPLETED', 'CANCELLED', 'EXPIRED']"
             :key="key"
             size="sm"
             class="h-8 px-2.5 text-xs"
@@ -320,15 +402,15 @@ onMounted(() => { void load() })
 
       <section class="rounded-xl border border-border bg-card overflow-hidden">
         <div class="overflow-x-auto">
-          <table class="w-full min-w-[900px] text-sm text-left">
+          <table class="w-full min-w-[1040px] text-sm text-left">
             <thead class="text-muted-foreground bg-muted/50">
               <tr>
-                <th class="px-4 py-3 font-medium whitespace-nowrap w-[280px]">文件</th>
-                <th class="px-4 py-3 font-medium whitespace-nowrap w-[170px]">所属用户 / 空间</th>
-                <th class="px-4 py-3 font-medium whitespace-nowrap w-[150px]">大小 / 分片</th>
-                <th class="px-4 py-3 font-medium whitespace-nowrap w-[140px]">聚合状态</th>
-                <th class="px-4 py-3 font-medium whitespace-nowrap w-[170px]">创建时间</th>
-                <th class="px-4 py-3 font-medium text-right whitespace-nowrap w-[96px]">明细</th>
+                <th class="px-4 py-3 font-medium whitespace-nowrap w-[260px]">文件</th>
+                <th class="px-4 py-3 font-medium whitespace-nowrap w-[160px]">所属用户 / 空间</th>
+                <th class="px-4 py-3 font-medium whitespace-nowrap w-[150px]">大小 / 模式</th>
+                <th class="px-4 py-3 font-medium whitespace-nowrap w-[150px]">状态</th>
+                <th class="px-4 py-3 font-medium whitespace-nowrap w-[190px]">创建 / 最后活跃</th>
+                <th class="px-4 py-3 font-medium text-right whitespace-nowrap w-[140px]">追踪 / 操作</th>
               </tr>
             </thead>
             <tbody>
@@ -368,34 +450,67 @@ onMounted(() => { void load() })
                   </td>
                   <td class="px-4 py-3 text-muted-foreground whitespace-nowrap tabular-nums">
                     <div>{{ formatBytes(task.sizeBytes) }} · {{ task.chunkCount }} 片</div>
-                    <div v-if="task.uploadMode" class="text-[11px] font-mono text-muted-foreground/80">
-                      {{ task.uploadMode === 'DIRECT' ? '对象直传' : '服务端中转' }}
+                    <div class="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono text-muted-foreground/80">
+                      <span v-if="task.uploadMode">{{ task.uploadMode === 'DIRECT' ? '对象直传' : '服务端中转' }}</span>
+                      <span v-if="task.clientType" class="rounded bg-muted px-1.5 py-0.2 text-[10px]">{{ task.clientType }}</span>
                     </div>
                   </td>
                   <td class="px-4 py-3 whitespace-nowrap">
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap" :class="statusBadgeClass(task.status)">
-                      {{ statusLabels[task.status] || task.status }}
+                    <span
+                      class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap"
+                      :class="statusBadgeClass(task.status, task.isStale)"
+                    >
+                      {{ displayStatusLabel(task.status, task.isStale) }}
                     </span>
                     <div v-if="(task.sessionCount || 1) > 1" class="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                      成功 {{ task.completedCount || 0 }} · 进行 {{ task.activeCount || 0 }} · 失败 {{ task.failedCount || 0 }}
+                      成功 {{ task.completedCount || 0 }} · 进行 {{ task.activeCount || 0 }}
+                      <template v-if="task.staleCount"> · 中断 {{ task.staleCount }}</template>
+                      <template v-if="task.failedCount"> · 失败 {{ task.failedCount }}</template>
                     </div>
                   </td>
                   <td class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap tabular-nums">
-                    {{ formatTime(task.createdAt) }}
+                    <div>{{ formatTime(task.createdAt) }}</div>
+                    <div v-if="task.lastActivityAt" class="mt-0.5 text-[11px] text-muted-foreground/75">
+                      活跃 {{ formatTime(task.lastActivityAt) }}
+                    </div>
                   </td>
                   <td class="px-4 py-3 text-right whitespace-nowrap">
-                    <Button
-                      v-if="(task.sessions?.length || 0) > 1"
-                      size="sm"
-                      variant="ghost"
-                      class="h-7 px-2 text-xs"
-                      @click="expandedId = expandedId === task.id ? null : task.id"
-                    >
-                      <ChevronUp v-if="expandedId === task.id" class="size-3.5" />
-                      <ChevronDown v-else class="size-3.5" />
-                      {{ expandedId === task.id ? '收起' : '展开' }}
-                    </Button>
-                    <span v-else class="text-xs text-muted-foreground font-mono">#{{ task.id.slice(-6) }}</span>
+                    <div class="inline-flex items-center justify-end gap-1">
+                      <Button
+                        v-if="task.traceId"
+                        size="sm"
+                        variant="ghost"
+                        class="h-7 px-2 text-xs text-primary"
+                        :title="`查看链路 ${task.traceId}`"
+                        @click="openTrace(task.traceId)"
+                      >
+                        <GitCommitHorizontal class="size-3.5" /> 链路
+                      </Button>
+                      <Button
+                        v-if="(task.sessionCount || 1) === 1 && (task.status === 'UPLOADING' || task.status === 'FAILED')"
+                        size="sm"
+                        variant="outline"
+                        class="h-7 px-2 text-xs text-destructive"
+                        :disabled="cancellingId === task.id"
+                        @click="forceCancelTask(task.id)"
+                      >
+                        <Ban class="size-3" /> 终止
+                      </Button>
+                      <Button
+                        v-if="(task.sessions?.length || 0) > 1"
+                        size="sm"
+                        variant="ghost"
+                        class="h-7 px-2 text-xs"
+                        @click="expandedId = expandedId === task.id ? null : task.id"
+                      >
+                        <ChevronUp v-if="expandedId === task.id" class="size-3.5" />
+                        <ChevronDown v-else class="size-3.5" />
+                        {{ expandedId === task.id ? '收起' : '展开' }}
+                      </Button>
+                      <span v-else-if="!task.traceId && task.status !== 'UPLOADING' && task.status !== 'FAILED'" class="text-xs text-muted-foreground font-mono">
+                        #{{ task.id.slice(-6) }}
+                      </span>
+                    </div>
                   </td>
                 </tr>
                 <tr v-if="expandedId === task.id && (task.sessions?.length || 0) > 1" class="border-t border-border bg-muted/30">
@@ -407,18 +522,43 @@ onMounted(() => { void load() })
                         :key="child.id"
                         class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2 text-xs"
                       >
-                        <div class="flex items-center gap-2.5 whitespace-nowrap">
+                        <div class="flex flex-wrap items-center gap-2.5 whitespace-nowrap">
                           <span class="font-mono text-muted-foreground">#{{ child.id }}</span>
-                          <span class="px-2 py-0.5 rounded-full font-medium" :class="statusBadgeClass(child.status)">
-                            {{ statusLabels[child.status] || child.status }}
+                          <span class="px-2 py-0.5 rounded-full font-medium" :class="statusBadgeClass(child.status, child.isStale)">
+                            {{ displayStatusLabel(child.status, child.isStale) }}
                           </span>
-                          <span class="text-muted-foreground">{{ child.chunkCount }} 片 · {{ child.uploadMode === 'DIRECT' ? '对象直传' : '中转' }}</span>
+                          <span class="text-muted-foreground">
+                            {{ child.chunkCount }} 片 · {{ child.uploadMode === 'DIRECT' ? '对象直传' : '中转' }}
+                            <template v-if="child.clientType"> · {{ child.clientType }}</template>
+                          </span>
                         </div>
-                        <div class="flex items-center gap-3 text-muted-foreground">
-                          <span v-if="child.completionError" class="text-destructive max-w-[300px] truncate" :title="child.completionError">
+                        <div class="flex flex-wrap items-center gap-2.5 text-muted-foreground">
+                          <span v-if="child.completionError" class="text-destructive max-w-[260px] truncate" :title="child.completionError">
                             {{ child.completionError }}
                           </span>
-                          <span class="tabular-nums whitespace-nowrap">{{ formatTime(child.createdAt) }}</span>
+                          <span class="tabular-nums whitespace-nowrap">
+                            {{ formatTime(child.createdAt) }}
+                            <template v-if="child.lastActivityAt"> · 活跃 {{ formatTime(child.lastActivityAt) }}</template>
+                          </span>
+                          <Button
+                            v-if="child.traceId"
+                            size="sm"
+                            variant="ghost"
+                            class="h-6 px-1.5 text-[11px] text-primary"
+                            @click="openTrace(child.traceId)"
+                          >
+                            <GitCommitHorizontal class="size-3" /> 链路
+                          </Button>
+                          <Button
+                            v-if="child.status === 'UPLOADING' || child.status === 'FAILED'"
+                            size="sm"
+                            variant="outline"
+                            class="h-6 px-2 text-[11px] text-destructive"
+                            :disabled="cancellingId === child.id"
+                            @click="forceCancelTask(child.id)"
+                          >
+                            终止
+                          </Button>
                         </div>
                       </div>
                     </div>
@@ -428,7 +568,7 @@ onMounted(() => { void load() })
             </tbody>
           </table>
         </div>
-        <AdminPagination
+        <DataPagination
           :page="page"
           :page-size="pageSize"
           :total="total"
@@ -516,7 +656,7 @@ onMounted(() => { void load() })
             </tbody>
           </table>
         </div>
-        <AdminPagination
+        <DataPagination
           :page="page"
           :page-size="pageSize"
           :total="total"

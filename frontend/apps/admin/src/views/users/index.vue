@@ -8,7 +8,7 @@ import { Input } from '@repo/ui/input'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
 import { getAdminMe } from '@/router'
-import AdminPagination from '@/components/AdminPagination.vue'
+import { DataPagination } from '@repo/ui/pagination'
 
 interface AdminUser {
   id: string
@@ -211,7 +211,7 @@ onMounted(async () => {
           </tbody>
         </table>
       </div>
-      <AdminPagination
+      <DataPagination
         :page="page"
         :page-size="pageSize"
         :total="total"

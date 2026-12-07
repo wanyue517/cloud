@@ -19,7 +19,7 @@ import { Input } from '@repo/ui/input'
 import { Switch } from '@repo/ui/switch'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
-import AdminPagination from '@/components/AdminPagination.vue'
+import { DataPagination } from '@repo/ui/pagination'
 
 interface DiskEntry {
   name: string
@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
               </tbody>
             </table>
           </div>
-          <AdminPagination
+          <DataPagination
             :page="mysqlPage"
             :page-size="mysqlPageSize"
             :total="mysql.tablesTotal"
@@ -748,7 +748,7 @@ onBeforeUnmount(() => {
               </tbody>
             </table>
           </div>
-          <AdminPagination
+          <DataPagination
             :page="redisKeyPage"
             :page-size="redisKeyPageSize"
             :total="redis.keys.length"

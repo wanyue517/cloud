@@ -4,6 +4,8 @@ import { ArrowLeft, ChevronRight, FolderPlus, LockKeyhole } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { Input } from '@repo/ui/input'
+import { DataPagination } from '@repo/ui/pagination'
+import { Select, type SelectOption } from '@repo/ui/select'
 import { toast } from '@repo/ui/toast'
 import { canWriteInRole } from '@repo/drive-core/categories'
 import { drive, type DriveNode, type Space } from '@/api/drive'
@@ -36,6 +38,12 @@ const sourceId = computed(() => props.nodes[0]?.spaceId || '')
 const source = computed(() => spaces.value.find(s => s.id === sourceId.value))
 const destination = computed(() => spaces.value.find(s => s.id === target.value))
 const writable = computed(() => spaces.value.filter(s => canWriteInRole(s.role)))
+const writableOptions = computed<SelectOption[]>(() =>
+  writable.value.map(s => ({
+    value: s.id,
+    label: `${s.name}${s.kind === 'PRIVATE' ? '（私密）' : s.kind === 'SHARED' ? '（共享）' : ''}`,
+  })),
+)
 const mixedSource = computed(() => props.nodes.some(n => n.spaceId !== sourceId.value))
 const excludedIds = computed(() => new Set(props.nodes.filter(n => n.spaceId === target.value).map(n => n.id)))
 const sameParent = computed(() => props.mode === 'MOVE' && props.nodes.every(n => n.spaceId === target.value && n.parentId === parent.value))
@@ -128,9 +136,14 @@ watch([target, parent, page, vaultReady], load)
         <DialogDescription>选择目标空间和文件夹；复制不会改变源文件。</DialogDescription>
       </DialogHeader>
       <label class="grid gap-1.5 text-sm">目标空间
-        <select :value="target" class="h-9 rounded-md border bg-background px-3" :disabled="busy" @change="chooseSpace(($event.target as HTMLSelectElement).value)">
-          <option v-for="s in writable" :key="s.id" :value="s.id">{{ s.name }}{{ s.kind === 'PRIVATE' ? '（私密）' : s.kind === 'SHARED' ? '（共享）' : '' }}</option>
-        </select>
+        <Select
+          :model-value="target"
+          :options="writableOptions"
+          :disabled="busy"
+          aria-label="目标空间"
+          placeholder="选择目标空间"
+          @update:model-value="chooseSpace"
+        />
       </label>
       <form v-if="needsVault && !vaultReady" class="rounded-lg border p-3 space-y-2" @submit.prevent="unlock">
         <p class="flex gap-2 items-center text-sm font-medium"><LockKeyhole :size="16" /> 验证私密保险箱</p>
@@ -157,7 +170,16 @@ watch([target, parent, page, vaultReady], load)
             <p v-if="!folders.length" class="p-4 text-center text-sm text-muted-foreground">此目录没有可选子文件夹</p>
           </template>
         </div>
-        <div v-if="total > 50" class="flex items-center justify-between text-xs"><Button variant="outline" size="sm" :disabled="page === 1 || busy" @click="page--">上一页</Button><span>{{ page }} / {{ Math.ceil(total / 50) }}</span><Button variant="outline" size="sm" :disabled="page * 50 >= total || busy" @click="page++">下一页</Button></div>
+        <DataPagination
+          v-if="total > 50"
+          :page="page"
+          :page-size="50"
+          :total="total"
+          :loading="busy || loading"
+          :show-size-changer="false"
+          class="rounded-lg border border-border px-3 py-2"
+          @update:page="p => { page = p }"
+        />
         <fieldset v-if="exportPrivate" class="rounded-lg border p-3 space-y-2 text-sm">
           <legend class="font-semibold px-1">移出私密空间后的可见性</legend>
           <label class="flex gap-2 items-start rounded-md p-2 bg-muted/40" :class="{ 'opacity-50': !hiddenAllowed }"><input v-model="privacy" type="radio" value="HIDDEN" :disabled="!hiddenAllowed || busy" /><span>设为隐藏文件或文件夹<small class="block text-muted-foreground">仅本人普通空间支持，需再次验证才能查看。</small></span></label>

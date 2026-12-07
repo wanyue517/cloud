@@ -134,16 +134,31 @@ export interface UploadSession {
   uploadMode?: string
   id: string
   spaceId: string
-  parentId: string
+  parentId?: string
   name: string
-  size: number
+  size?: number
+  sizeBytes?: number
   chunkSize: number
   chunkCount: number
   received?: number[]
+  receivedCount?: number
   status: string
+  isStale?: boolean
+  clientType?: string | null
+  completionError?: string | null
   fileId?: string | null
+  createdAt?: string
+  lastActivityAt?: string | null
   expiresAt?: string
   errorMessage?: string | null
+}
+
+export interface UploadSessionPagedResult {
+  summary: Record<string, number>
+  total: number
+  page: number
+  pageSize: number
+  items: UploadSession[]
 }
 
 export interface TextChunk {
@@ -566,6 +581,8 @@ export const mobileDriveApi = {
       fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig }),
     }, session, file, progress, signal, undefined, readPart, sendRange),
   listUploads: () => request.get<UploadSession[]>('/v1/uploads'),
+  listUploadsPaged: (params: { status?: string; page?: number; pageSize?: number } = {}) =>
+    request.get<UploadSessionPagedResult>('/v1/uploads/paged', params),
   getUploadSession: (uploadId: string, signal?: AbortSignal) =>
     request.get<UploadSession>(`/v1/uploads/${uploadId}`, undefined, { signal, silent: true }),
   createUploadSession: (

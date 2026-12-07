@@ -71,8 +71,14 @@ function handleConflictDecision(payload: { decision: UploadConflictDecision; app
   void resolveUploadConflict(compareTarget.value.id, payload.decision, payload.applyToAll)
 }
 
+type ServerFilter = 'ALL' | 'ACTIVE' | 'STALE' | 'COMPLETED' | 'FAILED'
 const serverSessions = ref<UploadSession[]>([])
+const serverSummary = ref<Record<string, number>>({ ALL: 0, ACTIVE: 0, STALE: 0, COMPLETED: 0, FAILED: 0 })
+const serverFilter = ref<ServerFilter>('ALL')
+const serverPage = ref(1)
+const serverTotal = ref(0)
 const serverLoading = ref(false)
+const serverLoadingMore = ref(false)
 const serverRefreshing = ref(false)
 const serverError = ref('')
 const cancellingId = ref('')
@@ -81,20 +87,45 @@ const tabs = computed<{ key: TaskTab; label: string; count: number }[]>(() => [
   { key: 'active', label: '进行中', count: activeUploadItems.value.length },
   { key: 'completed', label: '已完成', count: completedUploadItems.value.length },
   { key: 'paused', label: '暂停/失败', count: pausedOrFailedUploadItems.value.length },
-  { key: 'server', label: '服务端', count: serverSessions.value.length },
+  { key: 'server', label: '服务端', count: serverSummary.value.ALL ?? serverTotal.value },
 ])
 
-async function loadServerSessions() {
-  if (!serverRefreshing.value) serverLoading.value = true
+async function loadServerSessions(append = false) {
+  if (append) {
+    serverLoadingMore.value = true
+  } else {
+    serverPage.value = 1
+    if (!serverRefreshing.value) serverLoading.value = true
+  }
   serverError.value = ''
   try {
-    serverSessions.value = await mobileDriveApi.listUploads()
+    const res = await mobileDriveApi.listUploadsPaged({
+      status: serverFilter.value,
+      page: serverPage.value,
+      pageSize: 20,
+    })
+    serverSummary.value = res.summary || { ALL: 0, ACTIVE: 0, STALE: 0, COMPLETED: 0, FAILED: 0 }
+    serverTotal.value = Number(res.total ?? res.items.length)
+    serverSessions.value = append ? [...serverSessions.value, ...(res.items || [])] : (res.items || [])
   } catch (err) {
     serverError.value = normalizeErrorMessage(err, '加载服务端上传记录失败')
   } finally {
     serverLoading.value = false
+    serverLoadingMore.value = false
     serverRefreshing.value = false
   }
+}
+
+function switchServerFilter(next: ServerFilter) {
+  if (serverFilter.value === next) return
+  serverFilter.value = next
+  void loadServerSessions(false)
+}
+
+function loadMoreServerSessions() {
+  if (serverLoadingMore.value || serverSessions.value.length >= serverTotal.value) return
+  serverPage.value += 1
+  void loadServerSessions(true)
 }
 
 onMounted(() => {
@@ -144,7 +175,10 @@ const sessionLabels: Record<string, string> = {
   FAILED: '处理失败', COMPLETED: '已完成', CANCELLED: '已取消', EXPIRED: '已过期',
 }
 
-function sessionBadgeClass(status: string): string {
+function sessionBadgeClass(status: string, isStale?: boolean): string {
+  if (isStale && status === 'UPLOADING') {
+    return 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
+  }
   switch (status) {
     case 'COMPLETED':
       return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
@@ -159,6 +193,11 @@ function sessionBadgeClass(status: string): string {
     default:
       return 'bg-muted text-muted-foreground'
   }
+}
+
+function sessionStatusLabel(session: UploadSession): string {
+  if (session.isStale && session.status === 'UPLOADING') return '已中断'
+  return sessionLabels[session.status] || session.status
 }
 
 function formatSpeedEtaLine(speedBps?: number, etaSeconds?: number | null): string {
@@ -347,7 +386,7 @@ defineExpose({
           v-else-if="activeTab === 'server'"
           type="button"
           class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground active:bg-accent"
-          @click="loadServerSessions"
+          @click="loadServerSessions(false)"
         >
           <RefreshCw :size="13" :class="serverLoading ? 'animate-spin' : ''" />
           <span>刷新</span>
@@ -565,14 +604,33 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 服务端记录 Tab：无底部进度条，清晰展示状态胶囊、未完成分片与过期时间、清理按钮 -->
+    <!-- 服务端记录 Tab：支持状态筛选、已中断标记、分页加载与一键清理 -->
     <PullRefresh v-else v-model="serverRefreshing" @refresh="onRefreshServer">
+      <div class="flex items-center gap-1.5 overflow-x-auto px-3 pt-2 pb-1 no-scrollbar">
+        <button
+          v-for="opt in ([
+            { key: 'ALL', label: '全部', count: serverSummary.ALL || 0 },
+            { key: 'ACTIVE', label: '进行中', count: serverSummary.ACTIVE || 0 },
+            { key: 'STALE', label: '已中断', count: serverSummary.STALE || 0 },
+            { key: 'COMPLETED', label: '已完成', count: serverSummary.COMPLETED || 0 },
+            { key: 'FAILED', label: '异常/取消', count: serverSummary.FAILED || 0 },
+          ] as const)"
+          :key="opt.key"
+          type="button"
+          class="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+          :class="serverFilter === opt.key ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
+          @click="switchServerFilter(opt.key)"
+        >
+          {{ opt.label }} ({{ opt.count }})
+        </button>
+      </div>
+
       <DirectoryLoading v-if="serverLoading" label="正在加载任务" />
-      <ErrorState v-else-if="serverError" :message="serverError" @retry="loadServerSessions" />
+      <ErrorState v-else-if="serverError" :message="serverError" @retry="() => loadServerSessions(false)" />
       <EmptyState
         v-else-if="serverSessions.length === 0"
         title="服务端无上传会话记录"
-        description="大文件分片上传的断点会话会显示在这里"
+        description="当前筛选条件下没有服务端上传会话记录"
       />
       <div v-else class="m-record-list" :class="props.compact ? 'pb-4' : 'm-page pb-16'">
         <div
@@ -582,25 +640,35 @@ defineExpose({
         >
           <div class="min-w-0 flex-1">
             <p class="m-record-title truncate text-foreground">{{ safeTaskName(session) }}</p>
-            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words">
-              {{ formatBytes(session.size) }}<template v-if="session.status !== 'COMPLETED'"> · 分片 {{ session.received?.length ?? 0 }}/{{ session.chunkCount }}</template>
+            <p class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words tabular-nums">
+              {{ formatBytes(session.sizeBytes ?? session.size ?? 0) }}
+              <template v-if="session.status !== 'COMPLETED'">
+                · {{ session.uploadMode === 'DIRECT' ? `共 ${session.chunkCount} 片 (直传)` : `分片 ${session.receivedCount ?? session.received?.length ?? 0}/${session.chunkCount}` }}
+              </template>
+              <template v-if="session.clientType"> · {{ session.clientType }}</template>
             </p>
             <p
-              v-if="session.expiresAt && session.status !== 'COMPLETED' && session.status !== 'CANCELLED'"
-              class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words"
+              v-if="session.lastActivityAt || session.createdAt"
+              class="text-xs leading-snug text-muted-foreground mt-0.5 whitespace-normal break-words tabular-nums"
             >
-              过期时间：{{ formatDateTime(session.expiresAt) }}
+              最后活跃：{{ formatDateTime(session.lastActivityAt || session.createdAt || '') }}
+            </p>
+            <p
+              v-if="session.completionError"
+              class="text-xs leading-snug text-destructive mt-0.5 whitespace-normal break-words"
+            >
+              {{ session.completionError }}
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
             <span
               class="rounded-full px-2.5 py-0.5 text-xs font-medium shrink-0"
-              :class="sessionBadgeClass(session.status)"
+              :class="sessionBadgeClass(session.status, session.isStale)"
             >
-              {{ sessionLabels[session.status] || session.status }}
+              {{ sessionStatusLabel(session) }}
             </span>
             <button
-              v-if="session.status !== 'COMPLETED' && session.status !== 'CANCELLED'"
+              v-if="session.status === 'UPLOADING' || session.status === 'FAILED'"
               type="button"
               class="m-icon-action m-icon-action-plain text-destructive active:bg-destructive/10 shrink-0"
               aria-label="清理会话"
@@ -610,6 +678,12 @@ defineExpose({
               <Trash2 :size="15" />
             </button>
           </div>
+        </div>
+
+        <div v-if="serverSessions.length < serverTotal" class="flex justify-center py-3">
+          <IosButton size="sm" variant="secondary" :disabled="serverLoadingMore" @click="loadMoreServerSessions">
+            {{ serverLoadingMore ? '加载中…' : `加载更多 (${serverSessions.length}/${serverTotal})` }}
+          </IosButton>
         </div>
       </div>
     </PullRefresh>

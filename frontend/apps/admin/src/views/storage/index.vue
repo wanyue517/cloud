@@ -10,7 +10,7 @@ import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
 import UploadModeSettings from './components/UploadModeSettings.vue'
 import PlaybackSettings from './components/PlaybackSettings.vue'
-import AdminPagination from '@/components/AdminPagination.vue'
+import { DataPagination } from '@repo/ui/pagination'
 
 interface StorageProfileItem {
   id: string
@@ -505,7 +505,7 @@ onMounted(() => { void load() })
           </tbody>
         </table>
       </div>
-      <AdminPagination
+      <DataPagination
         :page="page"
         :page-size="pageSize"
         :total="profiles.length"

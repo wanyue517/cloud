@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   Activity,
   AlertTriangle,
@@ -14,14 +15,14 @@ import {
   Search,
   SearchCheck,
   Trash2,
-  X,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
 import { confirm } from '@repo/ui/confirm-dialog'
 import { Input } from '@repo/ui/input'
+import { DataPagination } from '@repo/ui/pagination'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@repo/ui/sheet'
 import { toast } from '@repo/ui/toast'
 import { request } from '@repo/session/request'
-import AdminPagination from '@/components/AdminPagination.vue'
 
 interface RequestLogEntry {
   traceId: string
@@ -411,7 +412,25 @@ watch(keyword, () => {
   }, 250)
 })
 
-onMounted(() => { void loadAll() })
+const route = useRoute()
+
+onMounted(() => {
+  void loadAll()
+  const traceId = typeof route.query.traceId === 'string' ? route.query.traceId.trim() : ''
+  if (traceId) {
+    void openTraceTimeline(traceId)
+  }
+})
+
+watch(
+  () => route.query.traceId,
+  (val) => {
+    const traceId = typeof val === 'string' ? val.trim() : ''
+    if (traceId) {
+      void openTraceTimeline(traceId)
+    }
+  },
+)
 </script>
 
 <template>
@@ -606,7 +625,7 @@ onMounted(() => { void loadAll() })
             </tbody>
           </table>
         </div>
-        <AdminPagination
+        <DataPagination
           :page="errorPage"
           :page-size="errorPageSize"
           :total="errorReports?.total ?? 0"
@@ -732,7 +751,7 @@ onMounted(() => { void loadAll() })
             </tbody>
           </table>
         </div>
-        <AdminPagination
+        <DataPagination
           :page="requestPage"
           :page-size="requestPageSize"
           :total="logsData?.total ?? 0"
@@ -744,24 +763,17 @@ onMounted(() => { void loadAll() })
     </template>
 
     <!-- 链路追踪时间线抽屉 -->
-    <div
-      v-if="traceDrawerOpen"
-      class="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]"
-      @click.self="traceDrawerOpen = false"
-    >
-      <div class="flex h-full w-full max-w-2xl flex-col bg-background border-l border-border shadow-2xl">
-        <header class="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
-          <div class="min-w-0">
-            <h3 class="text-base font-semibold flex items-center gap-2">
-              <GitCommitHorizontal class="size-4 text-primary shrink-0" />
-              <span>链路追踪时间线</span>
-            </h3>
-            <p class="text-xs font-mono text-muted-foreground truncate mt-0.5">{{ traceData?.traceId || '加载中…' }}</p>
-          </div>
-          <Button variant="ghost" size="sm" class="h-8 w-8 p-0" aria-label="关闭链路抽屉" @click="traceDrawerOpen = false">
-            <X class="size-4" />
-          </Button>
-        </header>
+    <Sheet v-model:open="traceDrawerOpen">
+      <SheetContent side="right" class="w-full gap-0 p-0 sm:max-w-2xl">
+        <SheetHeader class="border-b border-border px-5 py-4 pr-12 text-left">
+          <SheetTitle class="flex items-center gap-2 text-base font-semibold">
+            <GitCommitHorizontal class="size-4 shrink-0 text-primary" />
+            <span>链路追踪时间线</span>
+          </SheetTitle>
+          <SheetDescription class="truncate font-mono text-xs">
+            {{ traceData?.traceId || '加载中…' }}
+          </SheetDescription>
+        </SheetHeader>
 
         <div class="flex-1 overflow-y-auto p-5 space-y-4">
           <div v-if="traceLoading" class="py-12 text-center text-sm text-muted-foreground">正在聚合该 TraceId 的请求与异常记录…</div>
@@ -820,7 +832,7 @@ onMounted(() => { void loadAll() })
             </ol>
           </template>
         </div>
-      </div>
-    </div>
+      </SheetContent>
+    </Sheet>
   </div>
 </template>

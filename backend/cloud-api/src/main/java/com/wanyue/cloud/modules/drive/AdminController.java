@@ -484,8 +484,12 @@ public class AdminController {
         int safePage = Math.max(1, page);
         int safeSize = Math.max(1, Math.min(100, pageSize));
         var summaryRows = db.queryForList("SELECT status, COUNT(*) cnt FROM upload_session GROUP BY status");
+        Long staleCountObj = db.queryForObject(
+                "SELECT COUNT(*) FROM upload_session WHERE status='UPLOADING' AND COALESCE(last_activity_at, created_at) < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? MINUTE)",
+                Long.class, UploadService.STALE_UPLOAD_MINUTES);
         Map<String, Long> counts = new LinkedHashMap<>();
         counts.put("UPLOADING", 0L);
+        counts.put("STALE", staleCountObj == null ? 0L : staleCountObj);
         counts.put("QUEUED", 0L);
         counts.put("PROCESSING", 0L);
         counts.put("FAILED", 0L);
@@ -498,7 +502,8 @@ public class AdminController {
         String sql = "SELECT CAST(u.id AS CHAR) id, CAST(u.user_id AS CHAR) userId, CAST(u.space_id AS CHAR) spaceId, "
                 + "CAST(u.parent_id AS CHAR) parentId, u.name, u.size_bytes sizeBytes, u.chunk_count chunkCount, "
                 + "u.status, u.upload_mode uploadMode, u.completion_error completionError, "
-                + "u.created_at createdAt, u.expires_at expiresAt, "
+                + "u.trace_id traceId, u.client_type clientType, "
+                + "u.created_at createdAt, u.last_activity_at lastActivityAt, u.expires_at expiresAt, "
                 + "COALESCE(usr.display_name, '') ownerName, COALESCE(sp.name, '') spaceName, COALESCE(sp.kind, '') spaceKind, "
                 + "(sp.kind='PRIVATE' OR u.completion_private_token IS NOT NULL "
                 + "  OR EXISTS(SELECT 1 FROM file_node pn WHERE pn.id=u.parent_id AND pn.hidden=TRUE) "
@@ -508,6 +513,7 @@ public class AdminController {
                 + "LEFT JOIN space sp ON sp.id = u.space_id "
                 + "ORDER BY u.created_at DESC, u.id DESC LIMIT 1000";
         var rawRows = db.queryForList(sql);
+        java.time.Instant now = java.time.Instant.now();
 
         String statusFilter = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
         String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
@@ -526,24 +532,31 @@ public class AdminController {
             for (var group : groups.values()) {
                 var latest = group.get(0);
                 boolean isPrivate = toBool(latest.get("isPrivate"));
-                String aggregatedStatus = resolveAggregatedUploadStatus(group);
-                int completedCnt = 0, activeCnt = 0, failedCnt = 0;
+                String aggregatedStatus = resolveAggregatedUploadStatus(group, now);
+                int completedCnt = 0, activeCnt = 0, failedCnt = 0, staleCnt = 0;
                 List<Map<String, Object>> childSessions = new ArrayList<>();
                 for (var g : group) {
                     String st = String.valueOf(g.get("status"));
+                    boolean childStale = UploadService.isStaleUploading(st, g.get("lastActivityAt"), g.get("createdAt"), now);
                     if ("COMPLETED".equals(st)) completedCnt++;
-                    else if ("UPLOADING".equals(st) || "QUEUED".equals(st) || "PROCESSING".equals(st)) activeCnt++;
+                    else if ("QUEUED".equals(st) || "PROCESSING".equals(st) || ("UPLOADING".equals(st) && !childStale)) activeCnt++;
+                    else if (childStale) staleCnt++;
                     else if ("FAILED".equals(st)) failedCnt++;
                     Map<String, Object> child = new LinkedHashMap<>();
                     child.put("id", g.get("id"));
                     child.put("status", st);
+                    child.put("isStale", childStale);
                     child.put("chunkCount", g.get("chunkCount"));
                     child.put("uploadMode", g.get("uploadMode"));
+                    child.put("clientType", g.get("clientType"));
+                    child.put("traceId", g.get("traceId"));
                     child.put("completionError", isPrivate ? (g.get("completionError") == null ? null : "私密任务处理异常") : g.get("completionError"));
-                    child.put("createdAt", g.get("createdAt"));
-                    child.put("expiresAt", g.get("expiresAt"));
+                    child.put("createdAt", UploadService.toIsoUtc(g.get("createdAt")));
+                    child.put("lastActivityAt", UploadService.toIsoUtc(g.get("lastActivityAt") != null ? g.get("lastActivityAt") : g.get("createdAt")));
+                    child.put("expiresAt", UploadService.toIsoUtc(g.get("expiresAt")));
                     childSessions.add(child);
                 }
+                boolean itemStale = "UPLOADING".equals(aggregatedStatus) && activeCnt == 0 && staleCnt > 0;
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", latest.get("id"));
                 item.put("name", isPrivate ? "私密文件" : latest.get("name"));
@@ -551,15 +564,20 @@ public class AdminController {
                 item.put("sizeBytes", latest.get("sizeBytes"));
                 item.put("chunkCount", latest.get("chunkCount"));
                 item.put("status", aggregatedStatus);
+                item.put("isStale", itemStale);
                 item.put("uploadMode", latest.get("uploadMode"));
+                item.put("clientType", latest.get("clientType"));
+                item.put("traceId", latest.get("traceId"));
                 item.put("completionError", isPrivate ? (latest.get("completionError") == null ? null : "私密任务处理异常") : latest.get("completionError"));
-                item.put("createdAt", latest.get("createdAt"));
-                item.put("expiresAt", latest.get("expiresAt"));
+                item.put("createdAt", UploadService.toIsoUtc(latest.get("createdAt")));
+                item.put("lastActivityAt", UploadService.toIsoUtc(latest.get("lastActivityAt") != null ? latest.get("lastActivityAt") : latest.get("createdAt")));
+                item.put("expiresAt", UploadService.toIsoUtc(latest.get("expiresAt")));
                 item.put("ownerName", latest.get("ownerName"));
                 item.put("spaceName", isPrivate ? "私密空间" : latest.get("spaceName"));
                 item.put("sessionCount", group.size());
                 item.put("completedCount", completedCnt);
                 item.put("activeCount", activeCnt);
+                item.put("staleCount", staleCnt);
                 item.put("failedCount", failedCnt);
                 item.put("sessions", childSessions);
                 normalized.add(item);
@@ -568,6 +586,7 @@ public class AdminController {
             normalized = new ArrayList<>(rawRows.size());
             for (var row : rawRows) {
                 boolean isPrivate = toBool(row.get("isPrivate"));
+                boolean rowStale = UploadService.isStaleUploading(row.get("status"), row.get("lastActivityAt"), row.get("createdAt"), now);
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", row.get("id"));
                 item.put("name", isPrivate ? "私密文件" : row.get("name"));
@@ -575,10 +594,14 @@ public class AdminController {
                 item.put("sizeBytes", row.get("sizeBytes"));
                 item.put("chunkCount", row.get("chunkCount"));
                 item.put("status", row.get("status"));
+                item.put("isStale", rowStale);
                 item.put("uploadMode", row.get("uploadMode"));
+                item.put("clientType", row.get("clientType"));
+                item.put("traceId", row.get("traceId"));
                 item.put("completionError", isPrivate ? (row.get("completionError") == null ? null : "私密任务处理异常") : row.get("completionError"));
-                item.put("createdAt", row.get("createdAt"));
-                item.put("expiresAt", row.get("expiresAt"));
+                item.put("createdAt", UploadService.toIsoUtc(row.get("createdAt")));
+                item.put("lastActivityAt", UploadService.toIsoUtc(row.get("lastActivityAt") != null ? row.get("lastActivityAt") : row.get("createdAt")));
+                item.put("expiresAt", UploadService.toIsoUtc(row.get("expiresAt")));
                 item.put("ownerName", row.get("ownerName"));
                 item.put("spaceName", isPrivate ? "私密空间" : row.get("spaceName"));
                 item.put("sessionCount", 1);
@@ -590,13 +613,18 @@ public class AdminController {
         List<Map<String, Object>> filtered = new ArrayList<>();
         for (var item : normalized) {
             if (!statusFilter.isEmpty() && !"ALL".equals(statusFilter)) {
-                if (!statusFilter.equals(String.valueOf(item.get("status")))) continue;
+                if ("STALE".equals(statusFilter)) {
+                    if (!Boolean.TRUE.equals(item.get("isStale"))) continue;
+                } else if (!statusFilter.equals(String.valueOf(item.get("status")))) {
+                    continue;
+                }
             }
             if (!kw.isEmpty()) {
                 String name = String.valueOf(item.getOrDefault("name", "")).toLowerCase(Locale.ROOT);
                 String owner = String.valueOf(item.getOrDefault("ownerName", "")).toLowerCase(Locale.ROOT);
                 String space = String.valueOf(item.getOrDefault("spaceName", "")).toLowerCase(Locale.ROOT);
-                if (!name.contains(kw) && !owner.contains(kw) && !space.contains(kw)) continue;
+                String trace = String.valueOf(item.getOrDefault("traceId", "")).toLowerCase(Locale.ROOT);
+                if (!name.contains(kw) && !owner.contains(kw) && !space.contains(kw) && !trace.contains(kw)) continue;
             }
             filtered.add(item);
         }
@@ -613,15 +641,22 @@ public class AdminController {
         return R.ok(out);
     }
 
-    private static String resolveAggregatedUploadStatus(List<Map<String, Object>> group) {
-        Set<String> statuses = new HashSet<>();
-        for (var row : group) statuses.add(String.valueOf(row.get("status")));
-        if (statuses.contains("PROCESSING")) return "PROCESSING";
-        if (statuses.contains("QUEUED")) return "QUEUED";
-        if (statuses.contains("UPLOADING")) return "UPLOADING";
-        if (statuses.contains("COMPLETED")) return "COMPLETED";
-        if (statuses.contains("FAILED")) return "FAILED";
-        if (statuses.contains("CANCELLED")) return "CANCELLED";
+    private static String resolveAggregatedUploadStatus(List<Map<String, Object>> group, java.time.Instant now) {
+        boolean hasActiveUploading = false;
+        boolean hasProcessing = false;
+        boolean hasQueued = false;
+        boolean hasCompleted = false;
+        for (var row : group) {
+            String st = String.valueOf(row.get("status"));
+            if ("PROCESSING".equals(st)) hasProcessing = true;
+            else if ("QUEUED".equals(st)) hasQueued = true;
+            else if ("UPLOADING".equals(st) && !UploadService.isStaleUploading(st, row.get("lastActivityAt"), row.get("createdAt"), now)) hasActiveUploading = true;
+            else if ("COMPLETED".equals(st)) hasCompleted = true;
+        }
+        if (hasProcessing) return "PROCESSING";
+        if (hasQueued) return "QUEUED";
+        if (hasActiveUploading) return "UPLOADING";
+        if (hasCompleted) return "COMPLETED";
         return String.valueOf(group.get(0).get("status"));
     }
 
@@ -629,6 +664,18 @@ public class AdminController {
     public R<Map<String, Object>> cleanupExpiredTasks() {
         int cleaned = uploadService.cleanExpiredAndCount();
         return R.ok(Map.of("cleaned", cleaned));
+    }
+
+    @PostMapping("/tasks/cleanup-stale")
+    public R<Map<String, Object>> cleanupStaleTasks(@RequestParam(defaultValue = "15") int staleMinutes) {
+        int cleaned = uploadService.cleanStaleUploading(staleMinutes);
+        return R.ok(Map.of("cleaned", cleaned));
+    }
+
+    @PostMapping("/tasks/{id}/cancel")
+    public R<Void> forceCancelTask(@PathVariable long id) {
+        uploadService.adminForceCancel(id);
+        return R.ok();
     }
 
     public record FilePolicyInput(
