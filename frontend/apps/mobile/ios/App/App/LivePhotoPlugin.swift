@@ -1548,11 +1548,17 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
         _ = session
     }
     func put(_ call: CAPPluginCall) {
-        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme == "https",
+        let startRaw = call.getDouble("start") ?? -1
+        let endRaw = call.getDouble("end") ?? -1
+        let start = startRaw.isFinite ? Int64(startRaw) : -1
+        let end = endRaw.isFinite ? Int64(endRaw) : -1
+        guard let raw = call.getString("url"), let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
               let path = call.getString("path"), let source = URL(string: path), source.isFileURL,
               let key = call.getString("key"), key.range(of: "^[0-9]+-[0-9]+$", options: .regularExpression) != nil,
-              let start = call.getInt("start"), let end = call.getInt("end"), start >= 0, end > start,
-              end - start <= 128 * 1024 * 1024 else { call.reject("后台分片参数无效"); return }
+              start >= 0, end > start,
+              end - start <= Int64(128 * 1024 * 1024) else { call.reject("后台分片参数无效"); return }
+        let wifiOnly = call.getBool("wifiOnly") ?? true
         let generation = cancelledGeneration
         session.getAllTasks { tasks in
             DispatchQueue.main.async {
@@ -1561,39 +1567,51 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
                     self.calls[key] = call
                     return
                 }
-                do {
-                    let file = try self.partDirectory().appendingPathComponent(key)
-                    // The bridge only reads exports from this app's own photo cache.
-                    let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-                    let root = cache.appendingPathComponent("cloudlane-live").resolvingSymlinksInPath().path + "/"
-                    guard source.resolvingSymlinksInPath().path.hasPrefix(root) else { throw LivePhotoPlugin.failure("后台文件路径无效") }
-                    try? FileManager.default.removeItem(at: file)
-                    guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
-                        throw LivePhotoPlugin.failure("无法创建后台分片")
-                    }
+                DispatchQueue.global(qos: .utility).async {
                     do {
-                        let input = try FileHandle(forReadingFrom: source)
-                        defer { try? input.close() }
-                        let output = try FileHandle(forWritingTo: file)
-                        defer { try? output.close() }
-                        try input.seek(toOffset: UInt64(start))
-                        var remaining = end - start
-                        while remaining > 0 {
-                            let data = try input.read(upToCount: min(remaining, 256 * 1024)) ?? Data()
-                            guard !data.isEmpty else { throw LivePhotoPlugin.failure("后台分片读取不完整") }
-                            try output.write(contentsOf: data)
-                            remaining -= data.count
+                        let file = try self.partDirectory().appendingPathComponent(key)
+                        // The bridge only reads exports from this app's own photo cache.
+                        let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                        let root = cache.appendingPathComponent("cloudlane-live").resolvingSymlinksInPath().path + "/"
+                        guard source.resolvingSymlinksInPath().path.hasPrefix(root) else { throw LivePhotoPlugin.failure("后台文件路径无效") }
+                        try? FileManager.default.removeItem(at: file)
+                        guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+                            throw LivePhotoPlugin.failure("无法创建后台分片")
                         }
-                    } catch { try? FileManager.default.removeItem(at: file); throw error }
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "PUT"
-                    request.allowsCellularAccess = !(call.getBool("wifiOnly") ?? true)
-                    request.httpShouldHandleCookies = false
-                    self.calls[key] = call
-                    let task = self.session.uploadTask(with: request, fromFile: file)
-                    task.taskDescription = key
-                    task.resume()
-                } catch { call.reject(error.localizedDescription) }
+                        do {
+                            let input = try FileHandle(forReadingFrom: source)
+                            defer { try? input.close() }
+                            let output = try FileHandle(forWritingTo: file)
+                            defer { try? output.close() }
+                            try input.seek(toOffset: UInt64(start))
+                            var remaining = end - start
+                            while remaining > 0 {
+                                let step = Int(min(remaining, Int64(256 * 1024)))
+                                let data = try input.read(upToCount: step) ?? Data()
+                                guard !data.isEmpty else { throw LivePhotoPlugin.failure("后台分片读取不完整") }
+                                try output.write(contentsOf: data)
+                                remaining -= Int64(data.count)
+                            }
+                        } catch { try? FileManager.default.removeItem(at: file); throw error }
+                        DispatchQueue.main.async {
+                            guard self.cancelledGeneration == generation else {
+                                try? FileManager.default.removeItem(at: file)
+                                call.reject("备份已暂停")
+                                return
+                            }
+                            var request = URLRequest(url: url)
+                            request.httpMethod = "PUT"
+                            request.allowsCellularAccess = !wifiOnly
+                            request.httpShouldHandleCookies = false
+                            self.calls[key] = call
+                            let task = self.session.uploadTask(with: request, fromFile: file)
+                            task.taskDescription = key
+                            task.resume()
+                        }
+                    } catch {
+                        DispatchQueue.main.async { call.reject(error.localizedDescription) }
+                    }
+                }
             }
         }
     }

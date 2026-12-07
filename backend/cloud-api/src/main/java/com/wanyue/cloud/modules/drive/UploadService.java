@@ -150,7 +150,12 @@ public class UploadService {
         String configuredMode = String.valueOf(uploadConfig.get("upload_mode"));
         boolean isDirect = "S3".equals(uploadConfig.get("provider")) && input.size() > 0 &&
                 ("DIRECT".equals(configuredMode) || "AUTO".equals(configuredMode) && input.size() >= number(uploadConfig, "direct_threshold_bytes"));
-        if (isDirect) chunkSize = (int) number(uploadConfig, "direct_chunk_size");
+        if (isDirect) {
+            long configuredDirectChunk = Math.max(5L * 1024 * 1024, number(uploadConfig, "direct_chunk_size"));
+            long minForPartLimit = input.size() > 0 ? (input.size() + 9999L) / 10000L : configuredDirectChunk;
+            long aligned = ((Math.max(configuredDirectChunk, minForPartLimit) + (1024L * 1024 - 1)) / (1024L * 1024)) * (1024L * 1024);
+            chunkSize = (int) Math.min(Integer.MAX_VALUE, aligned);
+        }
         long id = IdWorker.getId();
         int count = (int) Math.max(1, (input.size() + chunkSize - 1) / chunkSize);
 

@@ -210,9 +210,10 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
   if (session.status === 'SKIPPED' && resume && resume.conflict !== 'LIVE') return ''
   let fileId = session.fileId || ''
   if (session.status !== 'COMPLETED') {
-    if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, resume ? async (url, index, start, end, partSignal) => {
+    const useNativeRangePut = supportsNativeLivePhoto()
+    if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, useNativeRangePut ? async (url, index, start, end, partSignal) => {
       partSignal.throwIfAborted()
-      await bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume.wifiOnly })
+      await bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume ? resume.wifiOnly : false })
       partSignal.throwIfAborted()
     } : undefined)
     const received = new Set(session.received ?? [])
@@ -602,25 +603,30 @@ export async function stageNativeManualUpload(options: {
   sha256?: string
 }): Promise<NativeManualUploadItem[]> {
   const id = `native-${typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
-  await bridge.manualUploadStageBegin({
-    id,
-    spaceId: options.spaceId,
-    parentId: options.parentId,
-    name: options.name,
-    mimeType: options.file.type || 'application/octet-stream',
-    size: options.file.size,
-    serverOrigin: options.serverOrigin,
-    isPrivate: options.isPrivate,
-    sha256: options.sha256,
-  })
-  const CHUNK_BYTES = 4 * 1024 * 1024
-  for (let offset = 0; offset < options.file.size; offset += CHUNK_BYTES) {
-    const slice = options.file.slice(offset, Math.min(options.file.size, offset + CHUNK_BYTES))
-    const buf = await slice.arrayBuffer()
-    await bridge.manualUploadStageAppend({ id, data: arrayBufferToBase64(buf) })
+  try {
+    await bridge.manualUploadStageBegin({
+      id,
+      spaceId: options.spaceId,
+      parentId: options.parentId,
+      name: options.name,
+      mimeType: options.file.type || 'application/octet-stream',
+      size: options.file.size,
+      serverOrigin: options.serverOrigin,
+      isPrivate: options.isPrivate,
+      sha256: options.sha256,
+    })
+    const CHUNK_BYTES = 4 * 1024 * 1024
+    for (let offset = 0; offset < options.file.size; offset += CHUNK_BYTES) {
+      const slice = options.file.slice(offset, Math.min(options.file.size, offset + CHUNK_BYTES))
+      const buf = await slice.arrayBuffer()
+      await bridge.manualUploadStageAppend({ id, data: arrayBufferToBase64(buf) })
+    }
+    const { items } = await bridge.manualUploadStageCommit({ id, privateToken: options.privateToken })
+    return items ?? []
+  } catch (err) {
+    await bridge.manualUploadCancel({ id }).catch(() => {})
+    throw err
   }
-  const { items } = await bridge.manualUploadStageCommit({ id, privateToken: options.privateToken })
-  return items ?? []
 }
 
 export async function listNativeManualUploads(): Promise<NativeManualUploadItem[]> {
