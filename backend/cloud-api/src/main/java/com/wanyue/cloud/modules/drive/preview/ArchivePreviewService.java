@@ -156,12 +156,15 @@ public class ArchivePreviewService {
         return new ArchiveListing("ZIP", total, truncated, entries);
     }
 
+    private static final long MAX_TAR_DECOMPRESS_BYTES = 256L * 1024 * 1024;
+    private final java.util.concurrent.Semaphore extractSlots = new java.util.concurrent.Semaphore(4);
+
     private ArchiveListing listTar(InputStream rawStream, boolean gzip) throws IOException {
         List<ArchiveEntry> entries = new ArrayList<>();
         boolean truncated = false;
         int total = 0;
         try (InputStream raw = new BufferedInputStream(rawStream);
-             InputStream unwrapped = gzip ? new GzipCompressorInputStream(raw) : raw;
+             InputStream unwrapped = gzip ? new BoundedReadStream(new GzipCompressorInputStream(raw), MAX_TAR_DECOMPRESS_BYTES) : raw;
              TarArchiveInputStream tar = new TarArchiveInputStream(unwrapped)) {
             TarArchiveEntry e;
             while ((e = tar.getNextEntry()) != null) {
@@ -170,7 +173,7 @@ public class ArchivePreviewService {
                 total++;
                 if (entries.size() >= maxEntries) {
                     truncated = true;
-                    continue;
+                    break;
                 }
                 entries.add(new ArchiveEntry(
                         safe,
@@ -185,6 +188,7 @@ public class ArchivePreviewService {
     }
 
     private ExtractedEntry extractZipEntry(SeekableByteChannel channel, String targetPath) throws IOException {
+        acquireExtractSlot();
         try (ZipFile zip = openZip(channel)) {
             Enumeration<ZipArchiveEntry> en = zip.getEntries();
             while (en.hasMoreElements()) {
@@ -193,24 +197,27 @@ public class ArchivePreviewService {
                 String safe = tryNormalizeEntryPath(e.getName());
                 if (targetPath.equals(safe)) {
                     if (e.getSize() > maxExtractBytes) {
-                        throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "归档内单文件超出在线提取大小上限");
+                        throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "压缩包内该文件较大，暂不支持在线预览，请下载后查看");
                     }
                     if (e.getCompressedSize() > 0 && e.getSize() > 1024 * 1024
                             && ((double) e.getSize() / (double) e.getCompressedSize()) > maxCompressionRatio) {
-                        throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "检测到异常高压缩比文件（疑似压缩炸弹），已拒绝提取");
+                        throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "该文件存在安全风险，暂不支持在线解压");
                     }
                     try (InputStream in = zip.getInputStream(e)) {
                         return new ExtractedEntry(extractBaseName(safe), readBounded(in, maxExtractBytes));
                     }
                 }
             }
+        } finally {
+            extractSlots.release();
         }
         throw BizException.notFound("压缩包内不存在该文件");
     }
 
     private ExtractedEntry extractTarEntry(InputStream rawStream, boolean gzip, String targetPath) throws IOException {
+        acquireExtractSlot();
         try (InputStream raw = new BufferedInputStream(rawStream);
-             InputStream unwrapped = gzip ? new GzipCompressorInputStream(raw) : raw;
+             InputStream unwrapped = gzip ? new BoundedReadStream(new GzipCompressorInputStream(raw), MAX_TAR_DECOMPRESS_BYTES) : raw;
              TarArchiveInputStream tar = new TarArchiveInputStream(unwrapped)) {
             TarArchiveEntry e;
             while ((e = tar.getNextEntry()) != null) {
@@ -218,13 +225,57 @@ public class ArchivePreviewService {
                 String safe = tryNormalizeEntryPath(e.getName());
                 if (targetPath.equals(safe)) {
                     if (e.getSize() > maxExtractBytes) {
-                        throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "归档内单文件超出在线提取大小上限");
+                        throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "压缩包内该文件较大，暂不支持在线预览，请下载后查看");
                     }
                     return new ExtractedEntry(extractBaseName(safe), readBounded(tar, maxExtractBytes));
                 }
             }
+        } finally {
+            extractSlots.release();
         }
         throw BizException.notFound("压缩包内不存在该文件");
+    }
+
+    private void acquireExtractSlot() {
+        try {
+            if (!extractSlots.tryAcquire(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "在线解压较繁忙，请稍后重试");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "在线解压已中断，请重试");
+        }
+    }
+
+    private static final class BoundedReadStream extends FilterInputStream {
+        private final long maxBytes;
+        private long readCount;
+
+        BoundedReadStream(InputStream in, long maxBytes) {
+            super(in);
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b != -1 && ++readCount > maxBytes) {
+                throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "压缩包解压体积超出安全上限，请下载后查看");
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                readCount += n;
+                if (readCount > maxBytes) {
+                    throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "压缩包解压体积超出安全上限，请下载后查看");
+                }
+            }
+            return n;
+        }
     }
 
     private static byte[] readBounded(InputStream in, long maxBytes) throws IOException {

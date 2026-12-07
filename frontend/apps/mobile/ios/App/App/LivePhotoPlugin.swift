@@ -30,6 +30,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         CAPPluginMethod(name: "clearOtherCaches", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveMediaToPhotos", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "backupList", returnType: CAPPluginReturnPromise),
@@ -80,15 +81,17 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
 
     @objc func verifyIdentity(_ call: CAPPluginCall) {
         let context = LAContext()
-        context.localizedFallbackTitle = ""
         var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            call.reject("设备生物识别不可用"); return
+        let policy: LAPolicy = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+            ? .deviceOwnerAuthentication
+            : .deviceOwnerAuthenticationWithBiometrics
+        guard context.canEvaluatePolicy(policy, error: &error) else {
+            call.reject("设备身份验证不可用"); return
         }
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: call.getString("reason") ?? "验证挽月云盘身份") { success, error in
+        context.evaluatePolicy(policy, localizedReason: call.getString("reason") ?? "验证挽月云盘身份") { success, error in
             DispatchQueue.main.async {
                 if success { call.resolve() }
-                else { call.reject(error?.localizedDescription ?? "生物识别验证失败") }
+                else { call.reject(error?.localizedDescription ?? "身份验证未通过") }
             }
         }
     }
@@ -257,6 +260,133 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         let call = exportCall
         exportCall = nil
         call?.resolve(["saved": !urls.isEmpty])
+    }
+
+    @objc func downloadFile(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url"), let url = URL(string: urlStr),
+              let rawName = call.getString("filename"), !rawName.isEmpty else {
+            call.reject("下载参数无效"); return
+        }
+        let safeName = (rawName as NSString).lastPathComponent
+        let target = call.getString("target") ?? "file"
+        let mediaKind = call.getString("mediaKind") ?? "other"
+        let authHeader = call.getString("authorization")
+        let privateToken = call.getString("privateToken")
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        if let authHeader = authHeader, !authHeader.isEmpty {
+            req.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        }
+        if let privateToken = privateToken, !privateToken.isEmpty {
+            req.setValue(privateToken, forHTTPHeaderField: "X-Private-Token")
+        }
+
+        var bgLease: UIBackgroundTaskIdentifier = .invalid
+        DispatchQueue.main.async {
+            bgLease = UIApplication.shared.beginBackgroundTask(withName: "cloudlane.native.download") {
+                if bgLease != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgLease)
+                    bgLease = .invalid
+                }
+            }
+        }
+        let endLease = {
+            DispatchQueue.main.async {
+                if bgLease != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgLease)
+                    bgLease = .invalid
+                }
+            }
+        }
+
+        let task = URLSession.shared.downloadTask(with: req) { tempURL, response, error in
+            if let error = error {
+                endLease()
+                call.reject(error.localizedDescription)
+                return
+            }
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                endLease()
+                call.reject("下载失败，请稍后重试")
+                return
+            }
+            guard let tempURL = tempURL else {
+                endLease()
+                call.reject("下载文件为空")
+                return
+            }
+            let fm = FileManager.default
+            let stagingDir = fm.temporaryDirectory.appendingPathComponent("cloudlane-dl-\(UUID().uuidString)", isDirectory: true)
+            let stagedFile = stagingDir.appendingPathComponent(safeName)
+            do {
+                try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                try fm.moveItem(at: tempURL, to: stagedFile)
+            } catch {
+                endLease()
+                call.reject("保存临时文件失败")
+                return
+            }
+
+            if target == "photos" && (mediaKind == "image" || mediaKind == "video") {
+                let saveBlock = {
+                    PHPhotoLibrary.shared().performChanges({
+                        if mediaKind == "video" {
+                            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: stagedFile)
+                        } else {
+                            PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: stagedFile)
+                        }
+                    }) { ok, err in
+                        try? fm.removeItem(at: stagingDir)
+                        endLease()
+                        if ok { call.resolve(["savedTo": "photos"]) }
+                        else { call.reject(err?.localizedDescription ?? "保存到相册失败") }
+                    }
+                }
+                if #available(iOS 14, *) {
+                    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                        if status == .authorized || status == .limited { saveBlock() }
+                        else {
+                            try? fm.removeItem(at: stagingDir)
+                            endLease()
+                            call.reject("请先在系统设置中允许访问相册")
+                        }
+                    }
+                } else {
+                    PHPhotoLibrary.requestAuthorization { status in
+                        if status == .authorized { saveBlock() }
+                        else {
+                            try? fm.removeItem(at: stagingDir)
+                            endLease()
+                            call.reject("请先在系统设置中允许访问相册")
+                        }
+                    }
+                }
+            } else {
+                do {
+                    let docs = try fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                    let destDir = docs.appendingPathComponent("Downloads", isDirectory: true)
+                    try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+                    var dest = destDir.appendingPathComponent(safeName)
+                    if fm.fileExists(atPath: dest.path) {
+                        let base = (safeName as NSString).deletingPathExtension
+                        let ext = (safeName as NSString).pathExtension
+                        let suffix = String(Int(Date().timeIntervalSince1970))
+                        let alt = ext.isEmpty ? "\(base)_\(suffix)" : "\(base)_\(suffix).\(ext)"
+                        dest = destDir.appendingPathComponent(alt)
+                    }
+                    try fm.moveItem(at: stagedFile, to: dest)
+                    try? fm.removeItem(at: stagingDir)
+                    endLease()
+                    call.resolve(["savedTo": "file", "path": dest.path])
+                } catch {
+                    try? fm.removeItem(at: stagingDir)
+                    endLease()
+                    call.reject("导出文件失败")
+                }
+            }
+        }
+        task.resume()
     }
 
     @objc func saveMediaToPhotos(_ call: CAPPluginCall) {
@@ -1686,7 +1816,16 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     private var activeBGTask: BGTask?
     private var bgLease: UIBackgroundTaskIdentifier = .invalid
     private var bgSessionCompletion: (() -> Void)?
+    private var pendingBgAsyncCount = 0
+    private var bgEventsFinished = false
     private var consecutiveFailures = 0
+
+    private func flushBgSessionCompletionIfReadyLocked() {
+        guard bgEventsFinished, pendingBgAsyncCount == 0, let handler = bgSessionCompletion else { return }
+        bgSessionCompletion = nil
+        bgEventsFinished = false
+        DispatchQueue.main.async { handler() }
+    }
 
     private lazy var uploadSession: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
@@ -2506,7 +2645,10 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             try await Task.sleep(nanoseconds: 1_200_000_000)
             session = try await apiRequest(config: config, method: "GET", path: "/v1/uploads/\(uploadId)")
         }
-        return stringId(session["fileId"]) ?? ""
+        if let fid = stringId(session["fileId"]), !fid.isEmpty {
+            return fid
+        }
+        throw NSError(domain: "CloudlaneBackup", code: 10, userInfo: [NSLocalizedDescriptionKey: "文件处理超时，稍后将自动重试"])
     }
 
     // MARK: - URLSessionTaskDelegate (Runs Even While Screen Locked)
@@ -2543,9 +2685,31 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             }
             self.savePendingUpload(state)
             self.isDispatching = true
+            self.pendingBgAsyncCount += 1
             let stateSnapshot = state
+            var taskLease: UIBackgroundTaskIdentifier = .invalid
+            DispatchQueue.main.async {
+                taskLease = UIApplication.shared.beginBackgroundTask(withName: "cloudlane.bgBackup.chunkAdvance") {
+                    if taskLease != .invalid {
+                        UIApplication.shared.endBackgroundTask(taskLease)
+                        taskLease = .invalid
+                    }
+                }
+            }
             Task { [weak self] in
                 guard let self = self else { return }
+                defer {
+                    self.workQueue.async {
+                        self.pendingBgAsyncCount = max(0, self.pendingBgAsyncCount - 1)
+                        self.flushBgSessionCompletionIfReadyLocked()
+                    }
+                    DispatchQueue.main.async {
+                        if taskLease != .invalid {
+                            UIApplication.shared.endBackgroundTask(taskLease)
+                            taskLease = .invalid
+                        }
+                    }
+                }
                 var nextState = stateSnapshot
                 do {
                     try await self.scheduleNextChunk(state: &nextState, config: config)
@@ -2571,9 +2735,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         workQueue.async {
-            let handler = self.bgSessionCompletion
-            self.bgSessionCompletion = nil
-            DispatchQueue.main.async { handler?() }
+            self.bgEventsFinished = true
+            self.flushBgSessionCompletionIfReadyLocked()
         }
     }
 
@@ -2939,6 +3102,15 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
     private var activeMaxConcurrency: Int = 4
     private var privateTokens: [String: String] = [:] // spaceId (or "*") -> transient in-memory token only
     private var bgSessionCompletion: (() -> Void)?
+    private var pendingBgAsyncCount = 0
+    private var bgEventsFinished = false
+
+    private func flushBgSessionCompletionIfReadyLocked() {
+        guard bgEventsFinished, pendingBgAsyncCount == 0, let handler = bgSessionCompletion else { return }
+        bgSessionCompletion = nil
+        bgEventsFinished = false
+        DispatchQueue.main.async { handler() }
+    }
 
     private lazy var apiSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -3529,7 +3701,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         }
         UserDefaults.standard.set(nowMs, forKey: "CapacitorStorage.cloudlane.tokenUpdatedAt")
         // Signal JS warm-resume drainCompleted() to pull rotated tokens into in-memory TokenStorage.
-        UserDefaults.standard.set(true, forKey: "cloudlane.native.backup.tokenRefreshed")
+        UserDefaults.standard.set(true, forKey: "cloudlane.native.bgBackup.tokenRefreshed.v1")
         return true
     }
 
@@ -4098,7 +4270,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 let origin = self.records[idx].serverOrigin
                 self.activeRunId += 1
                 let nextRunId = self.activeRunId
-                Task.detached(priority: .utility) {
+                self.runTrackedBgAsyncLocked {
                     if await self.refreshAccessToken(origin: origin) {
                         await self.startOrContinue(recordId: recordId, runId: nextRunId)
                     } else {
@@ -4108,12 +4280,12 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 return
             }
             guard (200..<300).contains(code) else {
-                if !coldWake && self.isRetryableTransportError(nil, statusCode: code)
+                if !coldWake && (code == 403 || self.isRetryableTransportError(nil, statusCode: code))
                     && self.scheduleChunkRetryLocked(recordId: recordId, runId: self.activeRunId, chunkIdx: chunkIdx, idx: idx) {
                     return
                 }
                 self.cancelBackgroundTasksLocked(forRecordId: recordId, runId: parsed.runId)
-                self.failRecord(recordId, message: "分片上传失败（HTTP \(code)）")
+                self.failRecord(recordId, message: "文件上传失败，请重试")
                 return
             }
             // Pin activeRecordId & pumping across background cold-start wakes so manualUploadList() never double-schedules.
@@ -4123,7 +4295,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                 self.activeRunId += 1
                 let wakeRunId = self.activeRunId
                 // Re-hydrate exact received list from server once after a process kill wake
-                Task.detached(priority: .utility) {
+                self.runTrackedBgAsyncLocked {
                     await self.startOrContinue(recordId: recordId, runId: wakeRunId)
                 }
             } else {
@@ -4137,7 +4309,7 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
                     self.records[idx].percent = pct
                     self.emitUpdateLocked()
                 }
-                Task.detached(priority: .utility) {
+                self.runTrackedBgAsyncLocked {
                     do {
                         try await self.dispatchNextChunks(recordId: recordId, runId: currentRunId)
                     } catch {
@@ -4150,11 +4322,39 @@ final class NativeManualUploadManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private func runTrackedBgAsyncLocked(_ work: @escaping () async -> Void) {
+        pendingBgAsyncCount += 1
+        var lease: UIBackgroundTaskIdentifier = .invalid
+        DispatchQueue.main.async {
+            lease = UIApplication.shared.beginBackgroundTask(withName: "cloudlane.manualUpload.advance") {
+                if lease != .invalid {
+                    UIApplication.shared.endBackgroundTask(lease)
+                    lease = .invalid
+                }
+            }
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            defer {
+                self?.workQueue.async {
+                    guard let self = self else { return }
+                    self.pendingBgAsyncCount = max(0, self.pendingBgAsyncCount - 1)
+                    self.flushBgSessionCompletionIfReadyLocked()
+                }
+                DispatchQueue.main.async {
+                    if lease != .invalid {
+                        UIApplication.shared.endBackgroundTask(lease)
+                        lease = .invalid
+                    }
+                }
+            }
+            await work()
+        }
+    }
+
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         workQueue.async {
-            let handler = self.bgSessionCompletion
-            self.bgSessionCompletion = nil
-            DispatchQueue.main.async { handler?() }
+            self.bgEventsFinished = true
+            self.flushBgSessionCompletionIfReadyLocked()
         }
     }
 }

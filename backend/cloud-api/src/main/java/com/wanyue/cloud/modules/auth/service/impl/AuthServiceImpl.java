@@ -152,13 +152,14 @@ public class AuthServiceImpl extends ServiceImpl<IdentityMapper, IdentityDO> imp
 
         // 6. 使用PasswordEncoder校验原始密码，不能对密码去空格或直接比较哈希字符串。
         if (!passwordEncoder.matches(request.getPassword(), passwordCredential.getPasswordHash())) {
-            int nextFailures = (userSecurity.getFailedLoginCount() == null ? 0 : userSecurity.getFailedLoginCount()) + 1;
             int maxFailures = systemPolicy.maxLoginFailures();
-            userSecurity.setFailedLoginCount(nextFailures);
-            if (nextFailures >= maxFailures) {
-                userSecurity.setLockedUntil(now.plusMinutes(systemPolicy.loginLockMinutes()));
-            }
-            userSecurityService.updateById(userSecurity);
+            int lockMinutes = systemPolicy.loginLockMinutes();
+            // 原子递增失败计数，防止并发登录请求绕过防暴破锁定
+            userSecurityService.update(Wrappers.<UserSecurityDO>lambdaUpdate()
+                    .eq(UserSecurityDO::getId, userSecurity.getId())
+                    .setSql("failed_login_count = COALESCE(failed_login_count, 0) + 1")
+                    .setSql("locked_until = CASE WHEN COALESCE(failed_login_count, 0) + 1 >= " + maxFailures
+                            + " THEN DATE_ADD(UTC_TIMESTAMP(3), INTERVAL " + lockMinutes + " MINUTE) ELSE locked_until END"));
             throw BizException.unauthorized("邮箱或密码错误");
         }
 

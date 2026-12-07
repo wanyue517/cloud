@@ -181,7 +181,7 @@ public class PreviewController {
         var source = drive.mediaSource(uid, space, id, versionId);
         Long privateSessionId = drive.mediaTicketSession(uid, space, id);
         long ttlSeconds = 600L;
-        if (storage.isRemote(source.profileId())) {
+        if (privateSessionId == null && storage.isRemote(source.profileId())) {
             String mime = MediaStreamController.resolveMediaType(source.mimeType(), source.name()).toString();
             String url = storage.signedDownloadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, source.name(), mime);
             return R.ok(new DownloadUrlResponse("DIRECT", url, source.name(), source.size(), ttlSeconds));

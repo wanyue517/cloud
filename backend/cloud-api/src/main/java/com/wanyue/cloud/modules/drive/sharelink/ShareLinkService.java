@@ -2,6 +2,7 @@ package com.wanyue.cloud.modules.drive.sharelink;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.wanyue.cloud.common.exception.BizException;
+import com.wanyue.cloud.common.security.SensitiveRateLimiter;
 import com.wanyue.cloud.modules.drive.DriveModels;
 import com.wanyue.cloud.modules.drive.DriveService;
 import com.wanyue.cloud.modules.drive.sharelink.ShareLinkModels.*;
@@ -36,6 +37,8 @@ public class ShareLinkService {
     private SecretCipher secretCipher;
     @org.springframework.beans.factory.annotation.Autowired
     private ThumbnailService thumbnails;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SensitiveRateLimiter rateLimiter;
 
     public ShareLinkService(JdbcTemplate db, DriveService drive, StorageRouterService storageRouter) {
         this.db = db;
@@ -182,8 +185,15 @@ public class ShareLinkService {
     private void checkPasswordIfNeeded(Map<String, Object> link, String password) {
         String pwdHash = (String) link.get("password_hash");
         if (pwdHash == null) return;
+        String linkId = String.valueOf(link.get("id"));
         if (password == null || !BCRYPT.matches(password.strip(), pwdHash)) {
+            if (rateLimiter != null) {
+                rateLimiter.checkAndRecord("share_pwd", linkId, 10, 300, "提取码错误次数过多，请 5 分钟后再试");
+            }
             throw new BizException(HttpStatus.FORBIDDEN, 403, "提取码错误或未提供提取码");
+        }
+        if (rateLimiter != null) {
+            rateLimiter.reset("share_pwd", linkId);
         }
     }
 

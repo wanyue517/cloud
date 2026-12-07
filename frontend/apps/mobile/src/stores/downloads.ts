@@ -3,9 +3,18 @@ import { Capacitor } from '@capacitor/core'
 import { createTransferSpeedMeter } from '@repo/drive-core/format'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { resolvePreviewKind } from '@repo/drive-core/preview-registry'
+import { getAccessToken } from '@repo/session/auth'
+import { getPrivateSpaceToken } from '@repo/session/private-session'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
+import { getServerOrigin } from '@/native/server-config'
 import { saveNativeLivePhoto, supportsNativeLivePhoto } from '@/native/live-photo'
-import { saveNativeDownload, saveNativeMediaToPhotos, supportsSaveToPhotos } from '@/native/download'
+import {
+  downloadNativeStreaming,
+  saveNativeDownload,
+  saveNativeMediaToPhotos,
+  supportsNativeStreamingDownload,
+  supportsSaveToPhotos,
+} from '@/native/download'
 import { showToast } from '@/lib/feedback'
 
 export type DownloadTaskStatus = 'queued' | 'downloading' | 'saving' | 'completed' | 'error' | 'cancelled'
@@ -173,6 +182,33 @@ async function runDownloadItem(item: DownloadTaskItem): Promise<void> {
       } catch {
         // Non-live or inspect failed; continue with standard photo download
       }
+    }
+
+    // 大文件（>= 20MB）或视频在 iOS 上直接走原生 URLSessionDownloadTask 流式落盘，避免 WKWebView 内存溢出闪退
+    if (supportsNativeStreamingDownload() && (item.mediaKind === 'video' || item.size >= 20 * 1024 * 1024)) {
+      const ticket = await mobileDriveApi.downloadUrl(item.node.spaceId, item.node.id, version)
+      const fullUrl = /^https?:\/\//i.test(ticket.url)
+        ? ticket.url
+        : `${getServerOrigin().replace(/\/$/, '')}${ticket.url.startsWith('/') ? '' : '/'}${ticket.url}`
+      item.percent = 30
+      item.message = item.target === 'photos' ? '正在下载并保存到相册…' : '正在高速下载…'
+      const access = getAccessToken()
+      const pToken = getPrivateSpaceToken(item.node.spaceId)
+      await downloadNativeStreaming({
+        url: fullUrl,
+        filename: item.name,
+        target: item.target,
+        mediaKind: item.mediaKind,
+        authorization: ticket.mode === 'PROXY' && access ? `Bearer ${access}` : undefined,
+        privateToken: ticket.mode === 'PROXY' && pToken ? pToken : undefined,
+      })
+      item.percent = 100
+      item.status = 'completed'
+      item.speedBps = 0
+      item.etaSeconds = null
+      item.message = item.target === 'photos' ? '已保存到系统相册' : '已保存到文件'
+      showToast(item.target === 'photos' ? (item.mediaKind === 'video' ? '视频已保存到相册' : '图片已保存到相册') : '已保存到文件')
+      return
     }
 
     const blob = await mobileDriveApi.downloadContent(item.node.spaceId, item.node.id, version, {

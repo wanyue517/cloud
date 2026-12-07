@@ -20,6 +20,25 @@ import java.util.Locale;
 public class ExcelPreviewService {
     private static final int MAX_ROW_LIMIT = 500;
     private static final int MAX_COLS = 128;
+    private static final long MAX_WORKBOOK_BYTES = 20L * 1024 * 1024;
+    private final java.util.concurrent.Semaphore parseSlots = new java.util.concurrent.Semaphore(2);
+
+    private void checkWorkbookSize(Path path) throws IOException {
+        if (Files.size(path) > MAX_WORKBOOK_BYTES) {
+            throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 413, "表格文件较大（超过 20 MB），暂不支持在线预览，请下载原件查看");
+        }
+    }
+
+    private void acquireParseSlot() {
+        try {
+            if (!parseSlots.tryAcquire(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "表格预览较繁忙，请稍后重试");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "表格预览已中断，请重试");
+        }
+    }
 
     public ExcelMetadata readMetadata(Path path, String fileName) throws IOException {
         if (isCsv(fileName)) {
@@ -36,6 +55,8 @@ public class ExcelPreviewService {
             }
             return new ExcelMetadata(List.of(new ExcelSheetInfo(0, "Sheet1", rows, Math.min(cols, MAX_COLS))));
         }
+        checkWorkbookSize(path);
+        acquireParseSlot();
         try (InputStream in = Files.newInputStream(path);
              Workbook workbook = WorkbookFactory.create(in)) {
             List<ExcelSheetInfo> sheets = new ArrayList<>();
@@ -54,8 +75,12 @@ public class ExcelPreviewService {
                 sheets.add(new ExcelSheetInfo(i, sheet.getSheetName(), lastRow, maxCols));
             }
             return new ExcelMetadata(sheets);
+        } catch (BizException e) {
+            throw e;
         } catch (Exception e) {
-            throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "无法解析 Excel 工作簿: " + e.getMessage());
+            throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "表格文件暂时无法在线解析，请下载原件查看");
+        } finally {
+            parseSlots.release();
         }
     }
 
@@ -81,10 +106,12 @@ public class ExcelPreviewService {
             return new ExcelRowsPage(0, "Sheet1", safeOffset, safeLimit, total, maxCols, safeOffset + pageRows.size() < total, pageRows);
         }
 
+        checkWorkbookSize(path);
+        acquireParseSlot();
         try (InputStream in = Files.newInputStream(path);
              Workbook workbook = WorkbookFactory.create(in)) {
             if (sheetIndex < 0 || sheetIndex >= workbook.getNumberOfSheets()) {
-                throw new BizException(HttpStatus.BAD_REQUEST, 400, "工作表索引越界");
+                throw new BizException(HttpStatus.BAD_REQUEST, 400, "所选工作表不存在");
             }
             Sheet sheet = workbook.getSheetAt(sheetIndex);
             DataFormatter formatter = new DataFormatter(Locale.CHINA);
@@ -111,7 +138,9 @@ public class ExcelPreviewService {
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
-            throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "无法读取 Excel 单元格数据: " + e.getMessage());
+            throw new BizException(HttpStatus.UNPROCESSABLE_ENTITY, 422, "表格内容暂时无法在线读取，请下载原件查看");
+        } finally {
+            parseSlots.release();
         }
     }
 

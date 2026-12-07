@@ -580,6 +580,13 @@ export const mobileDriveApi = {
       presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig }),
       fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig }),
     }, session, file, progress, signal, undefined, readPart, sendRange),
+  downloadUrl: (spaceId: string, nodeId: string, versionId?: string) =>
+    request.post<{ mode: 'DIRECT' | 'PROXY'; url: string; filename: string; size: number; expiresInSeconds: number }>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/download-url`,
+      undefined,
+      { params: versionId ? { versionId } : undefined },
+    ),
+
   listUploads: () => request.get<UploadSession[]>('/v1/uploads'),
   listUploadsPaged: (params: { status?: string; page?: number; pageSize?: number } = {}) =>
     request.get<UploadSessionPagedResult>('/v1/uploads/paged', params),

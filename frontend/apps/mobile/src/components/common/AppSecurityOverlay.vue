@@ -8,6 +8,7 @@ import { Fingerprint } from '@lucide/vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { getAccessToken } from '@repo/session/auth'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
+import { request } from '@repo/session/request'
 import { mobileDriveApi } from '@/api/drive'
 import {
   authenticateBiometric,
@@ -69,9 +70,7 @@ async function handlePasswordUnlock() {
   verifying.value = true
   errorText.value = ''
   try {
-    // The application lock verifies the password; do not grant access to the private vault as a side effect.
-    const result = await mobileDriveApi.unlockVault(password.value, 15)
-    void mobileDriveApi.lockCurrentPrivateSession(result.privateToken).catch(() => {})
+    await request.post<boolean>('/v1/me/verify-password', { password: password.value })
     startupLocked.value = false
     password.value = ''
   } catch (err) {

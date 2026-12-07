@@ -139,7 +139,7 @@ public class UploadService {
                     choice.existingId(),policy.uploadSessionTtlHours(),requestId,backupConflict,choice.skip(),input.expectedSha256(),traceId,normalizedClient);
             return status(user, id, false);
         }
-        drive.checkQuota(user, input.size());
+        drive.checkQuotaForSpace(input.spaceId(), input.size());
         if (active >= maxConcurrent) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, "同时上传任务不能超过 " + maxConcurrent + " 个");
         }
@@ -242,7 +242,7 @@ public class UploadService {
             for (int i = 0; i < count; i++) if (!Files.isRegularFile(part(id, i))) throw BizException.conflict("仍有分片未上传");
         } else if (s.get("direct_upload_id") == null) throw BizException.conflict("直传任务尚未初始化");
         drive.resolveNodeAccess(user, number(s, "space_id"), number(s, "parent_id"), true, true);
-        drive.checkQuota(user, number(s, "size_bytes"));
+        drive.checkQuotaForSpace(number(s, "space_id"), number(s, "size_bytes"));
         String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
         db.update("UPDATE upload_session SET status='QUEUED',completion_requested_at=UTC_TIMESTAMP(3),last_activity_at=UTC_TIMESTAMP(3),expires_at=GREATEST(expires_at, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR)),completion_sha256=COALESCE(?,completion_sha256),backup_conflict=COALESCE(?,backup_conflict),completion_error=NULL,completion_private_token=? WHERE id=?",
                 IDLE_EXPIRE_HOURS, expectedSha256, backupConflict, cipher.encrypt(token), id);
@@ -262,7 +262,7 @@ public class UploadService {
         if ("DIRECT".equals(s.get("upload_mode"))) return direct.prepare(s);
         int count = (int) number(s, "chunk_count");
         drive.checkUploadPolicy((String) s.get("name"), number(s, "size_bytes"));
-        drive.checkQuota(number(s, "user_id"), number(s, "size_bytes"));
+        drive.checkQuotaForSpace(number(s, "space_id"), number(s, "size_bytes"));
         long profile = s.get("storage_profile_id") == null ? 1L : number(s, "storage_profile_id");
         try (InputStream input = combinedStream(id, count)) {
             return drive.prepareUpload(input, number(s, "size_bytes"), (String) s.get("completion_sha256"), profile);

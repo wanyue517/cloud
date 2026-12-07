@@ -42,11 +42,39 @@ public class DriveService {
                 Long.class, user);
         return used == null ? 0L : used;
     }
+    public long spaceOwnerId(long space) {
+        Long owner = db.queryForObject(
+                "SELECT owner_user_id FROM space WHERE id=? AND deleted=0",
+                Long.class, space);
+        if (owner == null) throw BizException.notFound("空间不存在");
+        return owner;
+    }
+
+    public long pendingUploadBytes(long user) {
+        Long pending = db.queryForObject(
+                "SELECT COALESCE(SUM(u.size_bytes),0) FROM upload_session u "
+                        + "JOIN space s ON s.id=u.space_id "
+                        + "WHERE s.owner_user_id=? AND s.deleted=0 AND s.status='ACTIVE' "
+                        + "AND (u.status IN ('QUEUED','PROCESSING') "
+                        + "  OR (u.status='UPLOADING' AND u.expires_at>UTC_TIMESTAMP(3) "
+                        + "      AND COALESCE(u.last_activity_at, u.created_at)>DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE)))",
+                Long.class, user);
+        return pending == null ? 0L : pending;
+    }
+
     public void checkQuota(long user, long incomingBytes) {
         long quotaBytes = policy.userDefaultQuotaBytes();
-        if (quotaBytes > 0 && usedBytes(user) + Math.max(0L, incomingBytes) > quotaBytes) {
+        if (quotaBytes <= 0) return;
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            db.queryForList("SELECT id FROM sys_user WHERE id=? FOR UPDATE", user);
+        }
+        if (usedBytes(user) + pendingUploadBytes(user) + Math.max(0L, incomingBytes) > quotaBytes) {
             throw new BizException(HttpStatus.PAYLOAD_TOO_LARGE, 20001, "存储空间容量不足");
         }
+    }
+
+    public void checkQuotaForSpace(long space, long incomingBytes) {
+        checkQuota(spaceOwnerId(space), incomingBytes);
     }
     public void checkUploadPolicy(String fileName, long sizeBytes) {
         long maxFileBytes = policy.uploadMaxFileBytes();
@@ -127,6 +155,17 @@ public class DriveService {
             return String.valueOf(row.get("member_role"));
         }
         return null;
+    }
+
+    public boolean hasValidVaultSession(long user) {
+        String token = com.wanyue.cloud.modules.drive.personal.PrivateTokenFilter.currentToken();
+        if (token == null || token.isBlank()) return false;
+        String hash = com.wanyue.cloud.modules.drive.sharelink.ShareLinkService.sha256Hex(token);
+        var sess = db.queryForList(
+                "SELECT id FROM private_space_session "
+                        + "WHERE space_id=0 AND user_id=? AND token_hash=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)",
+                user, hash);
+        return !sess.isEmpty();
     }
 
     /** 校验个人中心「私密设置」全局解锁会话（space_id=0），并按空闲超时续期（30秒节流避免并发缩略图锁竞争）。 */
@@ -681,6 +720,14 @@ public class DriveService {
             return getNode(targetSpace, id, false);
         }
         // COPY 模式：深拷贝子树节点并复用不可变物理对象（blob_object）
+        Long copyBytes = db.queryForObject(
+                "SELECT COALESCE(SUM(b.size_bytes), 0) FROM file_node_closure c "
+                        + "JOIN file_node n ON n.id=c.descendant_id "
+                        + "JOIN file_version v ON v.file_id=n.id "
+                        + "JOIN blob_object b ON b.id=v.blob_id "
+                        + "WHERE c.space_id=? AND c.ancestor_id=? AND n.deleted_at IS NULL",
+                Long.class, sourceSpace, id);
+        checkQuotaForSpace(targetSpace, copyBytes == null ? 0L : copyBytes);
         unique(targetSpace, targetParent, source.name(), 0);
         long copiedRootId = copySubtree(user, sourceSpace, targetSpace, id, targetParent, hideExport, normalExport, "PRIVATE".equals(targetKind));
         return getNode(targetSpace, copiedRootId, false);
@@ -862,7 +909,10 @@ public class DriveService {
     public int purgeTrashNode(long user, long space, long id) {
         requireIndependentNode(id);
         access(user, space, true, true);
-        getNode(space, id, true);
+        Node target = getNode(space, id, true);
+        if (target.hidden()) {
+            requireHiddenRead(user, space, target);
+        }
         var ids = db.queryForList(
                 "WITH RECURSIVE tree AS (SELECT id FROM file_node WHERE id=? AND space_id=? AND deleted_at IS NOT NULL "
                         + "UNION ALL SELECT n.id FROM file_node n JOIN tree t ON n.parent_id=t.id WHERE n.space_id=? AND n.deleted_at IS NOT NULL) "
@@ -880,8 +930,14 @@ public class DriveService {
     }
     @Transactional
     public int emptyTrash(long user, long space) {
-        access(user, space, true, true);
-        var ids = db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL", Long.class, space);
+        String role = resolveSpaceRole(user, space, true);
+        if (!"OWNER".equals(role) && !"MANAGER".equals(role) && !"EDITOR".equals(role)) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "没有该空间的写权限");
+        }
+        boolean canPurgeHidden = "OWNER".equals(role) && hasValidVaultSession(user);
+        var ids = canPurgeHidden
+                ? db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL", Long.class, space)
+                : db.queryForList("SELECT id FROM file_node WHERE space_id=? AND deleted_at IS NOT NULL AND hidden=FALSE", Long.class, space);
         int removed = 0;
         for (long targetId : ids) {
             db.update("DELETE FROM file_node_closure WHERE space_id=? AND (ancestor_id=? OR descendant_id=?)", space, targetId, targetId);
@@ -900,7 +956,7 @@ public class DriveService {
     }
     /** Pre-validates without locking space, streams blob outside DB transactions, then commits atomically inside a short transaction. */
     public Node upload(long user,long space,long parent,String name,String mime,InputStream input,long length,Long replace,Long expectedRevision,String expectedSha256,Long targetProfileId) throws IOException {
-        resolveNodeAccess(user, space, parent, true, false); parent(space,parent); validName(name); checkUploadPolicy(name, length); checkQuota(user, length);
+        resolveNodeAccess(user, space, parent, true, false); parent(space,parent); validName(name); checkUploadPolicy(name, length); checkQuotaForSpace(space, length);
         long id=replace==null?IdWorker.getId():replace;
         if(replace==null) unique(space,parent,name,0);
         else {
@@ -950,7 +1006,7 @@ public class DriveService {
         });
         // Revalidate permissions, name, revision and quota after potentially slow storage I/O.
         resolveNodeAccess(user, space, parent, true, true); parent(space,parent); validName(name);
-        checkUploadPolicy(name, blob.size()); checkQuota(user, blob.size());
+        checkUploadPolicy(name, blob.size()); checkQuotaForSpace(space, blob.size());
         long id=replace==null?IdWorker.getId():replace;
         if(replace==null) unique(space,parent,name,0);
         else {
@@ -1012,7 +1068,7 @@ public class DriveService {
         parent(space, parent);
         validName(name);
         checkUploadPolicy(name, length);
-        checkQuota(user, length);
+        checkQuotaForSpace(space, length);
         unique(space, parent, name, 0);
 
         long id = IdWorker.getId();
@@ -1282,20 +1338,29 @@ public class DriveService {
         requireIndependentNode(id);
         access(user,space,true); Node n=getNode(space,id,false); requireHiddenRead(user, space, n);
         if(n.revision()!=revision) throw BizException.conflict("文件版本已变更");
-        var rows=db.queryForList("SELECT blob_id,mime_type FROM file_version WHERE id=? AND file_id=?",version,id);
+        var rows=db.queryForList(
+                "SELECT v.blob_id, v.mime_type, b.size_bytes FROM file_version v JOIN blob_object b ON b.id=v.blob_id WHERE v.id=? AND v.file_id=?",
+                version, id);
         if(rows.isEmpty()) throw BizException.notFound("版本不存在");
+        long blobSize = ((Number) rows.get(0).get("size_bytes")).longValue();
+        checkQuotaForSpace(space, blobSize);
         long next=IdWorker.getId();
         int number=db.queryForObject("SELECT MAX(version_number)+1 FROM file_version WHERE file_id=?",Integer.class,id);
         db.update("INSERT INTO file_version(id,file_id,blob_id,mime_type,version_number,created_by) VALUES (?,?,?,?,?,?)",next,id,rows.get(0).get("blob_id"),rows.get(0).get("mime_type"),number,user);
         db.update("INSERT INTO live_photo_pair(photo_version_id,video_node_id,video_version_id,poster_node_id,poster_version_id) SELECT ?,video_node_id,video_version_id,poster_node_id,poster_version_id FROM live_photo_pair WHERE photo_version_id=?", next, version);
         db.update("UPDATE file_node SET current_version_id=?,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=?",next,id);
+        pruneVersionsForFile(user, id, next);
+        enqueueSearchEvent("UPSERT", space, id, null);
         return getNode(space,id,false);
     }
     @Transactional
     public void setHidden(long user, long space, long id, boolean enabled) {
         requireIndependentNode(id);
         if (!enabled) requireVaultSession(user); // 取消私密只能在已解锁的私密设置中进行
-        access(user, space, true, true);
+        String role = resolveSpaceRole(user, space, true);
+        if (!"OWNER".equals(role)) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "仅空间所有者可修改文件私密状态");
+        }
         getNode(space, id, false);
         db.update("UPDATE file_node SET hidden=?, revision=revision+1, updated_at=UTC_TIMESTAMP(3) WHERE space_id=? AND id=? AND deleted_at IS NULL",
                 enabled ? 1 : 0, space, id);

@@ -394,34 +394,43 @@ public class PreviewAssetService {
 
     private void convertOfficeViaGotenberg(String assetId, long versionId, DriveModels.Content source) throws Exception {
         String boundary = "----CloudlaneGotenberg" + UUID.randomUUID().toString().replace("-", "");
-        byte[] fileBytes = Files.readAllBytes(source.path());
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        body.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write(("Content-Disposition: form-data; name=\"files\"; filename=\"" + source.name().replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.UTF_8));
-        body.write(fileBytes);
-        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(gotenbergUrl + "/forms/libreoffice/convert"))
-                .timeout(Duration.ofSeconds(timeoutSeconds))
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
-                .build();
-        HttpResponse<byte[]> resp;
+        Files.createDirectories(previewRoot);
+        Path reqTemp = Files.createTempFile(previewRoot, "gotenberg-req-", ".tmp");
+        Path respTemp = Files.createTempFile(previewRoot, "gotenberg-resp-", ".tmp");
         try {
-            resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (IOException e) {
-            throw new IOException("Gotenberg 转换服务未启动或不可达 (" + gotenbergUrl + ")，请启用 office profile 后重试");
+            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(reqTemp))) {
+                out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("Content-Disposition: form-data; name=\"files\"; filename=\"" + source.name().replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                Files.copy(source.path(), out);
+                out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(gotenbergUrl + "/forms/libreoffice/convert"))
+                    .timeout(Duration.ofSeconds(timeoutSeconds))
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .POST(HttpRequest.BodyPublishers.ofFile(reqTemp))
+                    .build();
+            HttpResponse<Path> resp;
+            try {
+                resp = httpClient.send(req, HttpResponse.BodyHandlers.ofFile(respTemp));
+            } catch (IOException e) {
+                throw new IOException("文档在线预览服务暂不可用，请稍后重试或下载原件查看");
+            }
+            long respSize = Files.exists(respTemp) ? Files.size(respTemp) : 0L;
+            if (resp.statusCode() != 200 || respSize == 0L) {
+                throw new IOException("文档在线转换失败，请稍后重试或下载原件查看");
+            }
+            String key = "office/" + versionId + ".pdf";
+            Path target = previewRoot.resolve(key).normalize();
+            Files.createDirectories(target.getParent());
+            Files.move(respTemp, target, StandardCopyOption.REPLACE_EXISTING);
+            markReady(assetId, key, "application/pdf", respSize);
+        } finally {
+            Files.deleteIfExists(reqTemp);
+            Files.deleteIfExists(respTemp);
         }
-        if (resp.statusCode() != 200 || resp.body() == null || resp.body().length == 0) {
-            throw new IOException("Gotenberg 转换失败，状态码: " + resp.statusCode());
-        }
-        String key = "office/" + versionId + ".pdf";
-        Path target = previewRoot.resolve(key).normalize();
-        Files.createDirectories(target.getParent());
-        Files.write(target, resp.body(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-        markReady(assetId, key, "application/pdf", resp.body().length);
     }
 
     private void transcodeVideoViaFfmpeg(String assetId, long versionId, DriveModels.Content source, String assetType) throws Exception {

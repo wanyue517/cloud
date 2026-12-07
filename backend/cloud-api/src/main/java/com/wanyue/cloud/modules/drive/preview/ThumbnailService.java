@@ -916,16 +916,17 @@ public class ThumbnailService {
             int total = 0;
             try (ZipFile zip = new ZipFile(src.toFile())) {
                 Enumeration<? extends ZipEntry> en = zip.entries();
-                while (en.hasMoreElements()) {
+                while (en.hasMoreElements() && total < 500) {
                     ZipEntry e = en.nextElement();
                     total++;
                     if (entries.size() < 12) {
                         entries.add((e.isDirectory() ? "[目录] " : "· ") + e.getName());
                     }
                 }
+                boolean hasMore = en.hasMoreElements();
+                if (entries.isEmpty()) entries.add("(空压缩包)");
+                return renderDocumentCard("ZIP · " + total + (hasMore ? "+" : "") + " 项", new Color(217, 119, 6), entries, target, maxWidth, false);
             }
-            if (entries.isEmpty()) entries.add("(空压缩包)");
-            return renderDocumentCard("ZIP · " + total + " 项", new Color(217, 119, 6), entries, target, maxWidth, false);
         } catch (Exception e) {
             return Optional.empty();
         }

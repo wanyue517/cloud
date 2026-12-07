@@ -1151,11 +1151,77 @@ function onMainDragLeave() {
   }
 }
 
-function dropFiles(event: DragEvent) {
-  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
+interface DroppedFileEntry {
+  file: File
+  relativePath: string
+}
+
+async function readDirectoryEntry(entry: FileSystemDirectoryEntry, prefix: string): Promise<DroppedFileEntry[]> {
+  const reader = entry.createReader()
+  const out: DroppedFileEntry[] = []
+  while (true) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => {
+      reader.readEntries(resolve, reject)
+    }).catch(() => [] as FileSystemEntry[])
+    if (!batch.length) break
+    for (const child of batch) {
+      if (child.isFile) {
+        const file = await new Promise<File | null>(resolve => {
+          ;(child as FileSystemFileEntry).file(resolve, () => resolve(null))
+        })
+        if (file) out.push({ file, relativePath: prefix ? `${prefix}/${file.name}` : file.name })
+      } else if (child.isDirectory) {
+        const nested = await readDirectoryEntry(child as FileSystemDirectoryEntry, prefix ? `${prefix}/${child.name}` : child.name)
+        out.push(...nested)
+      }
+    }
+  }
+  return out
+}
+
+async function extractDroppedEntries(dt: DataTransfer | null): Promise<DroppedFileEntry[]> {
+  if (!dt) return []
+  const items = dt.items ? Array.from(dt.items) : []
+  const entries = items
+    .map(item => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+    .filter((e): e is FileSystemEntry => e !== null)
+  if (entries.length) {
+    const out: DroppedFileEntry[] = []
+    for (const entry of entries) {
+      if (entry.isFile) {
+        const file = await new Promise<File | null>(resolve => {
+          ;(entry as FileSystemFileEntry).file(resolve, () => resolve(null))
+        })
+        if (file) out.push({ file, relativePath: file.name })
+      } else if (entry.isDirectory) {
+        const nested = await readDirectoryEntry(entry as FileSystemDirectoryEntry, entry.name)
+        out.push(...nested)
+      }
+    }
+    return out
+  }
+  return dt.files ? Array.from(dt.files).map(file => ({ file, relativePath: file.webkitRelativePath || file.name })) : []
+}
+
+function enqueueDroppedEntries(entries: DroppedFileEntry[], targetParentId: string, targetSpaceId = spaceId.value) {
+  if (!entries.length || !targetSpaceId) return
+  uploadQueue.enqueue(
+    entries.map(e => ({
+      file: e.file,
+      name: e.relativePath || e.file.name,
+      spaceId: targetSpaceId,
+      parentId: targetParentId,
+    })),
+  )
+}
+
+async function dropFiles(event: DragEvent) {
+  const dt = event.dataTransfer
   resetExternalDrag()
-  if (mode.value === 'files' && files.length) {
-    void upload(files, parentId.value)
+  if (mode.value !== 'files') return
+  const entries = await extractDroppedEntries(dt)
+  if (entries.length) {
+    enqueueDroppedEntries(entries, parentId.value)
   }
 }
 
@@ -1176,20 +1242,21 @@ function onNodeDragLeave(node: DriveNode) {
   if (dropTargetId.value === node.id) dropTargetId.value = ''
 }
 
-function onNodeDrop(event: DragEvent, node: DriveNode) {
-  const externalFiles = isExternalFileDrag(event) && event.dataTransfer?.files?.length
-    ? Array.from(event.dataTransfer.files)
-    : []
-  const draggedNodeId = event.dataTransfer?.getData('application/cloudlane-node') || ''
+async function onNodeDrop(event: DragEvent, node: DriveNode) {
+  const isExternal = isExternalFileDrag(event)
+  const dt = event.dataTransfer
+  const draggedNodeId = dt?.getData('application/cloudlane-node') || ''
   resetExternalDrag()
   draggingId.value = ''
-  if (externalFiles.length) {
+  if (isExternal) {
     if (mode.value !== 'files') return
+    const entries = await extractDroppedEntries(dt)
+    if (!entries.length) return
     if (node.nodeType === 'FOLDER') {
-      void upload(externalFiles, node.id)
-      toast.success(`已开始上传 ${externalFiles.length} 个文件到「${node.name}」`)
+      enqueueDroppedEntries(entries, node.id)
+      toast.success(`已开始上传 ${entries.length} 个文件到「${node.name}」`)
     } else {
-      void upload(externalFiles, parentId.value)
+      enqueueDroppedEntries(entries, parentId.value)
     }
     return
   }
@@ -1265,12 +1332,19 @@ watch(view, value => localStorage.setItem('cloudlane.view', value))
 watch(sort, value => localStorage.setItem('cloudlane.sort', value))
 watch(layout, value => { if (!resizingTree.value) saveLayoutPreferences(value) }, { deep: true })
 
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!uploading.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
 onMounted(async () => {
   void loadSiteConfig(true).then(cfg => {
     uploadQueue.setConcurrency(cfg.clientUploadConcurrency)
   })
   document.addEventListener('keydown', key)
   window.addEventListener('resize', handleResize)
+  window.addEventListener('beforeunload', handleBeforeUnload)
   try {
     const [, me] = await Promise.all([
       loadSpaces(),
@@ -1285,7 +1359,7 @@ onMounted(async () => {
     else if (mode.value !== 'settings') await refresh()
   } catch (e) { fail(e) }
 })
-onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreObserver = null; clearTimeout(searchTimer); if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer); uploadQueue.abortAll(); stopResize?.(); document.removeEventListener('keydown', key); window.removeEventListener('resize', handleResize) })
+onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreObserver = null; clearTimeout(searchTimer); if (uploadRefreshTimer) clearTimeout(uploadRefreshTimer); uploadQueue.abortAll(); stopResize?.(); document.removeEventListener('keydown', key); window.removeEventListener('resize', handleResize); window.removeEventListener('beforeunload', handleBeforeUnload) })
 </script>
 
 <template>
@@ -1569,6 +1643,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
           @open-space="id => navigate('0', id)"
           @open-folder="(sid, fid) => navigate(fid, sid)"
           @preview-node="n => { previewVersion = undefined; preview = n }"
+          @upload-to-space="(sid, pid, files) => enqueueDroppedEntries(files.map(f => ({ file: f, relativePath: f.name })), pid, sid)"
           @logout="logout"
         />
       </section>

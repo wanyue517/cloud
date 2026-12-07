@@ -4,12 +4,38 @@ import { Directory, Filesystem } from '@capacitor/filesystem'
 interface ExportBridge {
   exportFile(options: { sessionId: string; filename: string; mimeType: string }): Promise<{ saved: boolean }>
   saveMediaToPhotos?(options: { sessionId: string; filename: string; mediaKind: 'image' | 'video' }): Promise<{ saved: boolean }>
+  downloadFile?(options: {
+    url: string
+    filename: string
+    target: 'photos' | 'file'
+    mediaKind: 'image' | 'video' | 'other'
+    authorization?: string
+    privateToken?: string
+  }): Promise<{ savedTo: string; path?: string }>
 }
 const iosExport = registerPlugin<ExportBridge>('LivePhoto')
 const androidExport = registerPlugin<ExportBridge>('FileExport')
 
 export function supportsSaveToPhotos(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios' && Capacitor.isPluginAvailable('LivePhoto')
+}
+
+export function supportsNativeStreamingDownload(): boolean {
+  return supportsSaveToPhotos() && typeof iosExport.downloadFile === 'function'
+}
+
+export async function downloadNativeStreaming(options: {
+  url: string
+  filename: string
+  target: 'photos' | 'file'
+  mediaKind: 'image' | 'video' | 'other'
+  authorization?: string
+  privateToken?: string
+}): Promise<{ savedTo: string; path?: string }> {
+  if (!supportsNativeStreamingDownload() || !iosExport.downloadFile) {
+    throw new Error('当前设备暂不支持原生流式下载')
+  }
+  return iosExport.downloadFile(options)
 }
 
 async function stageBlobForNativeExport(blob: Blob, filename: string): Promise<{ sessionId: string; directory: string; name: string }> {

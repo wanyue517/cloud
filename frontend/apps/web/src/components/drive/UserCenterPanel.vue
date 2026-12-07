@@ -17,7 +17,7 @@ import { toast } from '@repo/ui/toast'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { accentColors, theme, type ColorMode, type LayoutStyle } from '@repo/ui/theme'
 import { clearPrivateSpaceToken, hasVaultToken, request, RequestError, setVaultToken } from '@/utils/request'
-import { drive, uploadFile, type DriveNode, type Space } from '@/api/drive'
+import { drive, type DriveNode, type Space } from '@/api/drive'
 import { opsApi, type PrivateNodeItem, type PrivateSpaceItem } from '@/api/ops'
 
 export type SettingsSection = 'profile' | 'security' | 'appearance' | 'files' | 'private' | 'trash'
@@ -59,6 +59,7 @@ const emit = defineEmits<{
   'open-space': [spaceId: string]
   'open-folder': [spaceId: string, folderId: string]
   'preview-node': [node: DriveNode]
+  'upload-to-space': [spaceId: string, parentId: string, files: File[]]
   logout: []
 }>()
 
@@ -492,29 +493,21 @@ async function onPrivateFileSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
-  const targetSpace = createPrivateSpaceId.value || privateSpaces.value[0]?.id || props.spaces[0]?.id
-  if (!targetSpace || !files.length) return
-  privateUploadBusy.value = true
+  const privateTarget =
+    privateSpaces.value.find(s => s.id === createPrivateSpaceId.value)?.id
+    || privateSpaces.value[0]?.id
+  if (!files.length) return
+  if (!privateTarget) {
+    const msg = '请先创建一个私密空间，再向私密空间上传文件'
+    error.value = msg
+    toast.warning(msg)
+    return
+  }
   error.value = ''
   feedback.value = ''
-  try {
-    let count = 0
-    for (const file of files) {
-      const fileId = await uploadFile(targetSpace, '0', file, () => {})
-      if (fileId) {
-        await opsApi.setHidden(targetSpace, fileId, true)
-        count++
-      }
-    }
-    toast.success(`已上传并设为私密 ${count} 个文件`)
-    await loadPrivateOverview()
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '上传私密文件失败'
-    error.value = msg
-    toast.error(msg)
-  } finally {
-    privateUploadBusy.value = false
-  }
+  // 直接通过主上传队列原子上传到私密空间，避免先传普通空间再隐藏的泄漏风险，并支持进度/暂停/取消
+  emit('upload-to-space', privateTarget, '0', files)
+  toast.success(`已开始向私密空间上传 ${files.length} 个文件，可在传输中心查看进度`)
 }
 
 // ============ 回收站（个人中心内） ============
