@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import PrivateExpiryOverlay from '@/components/drive/PrivateExpiryOverlay.vue'
 import VaultPasscodeInput from '@/components/drive/VaultPasscodeInput.vue'
 import VaultResetSheet from '@/components/drive/VaultResetSheet.vue'
@@ -86,6 +86,7 @@ import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type VaultTab = 'spaces' | 'hidden'
 
+const route = useRoute()
 const router = useRouter()
 const expiryOpen = ref(false)
 let stopAppState: (() => void) | undefined
@@ -307,6 +308,7 @@ const hiddenItems = ref<PrivateNodeItem[]>([])
 const activeSpace = ref<PrivateSpaceItem | null>(null)
 const currentFolderId = ref('0')
 const folderTrail = ref<{ id: string; name: string }[]>([])
+const folderNameCache = new Map<string, string>()
 const spaceNodes = ref<DriveNode[]>([])
 const privateStats = ref<DirectoryStats | null>(null)
 const privateActiveCategory = ref<string>('ALL')
@@ -975,6 +977,9 @@ async function lockNow() {
   }
   clearPrivateSpaceToken()
   wipeAllPrivateMemory()
+  if (route.path === '/private' && (route.query.space || route.query.folder)) {
+    void router.replace('/private')
+  }
   void refreshVaultStatus()
   showToast('已立即锁定私密空间')
 }
@@ -1011,21 +1016,36 @@ async function createPrivateSpace() {
   }
 }
 
+function resetSpaceBrowserState() {
+  privateLoadSeq++
+  exitSelectMode()
+  activeSpace.value = null
+  currentFolderId.value = '0'
+  privateStats.value = null
+  privateActiveCategory.value = 'ALL'
+  folderTrail.value = []
+  spaceNodes.value = []
+}
+
 function openSpace(space: PrivateSpaceItem) {
   exitSelectMode()
   privateActiveCategory.value = 'ALL'
   folderTrail.value = []
   void loadPrivateSpaceNodes(space, '0')
+  if (route.query.space !== space.id || route.query.folder) {
+    void router.push({ path: '/private', query: { space: space.id } })
+  }
 }
 
 function exitSpaceBrowser() {
-  privateLoadSeq++
-  exitSelectMode()
-  activeSpace.value = null
-  privateStats.value = null
-  privateActiveCategory.value = 'ALL'
-  folderTrail.value = []
-  spaceNodes.value = []
+  resetSpaceBrowserState()
+  if (route.query.space || route.query.folder) {
+    if (typeof window !== 'undefined' && window.history.state?.back === '/private') {
+      router.back()
+    } else {
+      void router.replace('/private')
+    }
+  }
 }
 
 function openPrivateNode(node: DriveNode) {
@@ -1033,8 +1053,10 @@ function openPrivateNode(node: DriveNode) {
   if (node.nodeType === 'FOLDER' && activeSpace.value) {
     exitSelectMode()
     privateActiveCategory.value = 'ALL'
+    folderNameCache.set(node.id, node.name)
     folderTrail.value = [...folderTrail.value, { id: node.id, name: node.name }]
     void loadPrivateSpaceNodes(activeSpace.value, node.id)
+    void router.push({ path: '/private', query: { space: activeSpace.value.id, folder: node.id } })
   } else {
     previewNode.value = node
   }
@@ -1044,14 +1066,24 @@ function jumpTrail(index: number) {
   if (!activeSpace.value) return
   exitSelectMode()
   privateActiveCategory.value = 'ALL'
+  const spaceId = activeSpace.value.id
+  let targetQuery: Record<string, string>
   if (index < 0) {
     folderTrail.value = []
+    targetQuery = { space: spaceId }
     void loadPrivateSpaceNodes(activeSpace.value, '0')
   } else {
     const target = folderTrail.value[index]
     if (!target) return
     folderTrail.value = folderTrail.value.slice(0, index + 1)
+    targetQuery = { space: spaceId, folder: target.id }
     void loadPrivateSpaceNodes(activeSpace.value, target.id)
+  }
+  const targetFullPath = router.resolve({ path: '/private', query: targetQuery }).fullPath
+  if (typeof window !== 'undefined' && window.history.state?.back === targetFullPath) {
+    router.back()
+  } else if (route.fullPath !== targetFullPath) {
+    void router.replace({ path: '/private', query: targetQuery })
   }
 }
 
@@ -1059,6 +1091,37 @@ function goPrivateParent() {
   if (!activeSpace.value || currentFolderId.value === '0') return
   jumpTrail(folderTrail.value.length - 2)
 }
+
+// 同步 URL query 与私密空间文件夹层级，使 iOS 左滑返回与顶栏返回键逐级回到上一级文件夹
+watch(
+  () => [route.query.space, route.query.folder] as const,
+  ([rawSpace, rawFolder]) => {
+    if (route.path !== '/private' || !unlocked.value || !hasVaultToken()) return
+    const qSpace = typeof rawSpace === 'string' ? rawSpace : ''
+    const qFolder = typeof rawFolder === 'string' && rawFolder ? rawFolder : '0'
+    if (!qSpace) {
+      if (activeSpace.value) resetSpaceBrowserState()
+      return
+    }
+    const targetSpace = privateSpaces.value.find(s => s.id === qSpace)
+      ?? (activeSpace.value?.id === qSpace ? activeSpace.value : null)
+    if (!targetSpace) return
+    if (activeSpace.value?.id === targetSpace.id && currentFolderId.value === qFolder) return
+    exitSelectMode()
+    privateActiveCategory.value = 'ALL'
+    if (qFolder === '0') {
+      folderTrail.value = []
+    } else {
+      const idx = folderTrail.value.findIndex(c => c.id === qFolder)
+      if (idx >= 0) {
+        folderTrail.value = folderTrail.value.slice(0, idx + 1)
+      } else {
+        folderTrail.value = [...folderTrail.value, { id: qFolder, name: folderNameCache.get(qFolder) || '文件夹' }]
+      }
+    }
+    void loadPrivateSpaceNodes(targetSpace, qFolder)
+  },
+)
 
 async function createPrivateFolder(name: string) {
   if (!activeSpace.value) return
