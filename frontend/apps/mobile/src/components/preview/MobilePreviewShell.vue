@@ -216,6 +216,7 @@ async function launchDirectNativeVideo(node: DriveNode, versionId?: string) {
 
     const result = await openNativeVideoPlayer({
       url: ticket.streamUrl,
+      title: node.name,
       mimeType: resolveDirectVideoMime(node.name, node.mimeType, ticket.assetType),
       resumePosition,
       playbackRate: 1,

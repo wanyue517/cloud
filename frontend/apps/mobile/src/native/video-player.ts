@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 
 export interface NativeVideoPlayOptions {
   url: string
+  title?: string
   mimeType?: string
   startPosition?: number
   resumePosition?: number
