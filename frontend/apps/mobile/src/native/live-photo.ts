@@ -85,6 +85,7 @@ interface LivePhotoBridge {
     ledgerScope: string
     completedKeys: string[]
     skippedKeys: string[]
+    inFlightKeys?: string[]
     uploadedCount: number
     accessToken?: string
     refreshToken?: string

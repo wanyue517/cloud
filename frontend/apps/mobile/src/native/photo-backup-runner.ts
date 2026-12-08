@@ -89,6 +89,7 @@ export async function syncNativeBackupSettings(includeLedger = true) {
 }
 
 let mergeInFlight: Promise<boolean> | null = null
+let nativeInFlightKeys = new Set<string>()
 
 export function mergeNativeBackgroundCompletions(): Promise<boolean> {
   if (!supportsNativeLivePhoto()) return Promise.resolve(false)
@@ -97,6 +98,7 @@ export function mergeNativeBackgroundCompletions(): Promise<boolean> {
     let tokensUpdated = false
     try {
       const drained = await drainNativeBackupCompletions()
+      nativeInFlightKeys = new Set(drained.inFlightKeys ?? [])
       if (drained.accessToken) {
         saveAccessToken(drained.accessToken)
         tokensUpdated = true
@@ -184,6 +186,7 @@ export async function runPhotoBackup() {
     async function process(item: BackupAsset): Promise<boolean> {
       if (blocked || attempts >= 20 || !sameSession() || backgroundExpired) return false
       if (visited.has(item.key)) return true
+      if (nativeInFlightKeys.has(item.key)) return true
       visited.add(item.key)
       if (complete(item.key)) {
         if (failures[item.key]) { delete failures[item.key]; saveBackupFailures(ledgerScope, failures) }
