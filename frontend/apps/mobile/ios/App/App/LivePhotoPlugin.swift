@@ -1801,6 +1801,24 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         DispatchQueue.main.async { handler() }
     }
 
+    private func shouldKeepRunningOnForeground(_ entry: NativePendingUpload) -> Bool {
+        (entry.chunkCount > 1 && !entry.received.isEmpty) || (entry.isLive && entry.photoNodeId != nil)
+    }
+
+    private func notifyForegroundBackupUpdated() {
+        DispatchQueue.main.async {
+            for scene in UIApplication.shared.connectedScenes {
+                guard let windowScene = scene as? UIWindowScene else { continue }
+                for window in windowScene.windows {
+                    if let vc = window.rootViewController as? CloudlaneViewController {
+                        vc.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-backup-updated'))", completionHandler: nil)
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     private func recordDiag(_ step: String) {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
@@ -2013,8 +2031,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let inFlightKeys = loadPendingQueue()
                 .filter {
                     $0.activeTaskId != nil
-                    && $0.chunkCount > 1
-                    && !$0.received.isEmpty
+                    && shouldKeepRunningOnForeground($0)
                     && (activeScope.isEmpty || $0.ledgerScope == activeScope)
                 }
                 .map { $0.assetKey }
@@ -2403,9 +2420,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 var survivingDescs = Set<String>()
                 for entry in queue {
                     let liveTask = entry.activeTaskId.flatMap { liveByDesc[$0] }
-                    // 仅保留已有分片进度的多片大视频继续在后台通道收尾，避免浪费已传流量；
+                    // 保留已有分片进度的多片大视频与已传完照片轨的实况照片继续收尾，避免浪费流量或在云端留下孤立实况原件；
                     // 其余单张排队图或暂停项在切回前台时立即取消并清理临时文件，避免反复切前后台时堆积 nsurlsessiond 任务。
-                    if let live = liveTask, live.state == .running, entry.chunkCount > 1, !entry.received.isEmpty {
+                    if let live = liveTask, live.state == .running, self.shouldKeepRunningOnForeground(entry) {
                         surviving.append(entry)
                         if let d = live.taskDescription { survivingDescs.insert(d) }
                     } else {
@@ -2472,7 +2489,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     task.cancel()
                 }
                 self.savePendingQueue(surviving)
-                self.sweepOrphanFilesLocked(activeEntries: surviving, liveTaskDescriptions: survivingDescs)
+                if !self.isFillingBatch && self.inFlightExportKeys.isEmpty && self.inFlightSessionDirs.isEmpty {
+                    self.sweepOrphanFilesLocked(activeEntries: surviving, liveTaskDescriptions: survivingDescs)
+                }
                 cont.resume()
             }
         }
@@ -2532,6 +2551,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             }
             guard await checkNetworkAsync(wifiOnly: config.wifiOnly) else {
                 self.recordDiag(config.wifiOnly ? "后台跳过：当前非 Wi-Fi 或无网络" : "后台跳过：当前无网络")
+                self.workQueue.async { self.scheduleBackgroundTasks(for: config) }
                 break
             }
 
@@ -3073,9 +3093,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
         request.allowsCellularAccess = !config.wifiOnly
 
-        let keepMultiChunk = state.chunkCount > 1 && !state.received.isEmpty
+        let keepOnForeground = shouldKeepRunningOnForeground(state)
         let allowResume: Bool = await withCheckedContinuation { cont in
-            self.workQueue.async { cont.resume(returning: !self.isAppActive || keepMultiChunk) }
+            self.workQueue.async { cont.resume(returning: !self.isAppActive || keepOnForeground) }
         }
         guard allowResume else {
             try? FileManager.default.removeItem(at: tempFile)
@@ -3179,6 +3199,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 self.consecutiveFailures = 0
                 self.recordDiag("后台已完成 \(self.runUploadedCount) 项")
                 if self.isAppActive {
+                    self.notifyForegroundBackupUpdated()
                     if self.loadPendingQueue().isEmpty {
                         self.finishBGTaskLocked(success: true)
                     }
@@ -3287,6 +3308,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     }
                 } else {
                     self.upsertPendingUploadLocked(state)
+                    self.scheduleBackgroundTasks(for: config)
                 }
                 if self.runUploadedCount > 0 {
                     self.notifyCompleted(config: config, count: self.runUploadedCount)
@@ -3571,7 +3593,17 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     private func saveKnownLedger(scope: String, keys: [String]) {
         guard let url = ledgerFileURL() else { return }
-        let payload: [String: Any] = ["scope": scope, "keys": keys]
+        // 非空同步与同 scope 旧账本做并集，防止旧的 JS 快照覆盖刚在后台完成的记录；
+        // 若传入空数组（如用户手动重置账本），则允许清空。
+        let mergedKeys: [String]
+        if keys.isEmpty {
+            mergedKeys = []
+        } else {
+            var existing = loadKnownLedger(scope: scope)
+            for k in keys { existing.insert(k) }
+            mergedKeys = Array(existing)
+        }
+        let payload: [String: Any] = ["scope": scope, "keys": mergedKeys]
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
             try? data.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
         }

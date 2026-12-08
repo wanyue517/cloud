@@ -6,7 +6,7 @@ import { accountBackupScope, prepareMobileAccount, updateBackupSettings } from '
 export { accountBackupScope } from '@/stores/account-settings'
 import { mobileDriveApi } from '@/api/drive'
 import { getServerOrigin } from './server-config'
-import { onAppStateChange } from './lifecycle'
+import { onAppStateChange, subscribeNativeNetwork } from './lifecycle'
 import {
   supportsNativeLivePhoto,
   listBackupAssets,
@@ -46,13 +46,18 @@ let controller: AbortController | undefined
 const scanCursors = new Map<string, BackupCursor>()
 let rescanRequested = false
 let scanGeneration = 0
-export function resetBackupScan() { retryAfter = 0; scanGeneration++; scanCursors.clear() }
+let continueTimer: ReturnType<typeof setTimeout> | undefined
+function clearContinueTimer() {
+  if (continueTimer) { clearTimeout(continueTimer); continueTimer = undefined }
+}
+export function resetBackupScan() { retryAfter = 0; scanGeneration++; scanCursors.clear(); clearContinueTimer() }
 export function restartPhotoBackup() {
   resetBackupScan()
   if (backupRun.running) { rescanRequested = true; stopPhotoBackup() }
   else void runPhotoBackup()
 }
 export function stopPhotoBackup() {
+  clearContinueTimer()
   controller?.abort()
   if (supportsNativeLivePhoto()) void cancelNativeBackupTransfers().catch(() => {})
 }
@@ -148,6 +153,7 @@ export async function runPhotoBackup() {
   const guardTimer = setInterval(() => { if (!sameSession()) abort.abort() }, 500)
   let nativeStarted = false
   let outcome = 'interrupted'
+  let hitBatchLimit = false
   try {
     const profile = await prepareMobileAccount()
     if (!profile || !sameSession()) return
@@ -283,6 +289,7 @@ export async function runPhotoBackup() {
     }
     if (sameSession() && !backgroundExpired && !blocked) {
       outcome = 'finished'
+      hitBatchLimit = attempts >= 20
       backupRun.message = `本轮完成 ${uploaded} 项，跳过 ${skipped} 项，失败 ${failed} 项${Object.keys(failures).length ? ' · 待重试 ' + Object.keys(failures).length + ' 项' : ''}`
     }
 
@@ -295,7 +302,16 @@ export async function runPhotoBackup() {
     backupRun.activeTasks.splice(0, backupRun.activeTasks.length)
     backupRun.running = false
     backupRun.revision++
-    if (rescanRequested) { rescanRequested = false; void runPhotoBackup() }
+    if (rescanRequested) {
+      rescanRequested = false
+      void runPhotoBackup()
+    } else if (hitBatchLimit && active && !abort.signal.aborted) {
+      clearContinueTimer()
+      continueTimer = setTimeout(() => {
+        continueTimer = undefined
+        if (active) void runPhotoBackup()
+      }, 1500)
+    }
   }
 }
 
@@ -313,13 +329,20 @@ export function startPhotoBackupRunner() {
       void syncNativeBackupSettings(true)
     }
   })
+  const unsubscribeNet = subscribeNativeNetwork((connected) => {
+    if (connected && active && !backupRun.running) {
+      void runPhotoBackup()
+    }
+  })
   const reset = () => { retryAfter = 0; resetBackupScan(); rescanRequested = false; void setBackupNotifications(false).catch(() => {}); void clearNativeBackupConfig().catch(() => {}); stopPhotoBackup() }
   const expired = () => { backgroundExpired = true; controller?.abort(); backupRun.message = '已转入系统后台继续备份' }
   const tokenRefreshed = () => { void syncNativeBackupSettings(false) }
+  const nativeUpdated = () => { void mergeNativeBackgroundCompletions() }
   window.addEventListener('cloudlane-session-reset', reset)
   window.addEventListener('cloudlane-backup-expired', expired)
   window.addEventListener('cloudlane-token-refreshed', tokenRefreshed)
+  window.addEventListener('cloudlane-native-backup-updated', nativeUpdated)
   const timer = setInterval(() => { if (active) void runPhotoBackup() }, 120_000)
   void runPhotoBackup()
-  return () => { active = false; stopPhotoBackup(); clearInterval(timer); unsubscribe(); window.removeEventListener('cloudlane-session-reset', reset); window.removeEventListener('cloudlane-backup-expired', expired); window.removeEventListener('cloudlane-token-refreshed', tokenRefreshed) }
+  return () => { active = false; stopPhotoBackup(); clearInterval(timer); unsubscribe(); unsubscribeNet(); window.removeEventListener('cloudlane-session-reset', reset); window.removeEventListener('cloudlane-backup-expired', expired); window.removeEventListener('cloudlane-token-refreshed', tokenRefreshed); window.removeEventListener('cloudlane-native-backup-updated', nativeUpdated) }
 }
