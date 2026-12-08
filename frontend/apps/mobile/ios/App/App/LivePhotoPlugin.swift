@@ -2868,11 +2868,13 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
         let status = (session["status"] as? String) ?? ""
         if status == "SKIPPED" && !state.isLive {
+            let skippedAssetKey = state.assetKey
+            let skippedSessionDir = state.sessionDir
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                 self.workQueue.async {
-                    self.recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: true)
-                    self.cleanupSessionDir(state.sessionDir)
-                    self.removePendingUploadLocked(assetKey: state.assetKey)
+                    self.recordAssetResult(scope: config.ledgerScope, key: skippedAssetKey, skipped: true)
+                    self.cleanupSessionDir(skippedSessionDir)
+                    self.removePendingUploadLocked(assetKey: skippedAssetKey)
                     self.consecutiveFailures = 0
                     cont.resume()
                 }
@@ -2978,11 +2980,13 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     private func handleTrackCompleted(fileId: String, state: inout NativePendingUpload, config: NativeBackupConfig, triggerRefill: Bool) async throws {
         if fileId.isEmpty && !state.isLive {
+            let skippedAssetKey = state.assetKey
+            let skippedSessionDir = state.sessionDir
             let shouldRefill: Bool = await withCheckedContinuation { cont in
                 self.workQueue.async {
-                    self.recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: true)
-                    self.cleanupSessionDir(state.sessionDir)
-                    self.removePendingUploadLocked(assetKey: state.assetKey)
+                    self.recordAssetResult(scope: config.ledgerScope, key: skippedAssetKey, skipped: true)
+                    self.cleanupSessionDir(skippedSessionDir)
+                    self.removePendingUploadLocked(assetKey: skippedAssetKey)
                     self.consecutiveFailures = 0
                     cont.resume(returning: triggerRefill && !self.isAppActive)
                 }
@@ -3049,11 +3053,13 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             try? await saveMediaSource(sessionDir: state.sessionDir, spaceId: config.targetSpaceId, nodeId: fileId, versionId: nil, sha256: state.sha256, config: config)
         }
 
+        let completedAssetKey = state.assetKey
+        let completedSessionDir = state.sessionDir
         let shouldRefill: Bool = await withCheckedContinuation { cont in
             self.workQueue.async {
-                self.recordAssetResult(scope: config.ledgerScope, key: state.assetKey, skipped: false)
-                self.cleanupSessionDir(state.sessionDir)
-                self.removePendingUploadLocked(assetKey: state.assetKey)
+                self.recordAssetResult(scope: config.ledgerScope, key: completedAssetKey, skipped: false)
+                self.cleanupSessionDir(completedSessionDir)
+                self.removePendingUploadLocked(assetKey: completedAssetKey)
                 self.runUploadedCount += 1
                 self.consecutiveFailures = 0
                 if self.isAppActive {
