@@ -2556,7 +2556,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     cont.resume(returning: again)
                 }
             }
-            if shouldRefillAgain && (await hasEnoughBackgroundTime(fillStart: fillStart)) {
+            if shouldRefillAgain, await hasEnoughBackgroundTime(fillStart: fillStart) {
                 keepLooping = true
             }
         }
