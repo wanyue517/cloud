@@ -84,6 +84,7 @@
     <string>使用面容 ID 验证 挽月云盘 应用身份。</string>
     <key>UIBackgroundModes</key>
     <array>
+        <string>audio</string>
         <string>processing</string>
         <string>fetch</string>
     </array>

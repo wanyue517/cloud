@@ -4,7 +4,7 @@ import { capturePageScroll, restorePageScroll } from '@/lib/page-scroll'
 import { prepareMobileAccount } from '@/stores/account-settings'
 import { getAccessToken, getRefreshToken } from '@repo/session/auth'
 import { resolveMobileRouteGuard } from './guard'
-import { navigation, beginNavigation, finishNavigation, failNavigation } from './navigation'
+import { navigation, beginNavigation, finishNavigation, failNavigation, getFolderParentPath } from './navigation'
 
 export const mobileRoutes: RouteRecordRaw[] = [
   { path: '/', redirect: '/home' },
@@ -245,6 +245,20 @@ const router = createRouter({
 router.beforeEach((to, from) => {
   const isTab = navigation.instant || (from.path === '/files' && to.name === 'mobile-space')
   const back = typeof window !== 'undefined' && window.history.state?.forward === from.fullPath
+  // 防止在文件夹层级或底部标签页根节点左滑返回时跨标签页跳回首页：
+  // 1) 在子文件夹内左滑若目标跳出文件标签页，则改为返回上一级文件夹；
+  // 2) 在底部标签页根节点左滑若目标跨标签页，则拦截停留当前页。
+  if (back && !navigation.instant) {
+    if (from.name === 'mobile-folder' && to.meta.tab !== 'files') {
+      const spaceId = typeof from.params.spaceId === 'string' ? from.params.spaceId : ''
+      const parentPath = getFolderParentPath(from.path) || (spaceId ? `/files/${spaceId}` : '/files')
+      beginNavigation(parentPath, 'ios-back', false)
+      return { path: parentPath, replace: true }
+    }
+    if (from.meta.tab && to.meta.tab && from.meta.tab !== to.meta.tab) {
+      return false
+    }
+  }
   beginNavigation(to.fullPath, isTab || !from.name ? '' : back ? 'ios-back' : 'ios-forward', !from.name)
   return resolveMobileRouteGuard(
     {

@@ -79,6 +79,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // The web layer must first render any startup/vault lock, then acknowledge.
         inForeground = true
         NativeBackgroundBackupManager.shared.handleBecameActive()
+        // 若仅下拉通知栏/控制中心/系统弹窗（未真正进入后台），直接移除隐私保护遮罩，
+        // 避免原生全屏视频播放器遮挡 WKWebView 时卡死在保护页。
+        if !wasBackgrounded {
+            acknowledgePrivacyReady()
+            return
+        }
         privacyGeneration += 1
         notifyWebActive(generation: privacyGeneration, attempt: 0)
     }
@@ -117,7 +123,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             let mounted = (result as? Bool) == true
             // Recover automatically if iOS terminated the WKWebView WebContent process
             // in the background or a deep-route reload failed to boot the Vue app.
-            if (error != nil || (!mounted && attempt >= 3)), !self.recoveryReloadAttempted {
+            if vc.presentedViewController == nil, (error != nil || (!mounted && attempt >= 3)), !self.recoveryReloadAttempted {
                 self.recoveryReloadAttempted = true
                 self.reloadWebViewToRoot(webView)
             }

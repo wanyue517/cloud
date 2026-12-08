@@ -53,6 +53,7 @@ import { setTabBarHidden, showUndoToast } from '@/stores/mobile-ui'
 import { fetchSpaces, spacesState, visibleSpaces } from '@/stores/spaces'
 import { enqueueFilesWithGuard, onUploadCompleted } from '@/stores/uploads'
 import { filesDirCache } from '@/lib/dir-cache'
+import { recordFolderParent } from '@/router/navigation'
 import { useNativeMediaUpload } from '@/composables/useNativeMediaUpload'
 import { supportsNativeLivePhoto } from '@/native/live-photo'
 import {
@@ -499,6 +500,18 @@ async function loadDirectory(reset = true) {
       if (!sameAncestors) {
         ancestors.value = ancestorsRes
       }
+      if (folderId !== '0') {
+        const rootPath = `/files/${space.id}`
+        for (let i = 0; i < ancestorsRes.length; i++) {
+          const cur = ancestorsRes[i]
+          if (!cur) continue
+          const prev = i > 0 ? ancestorsRes[i - 1] : undefined
+          recordFolderParent(
+            `/files/${space.id}/folders/${cur.id}`,
+            prev ? `/files/${space.id}/folders/${prev.id}` : rootPath,
+          )
+        }
+      }
       await scrollBreadcrumbsToEnd()
     } else {
       const existing = new Set(nodes.value.map(n => n.id))
@@ -653,7 +666,7 @@ watch(
 )
 
 function selectSpace(space: Space) {
-  void router.push(`/files/${space.id}`)
+  void router.replace(`/files/${space.id}`)
 }
 
 function openCreateSpace() {
@@ -694,7 +707,12 @@ function goBreadcrumb(folderId?: string) {
     const idx = ancestors.value.findIndex(item => item.id === folderId)
     if (idx >= 0) ancestors.value = ancestors.value.slice(0, idx + 1)
   }
-  void router.push(!folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`)
+  const targetPath = !folderId ? `/files/${currentSpace.value.id}` : `/files/${currentSpace.value.id}/folders/${folderId}`
+  if (typeof window !== 'undefined' && window.history.state?.back === targetPath) {
+    router.back()
+  } else {
+    void router.replace(targetPath)
+  }
 }
 
 function goParentFolder() {
@@ -764,7 +782,12 @@ function openNode(node: DriveNode) {
       ancestors.value = [...ancestors.value, node]
       void scrollBreadcrumbsToEnd()
     }
-    void router.push(`/files/${node.spaceId}/folders/${node.id}`)
+    const targetPath = `/files/${node.spaceId}/folders/${node.id}`
+    const parentPath = routeFolderId.value === '0'
+      ? `/files/${node.spaceId}`
+      : `/files/${node.spaceId}/folders/${routeFolderId.value}`
+    recordFolderParent(targetPath, parentPath)
+    void router.push(targetPath)
   } else {
     void router.push({ query: { ...route.query, preview: node.id } })
   }

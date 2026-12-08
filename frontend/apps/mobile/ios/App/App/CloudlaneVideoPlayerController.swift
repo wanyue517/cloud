@@ -18,10 +18,15 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
     private var player: AVPlayer?
     private var playerLayer: AVPlayerLayer?
     private var pipController: AVPictureInPictureController?
+    private static var activePiPController: CloudlaneVideoPlayerController?
+    private var isInPiP = false
+    private var isRestoringFromPiP = false
+    private weak var presenterForPiP: UIViewController?
 
     private var finished = false
     private var didReachEnd = false
     private var hasTriggeredInitialPlay = false
+    private var userPaused = false
     private var playingOriginal = false
     private var isBoosting = false
     private var preBoostRate: Float = 1.0
@@ -34,8 +39,11 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
 
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var bufferObservation: NSKeyValueObservation?
+    private var keepUpObservation: NSKeyValueObservation?
+    private var pipPossibleObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     private var timeObserver: Any?
     private var hideControlsWork: DispatchWorkItem?
@@ -123,6 +131,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         super.viewDidLoad()
         view.backgroundColor = .black
         UIApplication.shared.isIdleTimerDisabled = true
+        // 显式激活 playback 音频会话，确保画中画（PiP）与后台音频正常可用
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         setupVideoLayer()
         setupChromeUI()
         setupGestures()
@@ -140,7 +151,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || isMovingFromParent {
+        if !isInPiP && (isBeingDismissed || isMovingFromParent) {
             completeIfNeeded()
         }
     }
@@ -149,6 +160,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
 
     func beginInitialPlayback() {
         guard let player = player else { return }
+        userPaused = false
         if initialStartPosition > 0.5 {
             let target = CMTime(seconds: initialStartPosition, preferredTimescale: 600)
             let tol = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -206,8 +218,10 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
     private func observeItem(_ item: AVPlayerItem) {
         statusObservation?.invalidate()
         bufferObservation?.invalidate()
+        keepUpObservation?.invalidate()
         if let obs = endObserver { NotificationCenter.default.removeObserver(obs); endObserver = nil }
         if let obs = failObserver { NotificationCenter.default.removeObserver(obs); failObserver = nil }
+        if let obs = stallObserver { NotificationCenter.default.removeObserver(obs); stallObserver = nil }
 
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -233,6 +247,17 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
             }
             self.showPlaybackError(msg)
         }
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, !self.userPaused, !self.isScrubbing, !self.didReachEnd else { return }
+            self.loadingIndicator.startAnimating()
+            if let current = self.player?.currentItem {
+                self.tryResumeIfBuffered(for: current)
+            }
+        }
         statusObservation = item.observe(\.status, options: [.new, .initial]) { [weak self] observed, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -250,6 +275,14 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
                 }
             }
         }
+        keepUpObservation = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] observed, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if observed.isPlaybackLikelyToKeepUp {
+                    self.tryResumeIfBuffered(for: observed)
+                }
+            }
+        }
         bufferObservation = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] observed, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -258,8 +291,22 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
                     if self.bufferedAheadSeconds(observed) >= 0.8 || observed.isPlaybackLikelyToKeepUp {
                         self.tryStartImmediately()
                     }
+                } else {
+                    self.tryResumeIfBuffered(for: observed)
                 }
             }
+        }
+    }
+
+    private func tryResumeIfBuffered(for item: AVPlayerItem) {
+        guard !finished, !userPaused, !isScrubbing, !didReachEnd else { return }
+        guard let player = player, player.currentItem === item, item.status == .readyToPlay else { return }
+        guard player.timeControlStatus != .playing else { return }
+        // 中途缓冲枯竭卡顿后，一旦已有 >= 2s 缓冲或系统判定可流畅续播，立刻自动恢复播放，无需手动暂停再点播放
+        if item.isPlaybackLikelyToKeepUp || bufferedAheadSeconds(item) >= 2.0 {
+            hasTriggeredInitialPlay = true
+            let rate = isBoosting ? 2.0 : requestedRate
+            player.playImmediately(atRate: rate)
         }
     }
 
@@ -330,6 +377,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         if dur > 0 {
             scrubSlider.value = Float(clamped / dur)
         }
+        if autoPlay {
+            userPaused = false
+        }
         player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self = self, let p = self.player else { return }
@@ -365,8 +415,17 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         }
         let pip = AVPictureInPictureController(playerLayer: layer)
         pip?.delegate = self
+        if #available(iOS 14.2, *) {
+            pip?.canStartPictureInPictureAutomaticallyFromInline = true
+        }
         self.pipController = pip
         pipButton.isHidden = false
+        pipButton.alpha = (pip?.isPictureInPicturePossible == true) ? 1.0 : 0.55
+        pipPossibleObservation = pip?.observe(\.isPictureInPicturePossible, options: [.new, .initial]) { [weak self] ctrl, _ in
+            DispatchQueue.main.async {
+                self?.pipButton.alpha = ctrl.isPictureInPicturePossible ? 1.0 : 0.55
+            }
+        }
     }
 
     private func setupChromeUI() {
@@ -797,11 +856,64 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
     }
 
     @objc private func pipTapped() {
-        guard let pip = pipController else { return }
+        guard let pip = pipController else {
+            showHud("当前设备不支持画中画")
+            return
+        }
         if pip.isPictureInPictureActive {
             pip.stopPictureInPicture()
-        } else {
-            pip.startPictureInPicture()
+            return
+        }
+        guard pip.isPictureInPicturePossible else {
+            showHud("视频加载中，请稍候再试")
+            return
+        }
+        presenterForPiP = presentingViewController
+        Self.activePiPController = self
+        pip.startPictureInPicture()
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        isInPiP = true
+        Self.activePiPController = self
+        if presentingViewController != nil {
+            dismiss(animated: true)
+        }
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        isInPiP = false
+        Self.activePiPController = nil
+        showHud("无法开启画中画")
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        isRestoringFromPiP = true
+        let host = presenterForPiP ?? UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+            .first
+        guard let hostVC = host, presentingViewController == nil else {
+            completionHandler(true)
+            return
+        }
+        var top: UIViewController = hostVC
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        top.present(self, animated: true) {
+            completionHandler(true)
+        }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        let restored = isRestoringFromPiP || presentingViewController != nil
+        isInPiP = false
+        isRestoringFromPiP = false
+        if Self.activePiPController === self {
+            Self.activePiPController = nil
+        }
+        if !restored {
+            completeIfNeeded()
         }
     }
 
@@ -828,9 +940,11 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
             return
         }
         if player.timeControlStatus == .paused {
+            userPaused = false
             player.playImmediately(atRate: requestedRate)
             scheduleHideControls()
         } else {
+            userPaused = true
             player.pause()
             setControlsVisible(true, autoHide: false)
         }
@@ -877,6 +991,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         errorCard.isHidden = true
         loadingIndicator.startAnimating()
         hasTriggeredInitialPlay = false
+        userPaused = false
         let newItem = Self.makePlayerItem(url: src.0, mimeType: src.1, initialBuffer: 2.0)
         player.replaceCurrentItem(with: newItem)
         observeItem(newItem)
@@ -917,6 +1032,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         showHud(playingOriginal ? "已切换至原画" : "已切换至流畅")
         let source = playingOriginal ? original : preview
         hasTriggeredInitialPlay = false
+        userPaused = false
         let newItem = Self.makePlayerItem(url: source.0, mimeType: source.1, initialBuffer: 2.0)
         player.replaceCurrentItem(with: newItem)
         observeItem(newItem)
@@ -1177,10 +1293,15 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         statusObservation = nil
         bufferObservation?.invalidate()
         bufferObservation = nil
+        keepUpObservation?.invalidate()
+        keepUpObservation = nil
+        pipPossibleObservation?.invalidate()
+        pipPossibleObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
         if let obs = endObserver { NotificationCenter.default.removeObserver(obs); endObserver = nil }
         if let obs = failObserver { NotificationCenter.default.removeObserver(obs); failObserver = nil }
+        if let obs = stallObserver { NotificationCenter.default.removeObserver(obs); stallObserver = nil }
         let current = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
         let total = currentDurationSeconds()
         let safeCurrent = current.isFinite && current >= 0 ? current : 0
@@ -1207,5 +1328,6 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         if let obs = timeObserver { player?.removeTimeObserver(obs) }
         if let obs = endObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = failObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = stallObserver { NotificationCenter.default.removeObserver(obs) }
     }
 }

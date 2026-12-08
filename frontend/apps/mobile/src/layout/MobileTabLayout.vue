@@ -27,7 +27,15 @@ async function selectTab(name: string) {
   if (route.fullPath === target) return
   navigation.instant = true
   try {
-    await router.push(target)
+    // 底部一级标签切换使用 replace，避免历史栈跨标签页回退到首页；
+    // 若切回文件标签页时恢复的是子文件夹，先放入空间根路径再 push 子文件夹，确保 iOS 左滑返回可正常回到上一级文件夹。
+    const folderMatch = name === 'files' ? target.match(/^\/files\/(\d+)\/folders\/\d+/) : null
+    if (folderMatch) {
+      await router.replace(`/files/${folderMatch[1]}`)
+      await router.push(target)
+    } else {
+      await router.replace(target)
+    }
   } finally {
     navigation.instant = false
   }
