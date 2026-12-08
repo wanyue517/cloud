@@ -63,6 +63,7 @@ interface AlbumTaskRecord {
   entry: PickedMediaEntry
   exported: MediaSelection | null
   partialLive: LivePhotoPartialState
+  uploadSessionId?: string
   status: UploadQueueItem['status']
   percent: number
   message: string
@@ -216,6 +217,7 @@ function persistAlbumTasks() {
         isLive: t.isLive,
         entry: t.entry,
         partialLive: t.partialLive,
+        uploadSessionId: t.uploadSessionId,
         percent: t.percent,
         message: t.message,
         attempts: t.attempts,
@@ -255,6 +257,7 @@ function hydratePersistedAlbumTasks() {
         entry: item.entry,
         exported: null,
         partialLive: item.partialLive && typeof item.partialLive === 'object' ? { ...item.partialLive } : {},
+        uploadSessionId: typeof item.uploadSessionId === 'string' && item.uploadSessionId ? item.uploadSessionId : undefined,
         status: 'paused',
         percent: Math.max(0, Math.min(99, Number(item.percent) || 0)),
         message: '应用重启，点击继续上传',
@@ -560,6 +563,13 @@ async function pumpAlbumQueue() {
           },
           signal,
           next.partialLive,
+          {
+            uploadSessionId: next.uploadSessionId,
+            onSessionId: (sid) => {
+              next.uploadSessionId = sid
+              persistAlbumTasks()
+            },
+          },
         )
 
         next.status = 'completed'
@@ -920,6 +930,10 @@ export function cancelUploadTask(id: string) {
       if (task.exported) {
         void cleanupNativeSession(task.exported.sessionId)
         task.exported = null
+      }
+      if (task.uploadSessionId) {
+        void mobileDriveApi.cancelUploadSession(task.uploadSessionId).catch(() => {})
+        task.uploadSessionId = undefined
       }
       if (task.isLive && (task.partialLive.nodeId || task.partialLive.videoId || task.partialLive.posterId)) {
         void cleanupPartialLiveNodes(task.spaceId, task.partialLive)

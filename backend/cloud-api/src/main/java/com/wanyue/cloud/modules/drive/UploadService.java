@@ -31,6 +31,7 @@ public class UploadService {
     private static final Logger log = LoggerFactory.getLogger(UploadService.class);
     public static final int STALE_UPLOAD_MINUTES = 15;
     public static final int IDLE_EXPIRE_HOURS = 2;
+    public static final int MOBILE_MIN_SESSION_TTL_HOURS = 72;
     private final JdbcTemplate db;
     private final DriveService drive;
     private final StorageRouterService storageRouter;
@@ -144,7 +145,7 @@ public class UploadService {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, 429, "同时上传任务不能超过 " + maxConcurrent + " 个");
         }
         int chunkSize = policy.uploadChunkSizeBytes();
-        int ttlHours = policy.uploadSessionTtlHours();
+        int ttlHours = sessionTtlHoursForClient(normalizedClient);
         long profileId = storageRouter.resolveProfileIdForUsage(StorageRouterService.USAGE_USER_FILES);
         var uploadConfig = db.queryForMap("SELECT * FROM storage_profile WHERE id=?", profileId);
         String configuredMode = String.valueOf(uploadConfig.get("upload_mode"));
@@ -376,13 +377,14 @@ public class UploadService {
             }
             Path target = part(id, index);
             Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
+            int extendHours = sessionTtlHoursForClient(String.valueOf(s.get("client_type")));
             int updated = db.update(
                     "UPDATE upload_session SET last_activity_at=UTC_TIMESTAMP(3), "
                             + "expires_at=GREATEST(expires_at, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR)), "
                             + "status=CASE WHEN status='FAILED' THEN 'UPLOADING' ELSE status END, "
                             + "completion_error=CASE WHEN status='FAILED' THEN NULL ELSE completion_error END "
                             + "WHERE id=? AND user_id=? AND status IN ('UPLOADING','FAILED')",
-                    IDLE_EXPIRE_HOURS, id, user);
+                    extendHours, id, user);
             if (updated == 0) {
                 Files.deleteIfExists(target);
                 throw BizException.conflict("上传已结束");
@@ -639,8 +641,17 @@ public class UploadService {
         cleanExpiredAndCount();
     }
 
+    private int sessionTtlHoursForClient(String clientType) {
+        int configured = policy.uploadSessionTtlHours();
+        if ("IOS".equalsIgnoreCase(clientType) || "ANDROID".equalsIgnoreCase(clientType)) {
+            return Math.max(configured, MOBILE_MIN_SESSION_TTL_HOURS);
+        }
+        return configured;
+    }
+
     /**
-     * Only expires active UPLOADING sessions that either exceeded expires_at or had no chunk activity for IDLE_EXPIRE_HOURS.
+     * Only expires active UPLOADING sessions that have exceeded their expires_at deadline.
+     * App sessions (IOS/ANDROID) hold persistent file references and are never killed early by inactivity.
      * Terminal states (COMPLETED / CANCELLED / FAILED / EXPIRED) are NEVER overwritten.
      */
     @Transactional
@@ -648,10 +659,9 @@ public class UploadService {
         var expired = db.queryForList(
                 "SELECT * FROM upload_session "
                         + "WHERE status='UPLOADING' "
-                        + "AND (expires_at < UTC_TIMESTAMP(3) OR COALESCE(last_activity_at, created_at) < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? HOUR)) "
-                        + "LIMIT 100 FOR UPDATE SKIP LOCKED",
-                IDLE_EXPIRE_HOURS);
-        return expireSessions(expired, "长时间无传输活动或超过有效期自动过期");
+                        + "AND expires_at < UTC_TIMESTAMP(3) "
+                        + "LIMIT 100 FOR UPDATE SKIP LOCKED");
+        return expireSessions(expired, "上传会话已超过有效期自动过期");
     }
 
     @Transactional

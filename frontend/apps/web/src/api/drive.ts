@@ -1,4 +1,6 @@
 import { request } from '@/utils/request'
+import { getAccessToken } from '@repo/session/auth'
+import { getPrivateSpaceToken } from '@repo/session/private-session'
 import type { ApiSchemas, ApiPaths, ResourceId } from '@repo/api-client'
 import { waitForUploadCompletion } from '@repo/drive-core/upload-queue'
 import { executeDirectUpload } from '@repo/drive-core/direct-upload'
@@ -155,6 +157,33 @@ export interface TimelinePage {
   hasMore: boolean
 }
 
+const activeBrowserUploads = new Map<string, { spaceId: string; key: string }>()
+let webPagehideBound = false
+
+function bindWebUploadPagehideCleanup() {
+  if (webPagehideBound || typeof window === 'undefined') return
+  webPagehideBound = true
+  window.addEventListener('pagehide', () => {
+    if (activeBrowserUploads.size === 0) return
+    const token = getAccessToken()
+    for (const [id, meta] of activeBrowserUploads.entries()) {
+      try { localStorage.removeItem(meta.key) } catch { /* ignore */ }
+      if (!token) continue
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}` }
+      const privateToken = getPrivateSpaceToken(meta.spaceId)
+      if (privateToken) headers['X-Private-Token'] = privateToken
+      try {
+        void fetch(`/api/v1/uploads/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers,
+          keepalive: true,
+        })
+      } catch { /* ignore */ }
+    }
+    activeBrowserUploads.clear()
+  })
+}
+
 export async function uploadFile(
   spaceId: string,
   parentId: string,
@@ -163,6 +192,7 @@ export async function uploadFile(
   signal?: AbortSignal,
   conflictPolicy?: 'KEEP_BOTH' | 'REPLACE',
 ): Promise<string> {
+  bindWebUploadPagehideCleanup()
   const key = `cloudlane.upload.${spaceId}.${parentId}.${file.name}.${file.size}.${file.lastModified}${conflictPolicy ? `.${conflictPolicy}` : ''}`
   let upload: Upload | undefined
   try {
@@ -175,7 +205,8 @@ export async function uploadFile(
         localStorage.removeItem(key)
       }
     }
-    if (!upload || upload.status === 'CANCELLED') {
+    if (!upload || upload.status === 'CANCELLED' || upload.status === 'EXPIRED') {
+      localStorage.removeItem(key)
       upload = await request.post<Upload>(
         '/v1/uploads',
         { spaceId, parentId, name: file.name, size: file.size, mimeType: file.type },
@@ -185,6 +216,9 @@ export async function uploadFile(
     }
     let fileId = upload.fileId || ''
     if (upload.status !== 'COMPLETED') {
+      if (!['QUEUED', 'PROCESSING'].includes(upload.status)) {
+        activeBrowserUploads.set(upload.id, { spaceId, key })
+      }
       upload = await executeDirectUpload({
         info: (id, sig) => request.post(`/v1/uploads/${id}/direct`, undefined, { signal: sig, privateSpaceId: spaceId }),
         presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig, privateSpaceId: spaceId }),
@@ -226,6 +260,7 @@ export async function uploadFile(
         }
         progress(Math.min(99, Math.round((index + 1) / totalChunks * 100)))
       }
+      activeBrowserUploads.delete(upload.id)
       progress(99, '正在完成处理')
       fileId = await waitForUploadCompletion({
         initial: upload,
@@ -234,10 +269,12 @@ export async function uploadFile(
         getSession: () => request.get<Upload>(`/v1/uploads/${upload!.id}`, undefined, { signal, silent: true, privateSpaceId: spaceId }),
       })
     }
+    activeBrowserUploads.delete(upload.id)
     progress(100, '')
     localStorage.removeItem(key)
     return fileId
   } catch (error) {
+    if (upload) activeBrowserUploads.delete(upload.id)
     if (signal?.aborted && signal.reason === 'cancelled' && upload) {
       await request.delete(`/v1/uploads/${upload.id}`, undefined, { silent: true, privateSpaceId: spaceId })
       localStorage.removeItem(key)

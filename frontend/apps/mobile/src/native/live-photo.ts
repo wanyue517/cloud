@@ -133,7 +133,15 @@ async function resourceFile(resource: Resource, name: string, maxBytes = 64 * 10
 }
 
 /** Ordinary videos can be much larger than live tracks: keep only one upload chunk in memory. */
-async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal, resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean; conflict: UploadBackupConflict }): Promise<string> {
+async function uploadResource(
+  resource: Resource,
+  spaceId: string,
+  parentId: string,
+  progress: (value: number) => void,
+  signal?: AbortSignal,
+  resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean; conflict: UploadBackupConflict },
+  sessionResume?: { uploadSessionId?: string; onSessionId: (sid: string | undefined) => void },
+): Promise<string> {
   if (resume?.track.fileId) return resume.track.fileId
   const { size } = await Filesystem.stat({ path: resource.path })
   if (size <= 0 || size > 10 * 1024 ** 3) throw new Error('原件为空或超过上传大小限制')
@@ -195,6 +203,18 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       resume.save()
     }
   }
+  if (!track && sessionResume?.uploadSessionId) {
+    try {
+      session = await mobileDriveApi.getUploadSession(sessionResume.uploadSessionId, signal)
+      if (['CANCELLED', 'EXPIRED'].includes(session.status)) {
+        session = undefined
+        sessionResume.onSessionId(undefined)
+      }
+    } catch (error) {
+      if (signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
+      sessionResume.onSessionId(undefined)
+    }
+  }
   signal?.throwIfAborted()
   if (!session) {
     const payload = { spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType, expectedSha256: track?.digest }
@@ -206,6 +226,7 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       session = await mobileDriveApi.createUploadSession(payload, signal, track.requestId, resume.conflict)
     }
     if (track && resume) { track.uploadId = session.id; resume.save() }
+    else if (sessionResume) { sessionResume.onSessionId(session.id) }
   }
   if (session.status === 'SKIPPED' && resume && resume.conflict !== 'LIVE') return ''
   let fileId = session.fileId || ''
@@ -230,6 +251,7 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
   if (!fileId && resume && resume.conflict !== 'LIVE') return ''
   if (!fileId) throw new Error('服务端未返回已完成文件')
   if (track && resume) { track.fileId = fileId; resume.save() }
+  else if (sessionResume) { sessionResume.onSessionId(undefined) }
   progress(100)
   return fileId
 }
@@ -385,6 +407,7 @@ export async function uploadNativeMediaItem(
   onProgress: (percent: number, stage: string) => void,
   signal?: AbortSignal,
   partialLive?: LivePhotoPartialState,
+  sessionResume?: { uploadSessionId?: string; onSessionId: (sid: string | undefined) => void },
 ): Promise<void> {
   signal?.throwIfAborted()
   if (selection.kind === 'live') {
@@ -451,6 +474,8 @@ export async function uploadNativeMediaItem(
     parentId,
     (value) => onProgress(value, `正在上传 ${value}%`),
     signal,
+    undefined,
+    sessionResume,
   )
   onProgress(100, '上传完成')
 }

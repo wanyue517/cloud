@@ -1,4 +1,7 @@
+import { Capacitor } from '@capacitor/core'
 import { withExponentialBackoff } from '@repo/drive-core/upload-queue'
+import { getAccessToken } from '@repo/session/auth'
+import { getPrivateSpaceToken } from '@repo/session/private-session'
 
 export interface UploadSessionLike {
   id: string
@@ -118,11 +121,38 @@ export function formatBatchOutcomeMessage(
 }
 
 const pendingRequestIds = new Map<string, string>()
+const activeH5UploadSessions = new Map<string, { spaceId: string; key: string; storage?: ChunkedUploadStorage | null }>()
+let h5PagehideBound = false
+
+function bindH5UploadPagehideCleanup() {
+  if (h5PagehideBound || typeof window === 'undefined' || Capacitor.isNativePlatform()) return
+  h5PagehideBound = true
+  window.addEventListener('pagehide', () => {
+    if (activeH5UploadSessions.size === 0) return
+    const token = getAccessToken()
+    for (const [id, meta] of activeH5UploadSessions.entries()) {
+      try { meta.storage?.removeItem(meta.key) } catch { /* ignore */ }
+      if (!token) continue
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}` }
+      const privateToken = getPrivateSpaceToken(meta.spaceId)
+      if (privateToken) headers['X-Private-Token'] = privateToken
+      try {
+        void fetch(`/api/v1/uploads/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers,
+          keepalive: true,
+        })
+      } catch { /* ignore */ }
+    }
+    activeH5UploadSessions.clear()
+  })
+}
 
 export async function executeChunkedUpload(
   deps: ChunkedUploadDeps,
   params: ChunkedUploadParams,
 ): Promise<string> {
+  bindH5UploadPagehideCleanup()
   const { spaceId, parentId, file, onProgress, signal } = params
   const effectiveName = params.name || file.name
   const storage = deps.storage
@@ -143,7 +173,11 @@ export async function executeChunkedUpload(
       }
     }
 
-    if (!session || session.status === 'CANCELLED') {
+    if (!session || session.status === 'CANCELLED' || session.status === 'EXPIRED') {
+      if (session) {
+        storage?.removeItem(key)
+        pendingRequestIds.delete(key)
+      }
       const sha =
         params.expectedSha256 ??
         (file instanceof Blob ? await computeFileSha256(file) : undefined)
@@ -182,6 +216,9 @@ export async function executeChunkedUpload(
     } else if (session.status === 'COMPLETED') {
       onProgress?.(100)
     } else {
+      if (!Capacitor.isNativePlatform() && !['QUEUED', 'PROCESSING'].includes(session.status)) {
+        activeH5UploadSessions.set(session.id, { spaceId, key, storage })
+      }
       if (session.uploadMode === 'DIRECT' && !deps.uploadDirect) throw new Error('此客户端暂不支持对象存储直传')
       if (deps.uploadDirect) session = await deps.uploadDirect(session, file, onProgress, signal)
       const received = new Set(session.received ?? [])
@@ -217,11 +254,13 @@ export async function executeChunkedUpload(
         onProgress?.(Math.min(99, Math.round(((index + 1) / totalChunks) * 100)))
       }
 
+      activeH5UploadSessions.delete(session.id)
       onProgress?.(99, '正在合并与校验')
       fileId = await deps.completeSession(session.id, signal)
       onProgress?.(100, '')
     }
 
+    activeH5UploadSessions.delete(session.id)
     try {
       storage?.removeItem(key)
       pendingRequestIds.delete(key)
@@ -230,6 +269,7 @@ export async function executeChunkedUpload(
     }
     return fileId
   } catch (error) {
+    if (session) activeH5UploadSessions.delete(session.id)
     if (signal?.aborted && signal.reason === 'cancelled' && session && deps.cancelSession) {
       await deps.cancelSession(session.id)
       storage?.removeItem(key)
