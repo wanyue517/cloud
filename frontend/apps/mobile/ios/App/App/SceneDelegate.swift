@@ -6,6 +6,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var privacyCover: UIView?
     private var wasBackgrounded = false
+    private var backgroundEnteredAt: Date?
     private var inForeground = true
     private var recoveryReloadAttempted = false
     private var privacyGeneration = 0
@@ -63,12 +64,18 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         inForeground = false
         wasBackgrounded = true
+        backgroundEnteredAt = Date()
         recoveryReloadAttempted = false
         BackupBackgroundTransfer.shared.enteredBackground()
         ManualUploadLease.shared.enteredBackground()
         NativeBackgroundBackupManager.shared.handleEnteredBackground()
         coverWindow()
-        (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
+        // 原生全屏视频播放期间，下拉 iOS 通知栏也会触发 sceneDidEnterBackground；
+        // 暂缓立即派发 cloudlane-native-background 锁定私密会话，交由回到前台时按停留时长判定，避免看片拉通知栏立刻中断播放。
+        let vc = window?.rootViewController as? CloudlaneViewController
+        if !(vc?.presentedViewController is CloudlaneVideoPlayerController) {
+            vc?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
+        }
     }
     func sceneWillEnterForeground(_ scene: UIScene) {
         inForeground = true
@@ -79,6 +86,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // The web layer must first render any startup/vault lock, then acknowledge.
         inForeground = true
         NativeBackgroundBackupManager.shared.handleBecameActive()
+        let bgElapsed = backgroundEnteredAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundEnteredAt = nil
         // 1) 若仅下拉通知栏/控制中心/系统弹窗（未真正进入后台），直接移除隐私保护遮罩。
         if !wasBackgrounded {
             acknowledgePrivacyReady()
@@ -86,9 +95,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         // 2) 若当前存在原生全屏弹窗（如原生视频播放器 CloudlaneVideoPlayerController），
         //    底层 WKWebView 已被完全遮挡，iOS 会挂起其 JS/渲染管线导致 evaluateJavaScript 回调不触发；
-        //    此时先异步通知 Web 层同步状态，并立即移除原生遮罩，避免视频播放期间拉通知栏永久卡死在保护页。
+        //    视频播放期间短时（<15s）拉通知栏收起不触发私密锁定，真正切后台超过 15s 仍正常锁定。
         if let vc = window?.rootViewController as? CloudlaneViewController, vc.presentedViewController != nil {
-            let script = "window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:true}}))"
+            let isVideoPlayer = vc.presentedViewController is CloudlaneVideoPlayerController
+            let shouldLock = !(isVideoPlayer && bgElapsed < 15.0)
+            let flag = shouldLock ? "true" : "false"
+            let script = "window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:\(flag)}}))"
             vc.webView?.evaluateJavaScript(script, completionHandler: nil)
             acknowledgePrivacyReady()
             return
