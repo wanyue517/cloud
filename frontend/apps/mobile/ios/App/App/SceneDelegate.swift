@@ -79,14 +79,28 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // The web layer must first render any startup/vault lock, then acknowledge.
         inForeground = true
         NativeBackgroundBackupManager.shared.handleBecameActive()
-        // 若仅下拉通知栏/控制中心/系统弹窗（未真正进入后台），直接移除隐私保护遮罩，
-        // 避免原生全屏视频播放器遮挡 WKWebView 时卡死在保护页。
+        // 1) 若仅下拉通知栏/控制中心/系统弹窗（未真正进入后台），直接移除隐私保护遮罩。
         if !wasBackgrounded {
             acknowledgePrivacyReady()
             return
         }
+        // 2) 若当前存在原生全屏弹窗（如原生视频播放器 CloudlaneVideoPlayerController），
+        //    底层 WKWebView 已被完全遮挡，iOS 会挂起其 JS/渲染管线导致 evaluateJavaScript 回调不触发；
+        //    此时先异步通知 Web 层同步状态，并立即移除原生遮罩，避免视频播放期间拉通知栏永久卡死在保护页。
+        if let vc = window?.rootViewController as? CloudlaneViewController, vc.presentedViewController != nil {
+            let script = "window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:true}}))"
+            vc.webView?.evaluateJavaScript(script, completionHandler: nil)
+            acknowledgePrivacyReady()
+            return
+        }
         privacyGeneration += 1
-        notifyWebActive(generation: privacyGeneration, attempt: 0)
+        let gen = privacyGeneration
+        notifyWebActive(generation: gen, attempt: 0)
+        // 墙钟兜底：若 WebKit 挂起导致 evaluateJavaScript 连回调都不触发，2 秒后强制移除遮罩，绝不永久卡死。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self, gen == self.privacyGeneration, self.inForeground, self.privacyCover != nil else { return }
+            self.acknowledgePrivacyReady()
+        }
     }
 
     private func reloadWebViewToRoot(_ webView: WKWebView) {
