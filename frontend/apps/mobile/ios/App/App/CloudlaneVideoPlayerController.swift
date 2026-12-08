@@ -31,6 +31,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
     private var isBoosting = false
     private var preBoostRate: Float = 1.0
     private var isScrubbing = false
+    private var isSeeking = false
+    private var seekGeneration = 0
+    private var lastSliderTarget: Double?
     private var isControlsVisible = true
     private var isLocked = false
     private var isFillAspect = false
@@ -205,7 +208,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         }
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self = self, !self.isScrubbing, self.panMode != .seek else { return }
+            guard let self = self, !self.isScrubbing, !self.isSeeking, self.panMode != .seek else { return }
             let sec = CMTimeGetSeconds(time)
             let dur = self.currentDurationSeconds()
             if sec.isFinite && sec >= 0 {
@@ -376,6 +379,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         let clamped = dur > 0 ? min(dur, max(0, seconds)) : max(0, seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         let tol = CMTime(seconds: 0.5, preferredTimescale: 600)
+        seekGeneration += 1
+        let gen = seekGeneration
+        isSeeking = true
         currentTimeLabel.text = Self.formatTime(clamped)
         if dur > 0 {
             scrubSlider.value = Float(clamped / dur)
@@ -383,11 +389,13 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         if autoPlay {
             userPaused = false
         }
-        player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+        player.seek(to: target, toleranceBefore: tol, toleranceAfter: tol) { [weak self] completed in
             DispatchQueue.main.async {
-                guard let self = self, let p = self.player else { return }
-                if autoPlay {
-                    p.playImmediately(atRate: self.requestedRate)
+                guard let self = self, self.seekGeneration == gen else { return }
+                self.isSeeking = false
+                guard let p = self.player else { return }
+                if completed && autoPlay {
+                    p.playImmediately(atRate: self.isBoosting ? 2.0 : self.requestedRate)
                 }
             }
         }
@@ -1018,6 +1026,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
 
     @objc private func sliderTouchDown() {
         isScrubbing = true
+        lastSliderTarget = nil
         hideControlsWork?.cancel()
     }
 
@@ -1029,6 +1038,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         let dur = currentDurationSeconds()
         if dur > 0 {
             let target = Double(scrubSlider.value) * dur
+            lastSliderTarget = target
             currentTimeLabel.text = Self.formatTime(target)
             showHud("\(Self.formatTime(target)) / \(Self.formatTime(dur))", autoHide: false)
         }
@@ -1036,11 +1046,12 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
 
     @objc private func sliderTouchUp() {
         let dur = currentDurationSeconds()
+        let target = lastSliderTarget ?? (dur > 0 ? Double(scrubSlider.value) * dur : nil)
+        lastSliderTarget = nil
         isScrubbing = false
         hideHud()
-        if dur > 0 {
-            let target = Double(scrubSlider.value) * dur
-            seekFast(to: target, autoPlay: player?.timeControlStatus != .paused)
+        if let target = target, dur > 0 {
+            seekFast(to: target, autoPlay: !userPaused)
         }
         scheduleHideControls()
     }
