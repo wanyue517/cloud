@@ -1810,6 +1810,10 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     // MARK: - App Lifecycle & BGTask Registration
 
     func registerBackgroundTasks() {
+        let activeNow = Thread.isMainThread ? (UIApplication.shared.applicationState == .active) : false
+        workQueue.async {
+            self.isAppActive = activeNow
+        }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.processingTaskId, using: nil) { [weak self] task in
             self?.handleBGTask(task)
         }
@@ -1820,7 +1824,11 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     func reconnect(_ completionHandler: @escaping () -> Void) {
+        let activeNow = Thread.isMainThread ? (UIApplication.shared.applicationState == .active) : false
         workQueue.async {
+            if !activeNow {
+                self.isAppActive = false
+            }
             self.bgSessionCompletion = completionHandler
             _ = self.uploadSession
         }
@@ -1838,6 +1846,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     func handleEnteredBackground() {
+        // 必须在 sceneDidEnterBackground 返回前于主线程同步申请 UIBackgroundTask，
+        // 否则锁屏瞬间 iOS 会立刻挂起进程，导致异步队列中的 beginBackgroundTask 根本来不及执行。
+        beginLease()
         ensureBatteryMonitoringOnMain()
         workQueue.async {
             self.isAppActive = false
@@ -1846,6 +1857,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             guard let config = self.loadConfig(), self.canConfigureBackgroundTasks(config) else {
                 self.cancelScheduledBGTasks()
                 self.purgeAllPendingAndGarbageLocked(config: self.loadConfig())
+                self.endLease()
                 return
             }
             // 始终保留 BGTask 调度（即使当前未插电，requiresExternalPower 会在插电后唤醒）
@@ -2014,6 +2026,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     private func handleBGTask(_ task: BGTask) {
         workQueue.async {
+            self.isAppActive = false
             self.activeBGTask = task
             self.consecutiveFailures = 0
             task.expirationHandler = { [weak self] in
@@ -2057,11 +2070,16 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     private func beginLease() {
-        DispatchQueue.main.async {
+        let startLease = {
             guard self.bgLease == .invalid else { return }
             self.bgLease = UIApplication.shared.beginBackgroundTask(withName: "Cloudlane native backup handoff") { [weak self] in
                 self?.endLease()
             }
+        }
+        if Thread.isMainThread {
+            startLease()
+        } else {
+            DispatchQueue.main.async(execute: startLease)
         }
     }
 
@@ -2143,7 +2161,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
               !config.targetSpaceId.isEmpty,
               !config.albums.isEmpty,
               photoAuthorized(),
-              let token = readSecret(account: "accessToken"), !token.isEmpty else {
+              let token = readLatestSecret(account: "accessToken"), !token.isEmpty else {
             return false
         }
         return true
@@ -2212,12 +2230,25 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private func hasSystemBackgroundHandlerAsync() async -> Bool {
+        await withCheckedContinuation { cont in
+            self.workQueue.async {
+                cont.resume(returning: self.bgSessionCompletion != nil || self.activeBGTask != nil)
+            }
+        }
+    }
+
     private func hasEnoughBackgroundTime(fillStart: Date) async -> Bool {
         if Date().timeIntervalSince(fillStart) >= Self.maxFillDurationSeconds {
             return false
         }
+        // 锁屏状态下通过 handleEventsForBackgroundURLSession 或 BGTask 唤醒时，
+        // UIApplication.backgroundTimeRemaining 可能返回 0，不能据此误判中断填装。
+        if await hasSystemBackgroundHandlerAsync() {
+            return true
+        }
         let remaining = await readBackgroundTimeRemainingAsync()
-        return remaining == .greatestFiniteMagnitude || remaining > Self.minRemainingBgSeconds
+        return remaining == .greatestFiniteMagnitude || remaining <= 0 || remaining > Self.minRemainingBgSeconds
     }
 
     private func isTransientNetworkError(_ error: Error) -> Bool {
@@ -3107,9 +3138,11 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             if status == "FAILED" || status == "CANCELLED" || status == "EXPIRED" {
                 throw NSError(domain: "CloudlaneBackup", code: 9, userInfo: [NSLocalizedDescriptionKey: "服务端合并失败"])
             }
-            let remaining = await readBackgroundTimeRemainingAsync()
-            if remaining != .greatestFiniteMagnitude && remaining < Self.minRemainingBgSeconds {
-                break
+            if !(await hasSystemBackgroundHandlerAsync()) {
+                let remaining = await readBackgroundTimeRemainingAsync()
+                if remaining != .greatestFiniteMagnitude && remaining > 0 && remaining < Self.minRemainingBgSeconds {
+                    break
+                }
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
             session = try await apiRequest(config: config, method: "GET", path: "/v1/uploads/\(uploadId)")
