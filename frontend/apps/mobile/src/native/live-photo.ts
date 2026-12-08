@@ -236,7 +236,16 @@ async function uploadResource(
     const useNativeRangePut = supportsNativeLivePhoto()
     if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, useNativeRangePut ? async (url, index, start, end, partSignal) => {
       partSignal.throwIfAborted()
-      await bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume ? resume.wifiOnly : false })
+      const putPromise = bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume ? resume.wifiOnly : false })
+      await new Promise<void>((resolve, reject) => {
+        if (partSignal.aborted) { reject(partSignal.reason ?? new Error('备份已暂停')); return }
+        const onAbort = () => reject(partSignal.reason ?? new Error('备份已暂停'))
+        partSignal.addEventListener('abort', onAbort, { once: true })
+        putPromise.then(
+          () => { partSignal.removeEventListener('abort', onAbort); resolve() },
+          (err) => { partSignal.removeEventListener('abort', onAbort); reject(err) },
+        )
+      })
       partSignal.throwIfAborted()
     } : undefined)
     const received = new Set(session.received ?? [])

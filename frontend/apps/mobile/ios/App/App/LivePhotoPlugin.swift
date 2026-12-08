@@ -510,8 +510,10 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
     }
 
     @objc func backupDrainCompleted(_ call: CAPPluginCall) {
-        let payload = NativeBackgroundBackupManager.shared.drainCompleted()
-        call.resolve(payload)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let payload = NativeBackgroundBackupManager.shared.drainCompleted()
+            call.resolve(payload)
+        }
     }
 
     @objc func backupClearConfig(_ call: CAPPluginCall) {
@@ -1468,10 +1470,12 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
     private var cancelledGeneration = 0
     var completion: (() -> Void)?
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.background(withIdentifier: Self.identifier)
-        config.sessionSendsLaunchEvents = true
-        config.isDiscretionary = false
-        config.timeoutIntervalForResource = 1800
+        // 前台直传分片专走 ephemeral URLSession，不占用系统 nsurlsessiond 后台队列，
+        // 避免与 NativeBackgroundBackupManager 的后台 URLSession 互相争抢或被系统限流卡死在 0%。
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -1535,12 +1539,21 @@ final class BackupBackgroundTransfer: NSObject, URLSessionTaskDelegate {
     }
     func cancel() {
         cancelledGeneration += 1
+        let pending = calls
+        calls.removeAll()
+        for (_, call) in pending {
+            call.reject("备份已暂停")
+        }
         session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        if let dir = try? partDirectory(),
+           let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            items.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
         end(state: "interrupted")
     }
     func reconnect(_ handler: @escaping () -> Void) {
-        completion = handler
-        _ = session
+        // 前台已切至 ephemeral session；若旧版本残留后台会话事件，直接回调释放系统句柄。
+        DispatchQueue.main.async { handler() }
     }
     func put(_ call: CAPPluginCall) {
         let startRaw = call.getDouble("start") ?? -1
@@ -1750,6 +1763,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     private let workQueue = DispatchQueue(label: "com.wanyue.cloudlane.native-backup", qos: .utility)
     private var isAppActive = true
+    private var bgGeneration = 0
     private var isFillingBatch = false
     private var needsRefill = false
     private var inFlightExportKeys: Set<String> = []
@@ -1851,7 +1865,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         ensureBatteryMonitoringOnMain()
         workQueue.async {
             self.isAppActive = true
+            self.bgGeneration += 1
             self.consecutiveFailures = 0
+            self.isFillingBatch = false
             self.needsRefill = false
             self.reconcileOnForegroundLocked()
             self.endLease()
@@ -1865,6 +1881,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         ensureBatteryMonitoringOnMain()
         workQueue.async {
             self.isAppActive = false
+            self.bgGeneration += 1
+            let gen = self.bgGeneration
             self.consecutiveFailures = 0
             self.runUploadedCount = 0
             guard let config = self.loadConfig() else {
@@ -1888,7 +1906,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             self.checkChargingIfNeeded(config: config) { [weak self] chargingOk in
                 guard let self = self else { return }
                 self.workQueue.async {
-                    guard chargingOk, !self.isAppActive else {
+                    guard chargingOk, !self.isAppActive, self.bgGeneration == gen else {
                         if !chargingOk { self.recordDiag("切后台跳过：未充电") }
                         self.endBackgroundWorkLocked()
                         return
@@ -1899,7 +1917,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                             self.workQueue.async { self.endBackgroundWorkLocked() }
                         }
                         await self.reconcileBeforeBackgroundRunAsync(config: config)
-                        await self.fillBatchAsync(config: config)
+                        await self.fillBatchAsync(config: config, generation: gen)
                     }
                 }
             }
@@ -1958,13 +1976,14 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 self.scheduleBackgroundTasks(for: config)
                 // 若 syncConfig 在切后台之后才到达，且当前尚无排队任务，立刻补发后台填装
                 if !self.isAppActive && self.canConfigureBackgroundTasks(config) && self.loadPendingQueue().isEmpty && !self.isFillingBatch {
+                    let gen = self.bgGeneration
                     self.recordDiag("后台收到新配置，补发调度")
                     self.beginBackgroundWorkLocked()
                     Task { [weak self] in
                         guard let self = self else { return }
                         defer { self.workQueue.async { self.endBackgroundWorkLocked() } }
                         await self.reconcileBeforeBackgroundRunAsync(config: config)
-                        await self.fillBatchAsync(config: config)
+                        await self.fillBatchAsync(config: config, generation: gen)
                     }
                 }
             } else {
@@ -1986,7 +2005,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     func drainCompleted() -> [String: Any] {
         // Wait briefly if a background refreshAccessToken() is currently in-flight so JS
         // receives the rotated tokens instead of racing with the old refreshToken.
-        _ = refreshGroup.wait(timeout: .now() + 2.5)
+        _ = refreshGroup.wait(timeout: .now() + 1.0)
         return workQueue.sync {
             let store = loadCompletedStore()
             let refreshed = UserDefaults.standard.bool(forKey: Self.tokenRefreshedKey)
@@ -1994,6 +2013,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let inFlightKeys = loadPendingQueue()
                 .filter {
                     $0.activeTaskId != nil
+                    && $0.chunkCount > 1
+                    && !$0.received.isEmpty
                     && (activeScope.isEmpty || $0.ledgerScope == activeScope)
                 }
                 .map { $0.assetKey }
@@ -2382,9 +2403,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 var survivingDescs = Set<String>()
                 for entry in queue {
                     let liveTask = entry.activeTaskId.flatMap { liveByDesc[$0] }
-                    // 保留正在传输(.running)的后台任务继续收尾，避免用户切回前台看进度时把正在传的文件误取消；
-                    // 仅清理已挂起(.suspended)或断网暂停的无活任务，交给前台引擎接管。
-                    if let live = liveTask, live.state == .running {
+                    // 仅保留已有分片进度的多片大视频继续在后台通道收尾，避免浪费已传流量；
+                    // 其余单张排队图或暂停项在切回前台时立即取消并清理临时文件，避免反复切前后台时堆积 nsurlsessiond 任务。
+                    if let live = liveTask, live.state == .running, entry.chunkCount > 1, !entry.received.isEmpty {
                         surviving.append(entry)
                         if let d = live.taskDescription { survivingDescs.insert(d) }
                     } else {
@@ -2459,30 +2480,33 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     // MARK: - Native Batch Upload Pipeline
 
-    private func fillBatchAsync(config: NativeBackupConfig) async {
-        let shouldStart: Bool = await withCheckedContinuation { cont in
+    private func fillBatchAsync(config: NativeBackupConfig, generation: Int? = nil) async {
+        let (shouldStart, activeGen): (Bool, Int) = await withCheckedContinuation { cont in
             self.workQueue.async {
-                guard !self.isAppActive, self.consecutiveFailures < 3, self.canConfigureBackgroundTasks(config) else {
-                    cont.resume(returning: false)
+                let targetGen = generation ?? self.bgGeneration
+                guard !self.isAppActive, self.bgGeneration == targetGen, self.consecutiveFailures < 3, self.canConfigureBackgroundTasks(config) else {
+                    cont.resume(returning: (false, targetGen))
                     return
                 }
                 if self.isFillingBatch {
                     self.needsRefill = true
-                    cont.resume(returning: false)
+                    cont.resume(returning: (false, targetGen))
                     return
                 }
                 self.isFillingBatch = true
                 self.needsRefill = false
                 self.beginBackgroundWorkLocked()
-                cont.resume(returning: true)
+                cont.resume(returning: (true, targetGen))
             }
         }
         guard shouldStart else { return }
 
         defer {
             self.workQueue.async {
-                self.isFillingBatch = false
-                self.needsRefill = false
+                if self.bgGeneration == activeGen {
+                    self.isFillingBatch = false
+                    self.needsRefill = false
+                }
                 self.endBackgroundWorkLocked()
             }
         }
@@ -2494,7 +2518,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
             let canProceed: Bool = await withCheckedContinuation { cont in
                 self.workQueue.async {
-                    cont.resume(returning: !self.isAppActive && self.consecutiveFailures < 3 && self.canConfigureBackgroundTasks(config))
+                    cont.resume(returning: !self.isAppActive && self.bgGeneration == activeGen && self.consecutiveFailures < 3 && self.canConfigureBackgroundTasks(config))
                 }
             }
             guard canProceed else { break }
@@ -2522,7 +2546,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             var hitTransientOffline = false
             for var entry in pausedEntries {
                 let stillBg: Bool = await withCheckedContinuation { cont in
-                    self.workQueue.async { cont.resume(returning: !self.isAppActive && self.consecutiveFailures < 3) }
+                    self.workQueue.async { cont.resume(returning: !self.isAppActive && self.bgGeneration == activeGen && self.consecutiveFailures < 3) }
                 }
                 guard stillBg, await hasEnoughBackgroundTime(fillStart: fillStart) else { break }
                 do {
@@ -2584,7 +2608,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 let stillEligible: Bool = await withCheckedContinuation { cont in
                     self.workQueue.async {
                         let count = self.loadPendingQueue().count + self.inFlightExportKeys.count
-                        cont.resume(returning: !self.isAppActive && self.consecutiveFailures < 3 && count < Self.maxBatchAssets)
+                        cont.resume(returning: !self.isAppActive && self.bgGeneration == activeGen && self.consecutiveFailures < 3 && count < Self.maxBatchAssets)
                     }
                 }
                 guard stillEligible, await hasEnoughBackgroundTime(fillStart: fillStart) else { break }
@@ -2633,7 +2657,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
             let shouldRefillAgain: Bool = await withCheckedContinuation { cont in
                 self.workQueue.async {
-                    let again = self.needsRefill && !self.isAppActive && self.consecutiveFailures < 3
+                    let again = self.needsRefill && !self.isAppActive && self.bgGeneration == activeGen && self.consecutiveFailures < 3
                     self.needsRefill = false
                     cont.resume(returning: again)
                 }
@@ -3048,6 +3072,15 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             throw error
         }
         request.allowsCellularAccess = !config.wifiOnly
+
+        let keepMultiChunk = state.chunkCount > 1 && !state.received.isEmpty
+        let allowResume: Bool = await withCheckedContinuation { cont in
+            self.workQueue.async { cont.resume(returning: !self.isAppActive || keepMultiChunk) }
+        }
+        guard allowResume else {
+            try? FileManager.default.removeItem(at: tempFile)
+            return
+        }
 
         let taskDesc = "\(state.uploadId):\(nextIndex):\(UUID().uuidString.prefix(6))"
         state.tempUploadFile = tempFile.path
