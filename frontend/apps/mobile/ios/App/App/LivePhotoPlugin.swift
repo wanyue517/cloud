@@ -1739,6 +1739,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
 
     private static let configKey = "cloudlane.native.bgBackup.config.v1"
     private static let tokenRefreshedKey = "cloudlane.native.bgBackup.tokenRefreshed.v1"
+    private static let diagnosticKey = "cloudlane.native.bgBackup.lastDiag.v1"
     private static let keychainService = "com.wanyue.cloudlane.photo-backup-auth.v1"
     private static let maxBatchAssets = 6
     private static let maxStagingBytes: Int64 = 150 * 1024 * 1024
@@ -1786,10 +1787,22 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         DispatchQueue.main.async { handler() }
     }
 
+    private func recordDiag(_ step: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        let line = "\(f.string(from: Date())) \(step)"
+        UserDefaults.standard.set(line, forKey: Self.diagnosticKey)
+    }
+
+    private func readDiag() -> String {
+        UserDefaults.standard.string(forKey: Self.diagnosticKey) ?? ""
+    }
+
     private lazy var uploadSession: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
+        config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForResource = 3600
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -1854,12 +1867,21 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             self.isAppActive = false
             self.consecutiveFailures = 0
             self.runUploadedCount = 0
-            guard let config = self.loadConfig(), self.canConfigureBackgroundTasks(config) else {
+            guard let config = self.loadConfig() else {
+                self.recordDiag("切后台跳过：尚未同步备份配置")
                 self.cancelScheduledBGTasks()
-                self.purgeAllPendingAndGarbageLocked(config: self.loadConfig())
+                self.purgeAllPendingAndGarbageLocked(config: nil)
                 self.endLease()
                 return
             }
+            if let reason = self.ineligibleReason(config) {
+                self.recordDiag("切后台跳过：\(reason)")
+                self.cancelScheduledBGTasks()
+                self.purgeAllPendingAndGarbageLocked(config: config)
+                self.endLease()
+                return
+            }
+            self.recordDiag("切后台启动，准备调度")
             // 始终保留 BGTask 调度（即使当前未插电，requiresExternalPower 会在插电后唤醒）
             self.scheduleBackgroundTasks(for: config)
             self.beginBackgroundWorkLocked()
@@ -1867,6 +1889,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 guard let self = self else { return }
                 self.workQueue.async {
                     guard chargingOk, !self.isAppActive else {
+                        if !chargingOk { self.recordDiag("切后台跳过：未充电") }
                         self.endBackgroundWorkLocked()
                         return
                     }
@@ -1933,6 +1956,17 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     self.purgeAllPendingAndGarbageLocked(config: config)
                 }
                 self.scheduleBackgroundTasks(for: config)
+                // 若 syncConfig 在切后台之后才到达，且当前尚无排队任务，立刻补发后台填装
+                if !self.isAppActive && self.canConfigureBackgroundTasks(config) && self.loadPendingQueue().isEmpty && !self.isFillingBatch {
+                    self.recordDiag("后台收到新配置，补发调度")
+                    self.beginBackgroundWorkLocked()
+                    Task { [weak self] in
+                        guard let self = self else { return }
+                        defer { self.workQueue.async { self.endBackgroundWorkLocked() } }
+                        await self.reconcileBeforeBackgroundRunAsync(config: config)
+                        await self.fillBatchAsync(config: config)
+                    }
+                }
             } else {
                 self.cancelScheduledBGTasks()
                 self.purgeAllPendingAndGarbageLocked(config: config)
@@ -1960,8 +1994,6 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let inFlightKeys = loadPendingQueue()
                 .filter {
                     $0.activeTaskId != nil
-                    && $0.chunkCount > 1
-                    && !$0.received.isEmpty
                     && (activeScope.isEmpty || $0.ledgerScope == activeScope)
                 }
                 .map { $0.assetKey }
@@ -1970,7 +2002,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 "completedKeys": store?.completedKeys ?? [],
                 "skippedKeys": store?.skippedKeys ?? [],
                 "inFlightKeys": inFlightKeys,
-                "uploadedCount": store?.uploadedCount ?? 0
+                "uploadedCount": store?.uploadedCount ?? 0,
+                "lastDiagnostic": readDiag()
             ]
             if refreshed {
                 if let access = readLatestSecret(account: "accessToken"), !access.isEmpty { result["accessToken"] = access }
@@ -2139,7 +2172,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             lock.unlock()
             guard !already else { return }
             monitor.cancel()
-            let ok = path.status == .satisfied && (!wifiOnly || !path.isExpensive)
+            let ok = path.status == .satisfied && (!wifiOnly || path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
             completion(ok)
         }
         monitor.start(queue: workQueue)
@@ -2155,16 +2188,18 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private func ineligibleReason(_ config: NativeBackupConfig) -> String? {
+        if !config.enabled { return "未开启自动备份" }
+        if config.serverOrigin.isEmpty { return "服务器地址为空" }
+        if config.targetSpaceId.isEmpty { return "未选择目标空间" }
+        if config.albums.isEmpty { return "未选择备份相册" }
+        if !photoAuthorized() { return "无相册权限" }
+        if (readLatestSecret(account: "accessToken") ?? "").isEmpty { return "缺少登录凭证" }
+        return nil
+    }
+
     private func canConfigureBackgroundTasks(_ config: NativeBackupConfig) -> Bool {
-        guard config.enabled,
-              !config.serverOrigin.isEmpty,
-              !config.targetSpaceId.isEmpty,
-              !config.albums.isEmpty,
-              photoAuthorized(),
-              let token = readLatestSecret(account: "accessToken"), !token.isEmpty else {
-            return false
-        }
-        return true
+        ineligibleReason(config) == nil
     }
 
     private func checkChargingIfNeeded(config: NativeBackupConfig, completion: @escaping (Bool) -> Void) {
@@ -2347,9 +2382,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 var survivingDescs = Set<String>()
                 for entry in queue {
                     let liveTask = entry.activeTaskId.flatMap { liveByDesc[$0] }
-                    // 仅保留已有分片进度的多片大视频继续在后台通道收尾，避免浪费已传流量；
-                    // 其余单张排队图或断网暂停项在切回前台时立即取消并清理临时文件，无缝交给前台引擎接管。
-                    if let live = liveTask, entry.chunkCount > 1, !entry.received.isEmpty {
+                    // 保留正在传输(.running)的后台任务继续收尾，避免用户切回前台看进度时把正在传的文件误取消；
+                    // 仅清理已挂起(.suspended)或断网暂停的无活任务，交给前台引擎接管。
+                    if let live = liveTask, live.state == .running {
                         surviving.append(entry)
                         if let d = live.taskDescription { survivingDescs.insert(d) }
                     } else {
@@ -2463,9 +2498,18 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 }
             }
             guard canProceed else { break }
-            guard await hasEnoughBackgroundTime(fillStart: fillStart) else { break }
-            guard await checkChargingAsync(config: config) else { break }
-            guard await checkNetworkAsync(wifiOnly: config.wifiOnly) else { break }
+            guard await hasEnoughBackgroundTime(fillStart: fillStart) else {
+                self.recordDiag("后台时间片不足，等待下次唤醒")
+                break
+            }
+            guard await checkChargingAsync(config: config) else {
+                self.recordDiag("后台跳过：未充电")
+                break
+            }
+            guard await checkNetworkAsync(wifiOnly: config.wifiOnly) else {
+                self.recordDiag(config.wifiOnly ? "后台跳过：当前非 Wi-Fi 或无网络" : "后台跳过：当前无网络")
+                break
+            }
 
             // 1) 优先恢复因瞬时断网、重启或合并超时而暂停的既有会话（复用已传分片，零流量浪费）
             let pausedEntries: [NativePendingUpload] = await withCheckedContinuation { cont in
@@ -2520,6 +2564,9 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 let noPending: Bool = await withCheckedContinuation { cont in
                     self.workQueue.async {
                         let empty = self.loadPendingQueue().isEmpty && self.inFlightExportKeys.isEmpty
+                        if empty {
+                            self.recordDiag(self.runUploadedCount > 0 ? "后台已完成 \(self.runUploadedCount) 项，暂无更多待备份" : "后台扫描完成，暂无待备份项")
+                        }
                         if empty && self.runUploadedCount > 0 {
                             self.notifyCompleted(config: config, count: self.runUploadedCount)
                             self.runUploadedCount = 0
@@ -2532,6 +2579,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 break
             }
 
+            var scheduledInLoop = 0
             for asset in candidates {
                 let stillEligible: Bool = await withCheckedContinuation { cont in
                     self.workQueue.async {
@@ -2555,9 +2603,11 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 }
                 do {
                     try await self.exportAndSchedule(asset: asset, key: key, config: config)
+                    scheduledInLoop += 1
                     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                         self.workQueue.async {
                             self.inFlightExportKeys.remove(key)
+                            self.recordDiag("后台已投递 \(scheduledInLoop) 项到系统传输队列")
                             cont.resume()
                         }
                     }
@@ -2568,6 +2618,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                         self.workQueue.async {
                             self.inFlightExportKeys.remove(key)
+                            self.recordDiag("后台预装失败：\(String(msg.prefix(60)))")
                             if !isTransient {
                                 // 对单张硬错资产加入 1 小时退避，避免坏图或超限视频卡死后续照片
                                 self.assetBackoffUntil[key] = Date().timeIntervalSince1970 + 3600
@@ -3093,6 +3144,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 self.removePendingUploadLocked(assetKey: completedAssetKey)
                 self.runUploadedCount += 1
                 self.consecutiveFailures = 0
+                self.recordDiag("后台已完成 \(self.runUploadedCount) 项")
                 if self.isAppActive {
                     if self.loadPendingQueue().isEmpty {
                         self.finishBGTaskLocked(success: true)
@@ -3181,6 +3233,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let ok = error == nil && (200..<300).contains(code)
             guard ok else {
                 self.consecutiveFailures += 1
+                let errDesc = error?.localizedDescription ?? "HTTP \(code)"
+                self.recordDiag("后台传输失败(\(code))：\(String(errDesc.prefix(60)))")
                 // 瞬时网络抖动（无 HTTP 响应码、5xx、401/403/408/429）保留 pendingQueue 以便下次唤醒断点续传；
                 // 仅明确 4xx 客户端硬错才取消远端会话并删除本地临时目录
                 let isHardClientError = (400..<500).contains(code) && code != 401 && code != 403 && code != 408 && code != 429

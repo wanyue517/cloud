@@ -35,9 +35,10 @@ export interface BackupActiveTask {
 export const backupRun = reactive<{
   running: boolean
   message: string
+  bgDiagnostic: string
   revision: number
   activeTasks: BackupActiveTask[]
-}>({ running: false, message: '', revision: 0, activeTasks: [] })
+}>({ running: false, message: '', bgDiagnostic: '', revision: 0, activeTasks: [] })
 let active = true
 let backgroundExpired = false
 let retryAfter = 0
@@ -99,6 +100,9 @@ export function mergeNativeBackgroundCompletions(): Promise<boolean> {
     try {
       const drained = await drainNativeBackupCompletions()
       nativeInFlightKeys = new Set(drained.inFlightKeys ?? [])
+      if (drained.lastDiagnostic) {
+        backupRun.bgDiagnostic = drained.lastDiagnostic
+      }
       if (drained.accessToken) {
         saveAccessToken(drained.accessToken)
         tokensUpdated = true

@@ -266,6 +266,9 @@ async function handleResetLedger() {
           <span class="truncate">{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
           <span class="shrink-0 tabular-nums font-medium text-foreground">已备份 {{ ledgerCount }} 项<span v-if="skippedCount"> · 跳过 {{ skippedCount }}</span></span>
         </div>
+        <div v-if="backupRun.bgDiagnostic" class="px-1 text-[11px] text-muted-foreground/80 truncate">
+          上次后台：{{ backupRun.bgDiagnostic }}
+        </div>
 
         <!-- 实时备份进度列表（极简无卡片，一行一个，支持多任务并发展示） -->
         <div v-if="backupRun.activeTasks.length > 0" class="divide-y divide-border/50 border-t border-border/60 pt-1">

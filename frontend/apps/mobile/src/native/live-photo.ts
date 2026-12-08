@@ -87,6 +87,7 @@ interface LivePhotoBridge {
     skippedKeys: string[]
     inFlightKeys?: string[]
     uploadedCount: number
+    lastDiagnostic?: string
     accessToken?: string
     refreshToken?: string
   }>
