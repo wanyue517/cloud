@@ -193,6 +193,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
                 }
                 if playing {
                     self.errorCard.isHidden = true
+                    if !self.isScrubbing && self.panMode == .none {
+                        self.hideHud()
+                    }
                     if let currentItem = p.currentItem, currentItem.preferredForwardBufferDuration < 10.0 {
                         currentItem.preferredForwardBufferDuration = 10.0
                     }
@@ -830,17 +833,32 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
     }
 
+    private func hideHud() {
+        hudAutoHideWork?.cancel()
+        hudAutoHideWork = nil
+        hudPill.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.hudPill.alpha = 0.0
+        }
+    }
+
     private func showHud(_ text: String, autoHide: Bool = true) {
         hudAutoHideWork?.cancel()
+        hudAutoHideWork = nil
         hudLabel.text = text
-        UIView.animate(withDuration: 0.12) { self.hudPill.alpha = 1.0 }
-        if autoHide {
-            let work = DispatchWorkItem { [weak self] in
-                UIView.animate(withDuration: 0.2) { self?.hudPill.alpha = 0.0 }
-            }
-            hudAutoHideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+        hudPill.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.hudPill.alpha = 1.0
         }
+        let delay: TimeInterval = autoHide ? 1.0 : 1.8
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            if autoHide || (!self.isScrubbing && self.panMode == .none) {
+                self.hideHud()
+            }
+        }
+        hudAutoHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func showPlaybackError(_ message: String) {
@@ -1004,6 +1022,10 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
     }
 
     @objc private func sliderValueChanged() {
+        guard isScrubbing else {
+            hideHud()
+            return
+        }
         let dur = currentDurationSeconds()
         if dur > 0 {
             let target = Double(scrubSlider.value) * dur
@@ -1015,7 +1037,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
     @objc private func sliderTouchUp() {
         let dur = currentDurationSeconds()
         isScrubbing = false
-        UIView.animate(withDuration: 0.2) { self.hudPill.alpha = 0.0 }
+        hideHud()
         if dur > 0 {
             let target = Double(scrubSlider.value) * dur
             seekFast(to: target, autoPlay: player?.timeControlStatus != .paused)
@@ -1133,7 +1155,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
                 seekFast(to: panTargetTime, autoPlay: player.timeControlStatus != .paused)
             }
             panMode = .none
-            UIView.animate(withDuration: 0.2) { self.hudPill.alpha = 0.0 }
+            hideHud()
         default:
             break
         }
