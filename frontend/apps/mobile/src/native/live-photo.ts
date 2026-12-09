@@ -411,6 +411,26 @@ export async function cleanupPartialLiveNodes(spaceId: string, partial: LivePhot
   partial.posterId = undefined
 }
 
+async function savePickedMediaSource(
+  selection: MediaSelection,
+  resourcePath: string,
+  spaceId: string,
+  nodeId: string,
+  versionId?: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!selection.metadata || !nodeId) return
+  try {
+    const { sha256 } = await bridge.backupDigest({ path: resourcePath })
+    if (!sha256) return
+    signal?.throwIfAborted()
+    const { latitude: _lat, longitude: _lon, altitude: _alt, ...rest } = selection.metadata
+    await mobileDriveApi.saveMediaSource({ ...rest, spaceId, nodeId, versionId, sha256 }, signal)
+  } catch {
+    // Best-effort source metadata upload; never fail the primary manual upload.
+  }
+}
+
 export async function uploadNativeMediaItem(
   selection: MediaSelection,
   spaceId: string,
@@ -474,12 +494,13 @@ export async function uploadNativeMediaItem(
     }
     signal?.throwIfAborted()
     onProgress(95, '正在绑定实况照片…')
+    await savePickedMediaSource(selection, selection.photo.path, spaceId, partial.nodeId, partial.versionId, signal)
     await mobileDriveApi.pairLivePhoto(spaceId, partial.nodeId, partial.versionId, partial.videoId, partial.posterId)
     onProgress(100, '实况上传完成')
     return
   }
 
-  await uploadResource(
+  const fileId = await uploadResource(
     selection.file,
     spaceId,
     parentId,
@@ -488,6 +509,7 @@ export async function uploadNativeMediaItem(
     undefined,
     sessionResume,
   )
+  await savePickedMediaSource(selection, selection.file.path, spaceId, fileId, undefined, signal)
   onProgress(100, '上传完成')
 }
 

@@ -7,13 +7,20 @@ import { drive, type DriveNode, type TimelineMediaItem } from '@/api/drive'
 import { getOrFetchThumbnail } from '@/lib/thumb-cache'
 
 type FilterKind = 'ALL' | 'IMAGE' | 'VIDEO'
+type SortKind = 'TAKEN' | 'UPLOADED'
 
+const SORT_STORAGE_KEY = 'cloudlane.web.photos.sortBy'
 const emit = defineEmits<{
   preview: [node: DriveNode, siblings: DriveNode[]]
   locate: [spaceId: string, parentId: string]
 }>()
 
 const filter = ref<FilterKind>('ALL')
+let initialSort: SortKind = 'TAKEN'
+try {
+  if (localStorage.getItem(SORT_STORAGE_KEY) === 'UPLOADED') initialSort = 'UPLOADED'
+} catch { /* ignore */ }
+const sortBy = ref<SortKind>(initialSort)
 const items = ref<TimelineMediaItem[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -65,11 +72,18 @@ const dateGroups = computed(() => {
     if (list) list.push(item)
     else map.set(key, [item])
   }
-  return Array.from(map.entries()).map(([date, list]) => ({
-    date,
-    label: formatDateLabel(date),
-    items: list,
-  }))
+  return Array.from(map.entries())
+    .sort(([a], [b]) => {
+      if (a === b) return 0
+      if (a === '未知日期') return 1
+      if (b === '未知日期') return -1
+      return b.localeCompare(a)
+    })
+    .map(([date, list]) => ({
+      date,
+      label: formatDateLabel(date),
+      items: list,
+    }))
 })
 
 function toDriveNode(item: TimelineMediaItem): DriveNode {
@@ -246,6 +260,7 @@ async function loadTimeline(reset = true) {
     const nextPage = reset ? 1 : page.value + 1
     const res = await drive.mediaTimeline({
       mediaType: filter.value,
+      sortBy: sortBy.value,
       page: nextPage,
       pageSize: 60,
     })
@@ -283,6 +298,14 @@ function setFilter(next: FilterKind) {
   void loadTimeline(true)
 }
 
+function setSortBy(next: SortKind) {
+  if (sortBy.value === next) return
+  sortBy.value = next
+  items.value = []
+  try { localStorage.setItem(SORT_STORAGE_KEY, next) } catch { /* ignore */ }
+  void loadTimeline(true)
+}
+
 onMounted(() => {
   void loadTimeline(true)
 })
@@ -308,10 +331,30 @@ onBeforeUnmount(() => {
       <div class="flex items-center gap-3">
         <div>
           <h1 class="text-lg font-semibold text-foreground">云端相册</h1>
-          <p class="text-xs text-muted-foreground">按拍摄时间自动聚合所有个人与共享空间中的照片与视频</p>
+          <p class="text-xs text-muted-foreground">
+            {{ sortBy === 'TAKEN' ? '按原相册与拍摄时间自动聚合所有个人与共享空间中的照片与视频' : '按云端上传时间倒序聚合所有个人与共享空间中的照片与视频' }}
+          </p>
         </div>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="排序方式">
+          <Button
+            v-for="opt in ([
+              { id: 'TAKEN', label: '按拍摄时间' },
+              { id: 'UPLOADED', label: '按上传时间' },
+            ] as const)"
+            :key="opt.id"
+            type="button"
+            size="sm"
+            :variant="sortBy === opt.id ? 'default' : 'ghost'"
+            class="h-7 px-2.5 text-xs"
+            role="tab"
+            :aria-selected="sortBy === opt.id"
+            @click="setSortBy(opt.id)"
+          >
+            {{ opt.label }}
+          </Button>
+        </div>
         <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="媒体类型筛选">
           <Button
             v-for="tab in ([

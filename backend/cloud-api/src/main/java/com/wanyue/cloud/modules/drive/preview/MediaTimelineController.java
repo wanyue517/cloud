@@ -31,8 +31,9 @@ public class MediaTimelineController {
             @RequestParam(required = false) Long spaceId,
             @RequestParam(defaultValue = "ALL") String mediaType,
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "60") int pageSize) {
+            @RequestParam(defaultValue = "60") int pageSize,
+            @RequestParam(defaultValue = "TAKEN") String sortBy) {
         long userId = ((UserIdPrincipal) auth.getPrincipal()).userId();
-        return R.ok(timelineService.listTimeline(userId, spaceId, mediaType, page, pageSize));
+        return R.ok(timelineService.listTimeline(userId, spaceId, mediaType, page, pageSize, sortBy));
     }
 }

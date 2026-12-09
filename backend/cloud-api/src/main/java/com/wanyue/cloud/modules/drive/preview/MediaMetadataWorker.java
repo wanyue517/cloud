@@ -27,7 +27,11 @@ public class MediaMetadataWorker {
     @PostConstruct public void start() { if(enabled) executor.scheduleWithFixedDelay(this::tick,10,5,TimeUnit.SECONDS); }
     @PreDestroy public void stop() { executor.shutdownNow(); }
     private void tick() {
-        try { processNext(); }
+        try {
+            for (int i = 0; i < 20 && !Thread.currentThread().isInterrupted(); i++) {
+                if (!processNext()) break;
+            }
+        }
         catch(Exception e) { if(!Thread.currentThread().isInterrupted()) org.slf4j.LoggerFactory.getLogger(getClass()).warn("Media metadata queue unavailable: {}",e.getClass().getSimpleName()); }
     }
     public boolean processNext() throws Exception {

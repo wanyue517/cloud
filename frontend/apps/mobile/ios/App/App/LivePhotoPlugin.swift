@@ -3261,7 +3261,19 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             payload.removeValue(forKey: "longitude")
             payload.removeValue(forKey: "altitude")
         }
-        _ = try await apiRequest(config: config, method: "POST", path: "/v1/media/source", jsonBody: payload)
+        var lastError: Error?
+        for attempt in 0..<3 {
+            do {
+                _ = try await apiRequest(config: config, method: "POST", path: "/v1/media/source", jsonBody: payload)
+                return
+            } catch {
+                lastError = error
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: UInt64((attempt + 1) * 800_000_000))
+                }
+            }
+        }
+        if let err = lastError { throw err }
     }
 
     private func finalizeUpload(uploadId: String, sha256: String, conflict: String, config: NativeBackupConfig) async throws -> String {

@@ -546,7 +546,7 @@ export const mobileDriveApi = {
     request.post<void>('/v1/media/source', payload, { signal, silent: true }),
 
   // Media timeline (M039 / M041)
-  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; page?: number; pageSize?: number } = {}) =>
+  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; sortBy?: 'TAKEN' | 'UPLOADED'; page?: number; pageSize?: number } = {}) =>
     request.get<{
       items: Array<{
         id: string

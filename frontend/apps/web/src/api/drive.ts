@@ -122,7 +122,7 @@ export const drive = {
       { progressType, positionValue },
       { silent: true },
     ),
-  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; page?: number; pageSize?: number } = {}) =>
+  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; sortBy?: 'TAKEN' | 'UPLOADED'; page?: number; pageSize?: number } = {}) =>
     request.get<TimelinePage>('/v1/media/timeline', params),
 }
 

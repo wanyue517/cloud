@@ -6,7 +6,7 @@ import { triggerBlobDownload } from '@/lib/file-actions'
 import { enqueueNativeDownload } from '@/stores/downloads'
 import { supportsSaveToPhotos } from '@/native/download'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
-import { Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
+import { ArrowUpDown, Check, CheckSquare, Download, Image as ImageIcon, Trash2, X } from '@lucide/vue'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
@@ -16,10 +16,19 @@ import NodeThumb from '@/components/drive/NodeThumb.vue'
 import ManagedMediaPreview from '@/components/preview/ManagedMediaPreview.vue'
 
 type FilterKind = 'ALL' | 'IMAGE' | 'VIDEO'
+type SortKind = 'TAKEN' | 'UPLOADED'
 
+const SORT_STORAGE_KEY = 'cloudlane.mobile.photos.sortBy'
 const route = useRoute()
-const savedFilter = pageScrollMemory.view('/photos')?.filter
+const savedView = pageScrollMemory.view('/photos')
+const savedFilter = savedView?.filter
 const filter = ref<FilterKind>(savedFilter === 'IMAGE' || savedFilter === 'VIDEO' ? savedFilter : 'ALL')
+let initialSort: SortKind = 'TAKEN'
+try {
+  const savedSort = savedView?.sortBy ?? localStorage.getItem(SORT_STORAGE_KEY)
+  if (savedSort === 'UPLOADED') initialSort = 'UPLOADED'
+} catch { /* storage unavailable */ }
+const sortBy = ref<SortKind>(initialSort)
 let timelineSeq = 0
 let timelineFetchingMore = false
 const items = ref<TimelineMediaItem[]>([])
@@ -73,7 +82,9 @@ async function loadTimeline(reset = true, restoring = false) {
   if (!reset) timelineFetchingMore = true
   const seq = ++timelineSeq
   const kind = filter.value
-  const depth = restoring ? pageScrollMemory.depth('photos:' + kind) : reset && items.value.length ? Math.max(1, page.value) : 1
+  const sort = sortBy.value
+  const depthKey = `photos:${kind}:${sort}`
+  const depth = restoring ? pageScrollMemory.depth(depthKey) : reset && items.value.length ? Math.max(1, page.value) : 1
   if (reset) {
     loading.value = true
     errorText.value = ''
@@ -82,7 +93,7 @@ async function loadTimeline(reset = true, restoring = false) {
   }
   try {
     const pages = await Promise.all(Array.from({ length: reset ? depth : 1 }, (_, i) => mobileDriveApi.mediaTimeline({
-      mediaType: kind, page: reset ? i + 1 : page.value + 1, pageSize: 60,
+      mediaType: kind, sortBy: sort, page: reset ? i + 1 : page.value + 1, pageSize: 60,
     })))
     if (seq !== timelineSeq) return
     const res = pages[pages.length - 1]!
@@ -95,7 +106,7 @@ async function loadTimeline(reset = true, restoring = false) {
     }
     total.value = res.total
     hasMore.value = res.hasMore
-    pageScrollMemory.saveDepth('photos:' + kind, page.value)
+    pageScrollMemory.saveDepth(depthKey, page.value)
   } catch (err) {
     if (seq !== timelineSeq) return
     const status = (err as { httpStatus?: number; code?: number } | null)?.httpStatus
@@ -132,7 +143,18 @@ function setFilter(next: FilterKind) {
   resetCurrentPageScroll(route.path)
   filter.value = next
   items.value = []
-  pageScrollMemory.saveView('/photos', { filter: next })
+  pageScrollMemory.saveView('/photos', { filter: next, sortBy: sortBy.value })
+  exitSelectMode()
+  void loadTimeline(true)
+}
+
+function toggleSortBy() {
+  const next: SortKind = sortBy.value === 'TAKEN' ? 'UPLOADED' : 'TAKEN'
+  resetCurrentPageScroll(route.path)
+  sortBy.value = next
+  items.value = []
+  try { localStorage.setItem(SORT_STORAGE_KEY, next) } catch { /* ignore */ }
+  pageScrollMemory.saveView('/photos', { filter: filter.value, sortBy: next })
   exitSelectMode()
   void loadTimeline(true)
 }
@@ -284,7 +306,18 @@ onMounted(() => {
           {{ tab.label }}
         </button>
       </div>
-      <span class="text-xs text-muted-foreground tabular-nums">共 {{ total }} 项</span>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="mobile-option-control inline-flex items-center gap-1 rounded-full bg-muted px-2.5 text-xs font-medium text-foreground active:bg-accent"
+          :aria-label="sortBy === 'TAKEN' ? '当前按拍摄时间排序，点击切换为按上传时间' : '当前按上传时间排序，点击切换为按拍摄时间'"
+          @click="toggleSortBy"
+        >
+          <ArrowUpDown :size="12" />
+          <span>{{ sortBy === 'TAKEN' ? '按拍摄' : '按上传' }}</span>
+        </button>
+        <span class="text-xs text-muted-foreground tabular-nums">共 {{ total }} 项</span>
+      </div>
     </div>
 
     </template>
