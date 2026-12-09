@@ -720,7 +720,7 @@ export function endNativeUploadLease() {
 export interface BackupAssetProgress {
   name: string
   percent: number
-  phase: 'preparing' | 'uploading' | 'processing'
+  phase: 'preparing' | 'hashing' | 'uploading' | 'processing'
 }
 
 export async function uploadBackupAsset(
@@ -742,28 +742,32 @@ export async function uploadBackupAsset(
     item = await bridge.backupExport({ id: asset.id, key: asset.key, includeLocation })
     signal.throwIfAborted()
     const displayName = item.kind === 'live' ? item.photo.name : item.file.name
-    onProgress?.({ name: displayName, percent: 0, phase: 'uploading' })
+    onProgress?.({ name: displayName, percent: 0, phase: 'hashing' })
     const stable = item.kind === 'live' ? await stableBackupIdentity(scope, asset.key, 'stem') : undefined
     const journal = openBackupJournal(scope, asset.key, stable?.stem)
     const save = () => writeBackupJournal(scope, asset.key, journal)
+    let highestPercent = 0
     const upload = async (resource: Resource, role: string, rangeStart = 0, rangeEnd = 100) => {
       // Live resources are an immutable group, never skip/replace individual tracks.
       const identity = role === 'file' ? undefined : await stableBackupIdentity(scope, asset.key, role)
       const track = backupTrack(journal, role, identity?.requestId)
       save()
-      return uploadResource(
+      const fileId = await uploadResource(
         resource,
         spaceId,
         parentId,
         (pct: number) => {
           const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)))
           const mapped = Math.min(99, Math.round(rangeStart + (clamped / 100) * (rangeEnd - rangeStart)))
-          const phase = clamped >= 100 ? 'processing' : 'uploading'
-          onProgress?.({ name: displayName, percent: mapped, phase })
+          highestPercent = Math.max(highestPercent, mapped)
+          onProgress?.({ name: displayName, percent: highestPercent, phase: 'uploading' })
         },
         signal,
         { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' },
       )
+      highestPercent = Math.max(highestPercent, Math.min(99, rangeEnd))
+      onProgress?.({ name: displayName, percent: highestPercent, phase: 'uploading' })
+      return fileId
     }
     const saveSource = async (nodeId: string, role: string, versionId?: string) => {
       if (!item?.metadata) return

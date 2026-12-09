@@ -33,6 +33,7 @@ export interface SearchHit {
   updatedAt: string
   matchSource: 'NAME' | 'CONTENT' | 'BOTH'
   snippet: string
+  livePhoto?: boolean
 }
 
 export interface SearchResponse {
@@ -123,6 +124,7 @@ export interface PrivateNodeItem {
   size: number
   mimeType: string
   updatedAt: string
+  livePhoto?: boolean
 }
 
 export interface PrivateOverview {

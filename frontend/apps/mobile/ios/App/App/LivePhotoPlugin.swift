@@ -1826,6 +1826,31 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         UserDefaults.standard.set(line, forKey: Self.diagnosticKey)
     }
 
+    private func clearDiag() {
+        UserDefaults.standard.removeObject(forKey: Self.diagnosticKey)
+    }
+
+    private func friendlyTransferFailure(error: Error?, statusCode: Int) -> String {
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .notConnectedToInternet, .dataNotAllowed: return "网络不可用，等待恢复后重试"
+            case .timedOut: return "网络连接超时，稍后自动重试"
+            case .networkConnectionLost: return "网络连接中断，稍后自动重试"
+            case .cannotFindHost, .cannotConnectToHost: return "无法连接服务器，稍后自动重试"
+            default: break
+            }
+        }
+        switch statusCode {
+        case 401, 403: return "登录状态失效，请打开 App 重新登录"
+        case 413: return "云端存储空间不足"
+        case 429: return "请求过于频繁，稍后自动重试"
+        case 500..<600: return "服务器暂时繁忙，稍后自动重试"
+        default:
+            let errDesc = error?.localizedDescription ?? (statusCode > 0 ? "HTTP \(statusCode)" : "未知错误")
+            return "传输失败：\(String(errDesc.prefix(48)))"
+        }
+    }
+
     private func readDiag() -> String {
         UserDefaults.standard.string(forKey: Self.diagnosticKey) ?? ""
     }
@@ -1904,20 +1929,26 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             self.consecutiveFailures = 0
             self.runUploadedCount = 0
             guard let config = self.loadConfig() else {
-                self.recordDiag("切后台跳过：尚未同步备份配置")
                 self.cancelScheduledBGTasks()
                 self.purgeAllPendingAndGarbageLocked(config: nil)
                 self.endLease()
                 return
             }
-            if let reason = self.ineligibleReason(config) {
-                self.recordDiag("切后台跳过：\(reason)")
+            if !config.enabled {
+                self.clearDiag()
                 self.cancelScheduledBGTasks()
                 self.purgeAllPendingAndGarbageLocked(config: config)
                 self.endLease()
                 return
             }
-            self.recordDiag("切后台启动，准备调度")
+            if let reason = self.ineligibleReason(config) {
+                self.recordDiag("已暂停（\(reason)）")
+                self.cancelScheduledBGTasks()
+                self.purgeAllPendingAndGarbageLocked(config: config)
+                self.endLease()
+                return
+            }
+            self.recordDiag("正在检查待备份项")
             // 始终保留 BGTask 调度（即使当前未插电，requiresExternalPower 会在插电后唤醒）
             self.scheduleBackgroundTasks(for: config)
             self.beginBackgroundWorkLocked()
@@ -1925,7 +1956,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 guard let self = self else { return }
                 self.workQueue.async {
                     guard chargingOk, !self.isAppActive, self.bgGeneration == gen else {
-                        if !chargingOk { self.recordDiag("切后台跳过：未充电") }
+                        if !chargingOk { self.recordDiag("等待接入电源后继续") }
                         self.endBackgroundWorkLocked()
                         return
                     }
@@ -1995,7 +2026,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 // 若 syncConfig 在切后台之后才到达，且当前尚无排队任务，立刻补发后台填装
                 if !self.isAppActive && self.canConfigureBackgroundTasks(config) && self.loadPendingQueue().isEmpty && !self.isFillingBatch {
                     let gen = self.bgGeneration
-                    self.recordDiag("后台收到新配置，补发调度")
+                    self.recordDiag("配置已更新，继续后台备份")
                     self.beginBackgroundWorkLocked()
                     Task { [weak self] in
                         guard let self = self else { return }
@@ -2005,6 +2036,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     }
                 }
             } else {
+                if !enabled { self.clearDiag() }
                 self.cancelScheduledBGTasks()
                 self.purgeAllPendingAndGarbageLocked(config: config)
             }
@@ -2065,6 +2097,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let oldConfig = self.loadConfig()
             UserDefaults.standard.removeObject(forKey: Self.configKey)
             UserDefaults.standard.removeObject(forKey: Self.tokenRefreshedKey)
+            self.clearDiag()
             self.deleteSecret(account: "accessToken")
             self.deleteSecret(account: "refreshToken")
             self.cancelScheduledBGTasks()
@@ -2542,15 +2575,15 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             }
             guard canProceed else { break }
             guard await hasEnoughBackgroundTime(fillStart: fillStart) else {
-                self.recordDiag("后台时间片不足，等待下次唤醒")
+                self.recordDiag("已暂停，等待系统再次唤醒继续")
                 break
             }
             guard await checkChargingAsync(config: config) else {
-                self.recordDiag("后台跳过：未充电")
+                self.recordDiag("等待接入电源后继续")
                 break
             }
             guard await checkNetworkAsync(wifiOnly: config.wifiOnly) else {
-                self.recordDiag(config.wifiOnly ? "后台跳过：当前非 Wi-Fi 或无网络" : "后台跳过：当前无网络")
+                self.recordDiag(config.wifiOnly ? "等待 Wi-Fi 连接后继续" : "当前无网络，等待恢复后继续")
                 self.workQueue.async { self.scheduleBackgroundTasks(for: config) }
                 break
             }
@@ -2609,7 +2642,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     self.workQueue.async {
                         let empty = self.loadPendingQueue().isEmpty && self.inFlightExportKeys.isEmpty
                         if empty {
-                            self.recordDiag(self.runUploadedCount > 0 ? "后台已完成 \(self.runUploadedCount) 项，暂无更多待备份" : "后台扫描完成，暂无待备份项")
+                            self.recordDiag(self.runUploadedCount > 0 ? "已完成 \(self.runUploadedCount) 项，已是最新" : "已是最新，暂无待备份项")
                         }
                         if empty && self.runUploadedCount > 0 {
                             self.notifyCompleted(config: config, count: self.runUploadedCount)
@@ -2651,7 +2684,8 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                         self.workQueue.async {
                             self.inFlightExportKeys.remove(key)
-                            self.recordDiag("后台已投递 \(scheduledInLoop) 项到系统传输队列")
+                            let totalInFlight = max(scheduledInLoop, self.loadPendingQueue().count)
+                            self.recordDiag("正在后台传输 \(totalInFlight) 项")
                             cont.resume()
                         }
                     }
@@ -2662,7 +2696,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                         self.workQueue.async {
                             self.inFlightExportKeys.remove(key)
-                            self.recordDiag("后台预装失败：\(String(msg.prefix(60)))")
+                            self.recordDiag("准备文件失败：\(String(msg.prefix(48)))")
                             if !isTransient {
                                 // 对单张硬错资产加入 1 小时退避，避免坏图或超限视频卡死后续照片
                                 self.assetBackoffUntil[key] = Date().timeIntervalSince1970 + 3600
@@ -3197,7 +3231,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
                 self.removePendingUploadLocked(assetKey: completedAssetKey)
                 self.runUploadedCount += 1
                 self.consecutiveFailures = 0
-                self.recordDiag("后台已完成 \(self.runUploadedCount) 项")
+                self.recordDiag("已完成 \(self.runUploadedCount) 项")
                 if self.isAppActive {
                     self.notifyForegroundBackupUpdated()
                     if self.loadPendingQueue().isEmpty {
@@ -3287,8 +3321,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let ok = error == nil && (200..<300).contains(code)
             guard ok else {
                 self.consecutiveFailures += 1
-                let errDesc = error?.localizedDescription ?? "HTTP \(code)"
-                self.recordDiag("后台传输失败(\(code))：\(String(errDesc.prefix(60)))")
+                self.recordDiag(self.friendlyTransferFailure(error: error, statusCode: code))
                 // 瞬时网络抖动（无 HTTP 响应码、5xx、401/403/408/429）保留 pendingQueue 以便下次唤醒断点续传；
                 // 仅明确 4xx 客户端硬错才取消远端会话并删除本地临时目录
                 let isHardClientError = (400..<500).contains(code) && code != 401 && code != 403 && code != 408 && code != 429

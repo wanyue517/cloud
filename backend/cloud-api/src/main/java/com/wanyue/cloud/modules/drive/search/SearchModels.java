@@ -17,7 +17,8 @@ public final class SearchModels {
             String mimeType,
             String updatedAt,
             String matchSource,
-            String snippet) {}
+            String snippet,
+            boolean livePhoto) {}
 
     public record SearchResponse(
             List<SearchHit> items,

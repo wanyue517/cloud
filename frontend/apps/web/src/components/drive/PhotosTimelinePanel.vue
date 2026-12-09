@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { FolderOpen, Image as ImageIcon, Loader2, Play, RefreshCw, Sparkles } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { drive, type DriveNode, type TimelineMediaItem } from '@/api/drive'
 import { getOrFetchThumbnail } from '@/lib/thumb-cache'
 
@@ -85,6 +86,7 @@ function toDriveNode(item: TimelineMediaItem): DriveNode {
     hidden: false,
     updatedAt: item.takenAt,
     hasChildren: false,
+    livePhoto: item.livePhoto,
   }
 }
 
@@ -374,19 +376,24 @@ onBeforeUnmount(() => {
               decoding="async"
               class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
             />
-            <div v-else class="flex h-full w-full items-center justify-center text-muted-foreground/50">
-              <ImageIcon :size="24" />
-            </div>
+            <CloudIllustration
+              v-else
+              :name="item.name"
+              :mime-type="item.mimeType"
+              :live-photo="item.livePhoto"
+              variant="card"
+              class="h-full w-full"
+            />
 
             <span
-              v-if="item.livePhoto"
+              v-if="item.livePhoto && thumbUrls[itemKey(item)]"
               class="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm"
             >
               <Sparkles :size="10" /> 实况
             </span>
 
             <span
-              v-if="item.mediaType === 'VIDEO'"
+              v-if="item.mediaType === 'VIDEO' && !item.livePhoto"
               class="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white tabular-nums backdrop-blur-sm"
             >
               <Play :size="9" class="fill-current" />

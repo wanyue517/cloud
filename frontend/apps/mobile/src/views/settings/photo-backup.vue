@@ -266,7 +266,7 @@ async function handleResetLedger() {
           <span class="truncate">{{ backupRun.message || (statusCheck.allowed ? '当前满足自动备份条件' : statusCheck.reason) }}</span>
           <span class="shrink-0 tabular-nums font-medium text-foreground">已备份 {{ ledgerCount }} 项<span v-if="skippedCount"> · 跳过 {{ skippedCount }}</span></span>
         </div>
-        <div v-if="backupRun.bgDiagnostic" class="px-1 text-[11px] text-muted-foreground/80 truncate">
+        <div v-if="config.enabled && backupRun.bgDiagnostic" class="px-1 text-[11px] leading-relaxed text-muted-foreground/85">
           上次后台：{{ backupRun.bgDiagnostic }}
         </div>
 
@@ -280,21 +280,21 @@ async function handleResetLedger() {
             <div class="flex items-center justify-between gap-3 text-xs">
               <span class="min-w-0 truncate text-foreground">{{ task.name }}</span>
               <span class="shrink-0 tabular-nums text-muted-foreground">
-                {{ task.phase === 'preparing' ? '准备中' : task.phase === 'processing' ? '处理中' : `${task.percent}%` }}
+                {{ task.phase === 'preparing' ? '读取中' : task.phase === 'hashing' ? '校验中' : task.phase === 'processing' ? '处理中' : `${Math.max(1, task.percent)}%` }}
               </span>
             </div>
             <div class="h-0.5 w-full overflow-hidden rounded-full bg-muted">
               <div
                 class="h-full rounded-full bg-primary transition-[width] duration-200"
-                :style="{ width: `${task.phase === 'preparing' ? 12 : Math.max(4, Math.min(100, task.percent))}%` }"
+                :style="{ width: `${task.phase === 'preparing' ? 10 : task.phase === 'hashing' ? 18 : task.phase === 'processing' ? 99 : Math.max(4, Math.min(99, task.percent))}%` }"
               />
             </div>
           </div>
         </div>
         <div v-if="autoSupported" class="flex items-center justify-between gap-3 border-t border-border pt-3">
           <div>
-            <p class="text-sm font-medium text-foreground">后台备份状态通知</p>
-            <p class="text-xs text-muted-foreground">后台进行、暂停或中断时发送系统通知</p>
+            <p class="text-sm font-medium text-foreground">后台备份完成通知</p>
+            <p class="text-xs text-muted-foreground">后台自动备份完成时发送系统通知</p>
           </div>
           <IosSwitch :model-value="config.notificationsEnabled" size="20px" :disabled="!scope || notificationBusy" @update:model-value="v => toggleNotifications(Boolean(v))" />
         </div>
@@ -404,8 +404,8 @@ async function handleResetLedger() {
     </div>
 
     <template v-if="autoSupported && backupSettings.config" #footer>
-      <IosButton v-if="backupRun.running" block plain @click="stopPhotoBackup">暂停备份</IosButton>
-      <IosButton v-else block :disabled="!config.enabled" @click="runPhotoBackup">立即扫描并备份</IosButton>
+      <IosButton v-if="backupRun.running" block plain @click="stopPhotoBackup(true)">暂停备份</IosButton>
+      <IosButton v-else block :disabled="!config.enabled" @click="runPhotoBackup()">立即扫描并备份</IosButton>
     </template>
     <BottomSheet v-model:open="policyOpen" title="备份策略" subtitle="修改后自动保存，将应用于后续备份任务">
       <div class="space-y-4">

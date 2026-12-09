@@ -182,6 +182,7 @@ public class ShareLinkService {
         var rows = db.queryForList(
                 "SELECT sl.*, n.name node_name, n.node_type, n.hidden, n.current_version_id, "
                         + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, "
+                        + "CASE WHEN n.node_type='FILE' AND n.current_version_id IS NOT NULL THEN (EXISTS(SELECT 1 FROM live_photo_pair lp WHERE lp.photo_version_id=n.current_version_id) OR EXISTS(SELECT 1 FROM media_asset_source ms WHERE ms.version_id=n.current_version_id AND ms.media_subtype='LIVE') OR EXISTS(SELECT 1 FROM preview_asset pa WHERE pa.version_id=n.current_version_id AND pa.asset_type='LIVE_PHOTO_MP4' AND pa.status='READY')) ELSE FALSE END is_live_photo, "
                         + "COALESCE(u.display_name, '') owner_name, u.status creator_status, u.deleted creator_deleted "
                         + "FROM share_link sl "
                         + "JOIN space s ON s.id=sl.space_id AND s.deleted=0 AND s.status='ACTIVE' "
@@ -239,6 +240,8 @@ public class ShareLinkService {
             }
         }
         db.update("UPDATE share_link SET view_count=view_count+1 WHERE id=?", ((Number) link.get("id")).longValue());
+        Object liveObj = link.get("is_live_photo");
+        boolean livePhoto = Boolean.TRUE.equals(liveObj) || (liveObj instanceof Number num && num.intValue() != 0);
         return new PublicShareMeta(
                 String.valueOf(link.get("node_id")),
                 String.valueOf(link.get("node_name")),
@@ -249,7 +252,8 @@ public class ShareLinkService {
                 requiresPwd,
                 unlocked,
                 Boolean.TRUE.equals(link.get("allow_download")) || Integer.valueOf(1).equals(link.get("allow_download")),
-                toIso(link.get("expires_at")));
+                toIso(link.get("expires_at")),
+                livePhoto);
     }
 
     public boolean verifyPassword(String token, String password) {
@@ -283,7 +287,8 @@ public class ShareLinkService {
                 Long.class, spaceId, targetParent);
         long total = totalCount == null ? 0L : totalCount;
         List<PublicNode> items = db.query(
-                "SELECT n.id, n.parent_id, n.name, n.node_type, COALESCE(b.size_bytes,0) size_bytes, COALESCE(v.mime_type,'') mime_type, n.updated_at "
+                "SELECT n.id, n.parent_id, n.name, n.node_type, COALESCE(b.size_bytes,0) size_bytes, COALESCE(v.mime_type,'') mime_type, n.updated_at, "
+                        + "CASE WHEN n.node_type='FILE' AND n.current_version_id IS NOT NULL THEN (EXISTS(SELECT 1 FROM live_photo_pair lp WHERE lp.photo_version_id=n.current_version_id) OR EXISTS(SELECT 1 FROM media_asset_source ms WHERE ms.version_id=n.current_version_id AND ms.media_subtype='LIVE') OR EXISTS(SELECT 1 FROM preview_asset pa WHERE pa.version_id=n.current_version_id AND pa.asset_type='LIVE_PHOTO_MP4' AND pa.status='READY')) ELSE FALSE END is_live_photo "
                         + "FROM file_node n LEFT JOIN file_version v ON v.id=n.current_version_id LEFT JOIN blob_object b ON b.id=v.blob_id "
                         + "WHERE n.space_id=? AND n.parent_id=? AND n.live_photo_owner_id IS NULL AND n.deleted_at IS NULL AND n.hidden=FALSE "
                         + "ORDER BY n.node_type DESC, n.name ASC LIMIT ? OFFSET ?",
@@ -294,7 +299,8 @@ public class ShareLinkService {
                         r.getString("node_type"),
                         r.getLong("size_bytes"),
                         r.getString("mime_type"),
-                        toIso(r.getObject("updated_at"))),
+                        toIso(r.getObject("updated_at")),
+                        r.getBoolean("is_live_photo")),
                 spaceId, targetParent, safePageSize, offset);
         return new PublicNodeList(items, total, safePage, safePageSize);
     }

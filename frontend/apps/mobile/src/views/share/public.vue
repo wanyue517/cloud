@@ -56,7 +56,7 @@ function toggleViewMode() {
 function loadThumb(id: string, width: number) {
   return mobileShareApi.publicShareThumbnail(token.value, id, unlockedPassword.value || undefined, width)
 }
-function thumbNode(node: Pick<PublicNode, 'id' | 'name' | 'nodeType' | 'mimeType'>) {
+function thumbNode(node: Pick<PublicNode, 'id' | 'name' | 'nodeType' | 'mimeType' | 'livePhoto'>) {
   return { ...node, spaceId: '', nodeType: node.nodeType === 'FOLDER' ? 'FOLDER' as const : 'FILE' as const }
 }
 const folderLoading = ref(false)
@@ -385,7 +385,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       <div v-else-if="meta.nodeType !== 'FOLDER'" class="flex-1 flex flex-col items-center px-4 py-6">
         <div class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 space-y-4 shadow-xs text-center">
           <div class="mx-auto w-40">
-            <NodeThumb :node="thumbNode({ id: meta.nodeId, name: meta.nodeName, nodeType: meta.nodeType, mimeType: meta.mimeType })" variant="grid" public-share :load-public-thumbnail="width => loadThumb(meta!.nodeId, width)" />
+            <NodeThumb :node="thumbNode({ id: meta.nodeId, name: meta.nodeName, nodeType: meta.nodeType, mimeType: meta.mimeType, livePhoto: meta.livePhoto })" variant="grid" public-share :load-public-thumbnail="width => loadThumb(meta!.nodeId, width)" />
           </div>
 
           <div class="space-y-1">

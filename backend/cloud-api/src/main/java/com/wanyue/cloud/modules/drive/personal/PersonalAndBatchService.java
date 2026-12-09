@@ -304,7 +304,7 @@ public class PersonalAndBatchService {
     public record PrivateSpaceItem(String id, String name, String kind, String color, boolean privateEnabled) {}
     public record PrivateNodeItem(
             String id, String spaceId, String spaceName, String parentId, String name, String nodeType,
-            String currentVersionId, long revision, long size, String mimeType, String updatedAt) {}
+            String currentVersionId, long revision, long size, String mimeType, String updatedAt, boolean livePhoto) {}
     public record PrivateOverview(List<PrivateSpaceItem> spaces, List<PrivateNodeItem> items) {}
 
     public PrivateOverview privateOverview(long user) {
@@ -317,7 +317,8 @@ public class PersonalAndBatchService {
                 user);
         List<PrivateNodeItem> items = db.query(
                 "SELECT n.id, n.space_id, s.name space_name, n.parent_id, n.name, n.node_type, n.current_version_id, n.revision, "
-                        + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, n.updated_at "
+                        + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, n.updated_at, "
+                        + "CASE WHEN n.node_type='FILE' AND n.current_version_id IS NOT NULL THEN (EXISTS(SELECT 1 FROM live_photo_pair lp WHERE lp.photo_version_id=n.current_version_id) OR EXISTS(SELECT 1 FROM media_asset_source ms WHERE ms.version_id=n.current_version_id AND ms.media_subtype='LIVE') OR EXISTS(SELECT 1 FROM preview_asset pa WHERE pa.version_id=n.current_version_id AND pa.asset_type='LIVE_PHOTO_MP4' AND pa.status='READY')) ELSE FALSE END is_live_photo "
                         + "FROM file_node n JOIN space s ON s.id=n.space_id AND s.deleted=0 AND s.status='ACTIVE' "
                         + "LEFT JOIN file_version v ON v.id=n.current_version_id "
                         + "LEFT JOIN blob_object b ON b.id=v.blob_id "
@@ -328,7 +329,8 @@ public class PersonalAndBatchService {
                         r.getString("id"), r.getString("space_id"), r.getString("space_name"), r.getString("parent_id"),
                         r.getString("name"), r.getString("node_type"), r.getString("current_version_id"), r.getLong("revision"),
                         r.getLong("size_bytes"), r.getString("mime_type"),
-                        r.getObject("updated_at", LocalDateTime.class).toInstant(ZoneOffset.UTC).toString()),
+                        r.getObject("updated_at", LocalDateTime.class).toInstant(ZoneOffset.UTC).toString(),
+                        r.getBoolean("is_live_photo")),
                 user);
         return new PrivateOverview(spaces, items);
     }

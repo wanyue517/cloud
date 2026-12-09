@@ -139,7 +139,7 @@ function revokeEphemeralUrl() {
 const canThumb = computed(() => (!props.publicShare || !!props.loadPublicThumbnail) && supportsFileThumbnail(props.node))
 
 const isVideo = computed(() => {
-  if (props.node.nodeType !== 'FILE') return false
+  if (props.node.nodeType !== 'FILE' || props.node.livePhoto) return false
   const mime = (props.node.mimeType || '').toLowerCase()
   const ext = props.node.name.includes('.') ? props.node.name.split('.').pop()?.toLowerCase() || '' : ''
   return mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'flv', 'wmv', 'ogv'].includes(ext)
@@ -274,6 +274,7 @@ onBeforeUnmount(() => {
       v-else
       :name="props.node.name"
       :mime-type="props.node.mimeType"
+      :live-photo="props.node.livePhoto"
       :variant="props.variant === 'grid' && props.aspectRatio !== '1:1' ? 'card' : 'icon'"
       :class="props.variant === 'grid' && props.aspectRatio === '1:1' ? 'h-[62%] w-[62%]' : 'h-full w-full'"
     />
@@ -290,14 +291,14 @@ onBeforeUnmount(() => {
       class="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 text-white drop-shadow-xs"
       aria-hidden="true"
     >
-      <svg v-if="isVideo" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="2" y="6" width="14" height="12" rx="2.5" />
-        <path d="m16 10 5-3v10l-5-3Z" />
-      </svg>
-      <svg v-else-if="props.node.livePhoto" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <svg v-if="props.node.livePhoto" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
         <circle cx="12" cy="12" r="9" stroke-dasharray="2.4 2.8" />
         <circle cx="12" cy="12" r="5" />
         <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+      </svg>
+      <svg v-else-if="isVideo" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="6" width="14" height="12" rx="2.5" />
+        <path d="m16 10 5-3v10l-5-3Z" />
       </svg>
       <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3" y="3" width="18" height="18" rx="3" />

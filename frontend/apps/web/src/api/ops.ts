@@ -103,6 +103,7 @@ export interface PrivateNodeItem {
   size: number
   mimeType: string
   updatedAt: string
+  livePhoto?: boolean
 }
 
 export interface PrivateOverview {

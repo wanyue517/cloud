@@ -1920,7 +1920,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
                         class="file-thumb-img"
                       />
                       <img v-else-if="node.nodeType === 'FOLDER'" :src="(node.hasContent ?? node.hasChildren) ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" variant="card" class="file-type-illustration" />
+                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" :live-photo="node.livePhoto" variant="card" class="file-type-illustration" />
                     </span>
                     <span class="item-more-wrap" @click.stop @dblclick.stop>
                       <DropdownMenu>
@@ -1999,7 +1999,7 @@ onBeforeUnmount(() => { generation++; loadMoreObserver?.disconnect(); loadMoreOb
                         class="file-thumb-img"
                       />
                       <img v-else-if="node.nodeType === 'FOLDER'" :src="(node.hasContent ?? node.hasChildren) ? folderFilledIllustration : folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" class="file-type-illustration" />
+                      <CloudIllustration v-else :name="node.name" :mime-type="node.mimeType" :live-photo="node.livePhoto" class="file-type-illustration" />
                     </span>
                     <input
                       v-if="inlineRenameId === node.id"

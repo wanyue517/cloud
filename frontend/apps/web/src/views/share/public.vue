@@ -43,6 +43,7 @@ const pageSize = 60
 const total = ref(0)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const failedThumbs = ref<Set<string>>(new Set())
+const loadedThumbs = ref<Set<string>>(new Set())
 const view = ref<'list' | 'grid'>(localStorage.getItem('cloudlane.share.view') === 'grid' ? 'grid' : 'list')
 function setView(value: 'list' | 'grid') {
   view.value = value
@@ -62,6 +63,12 @@ function thumbnailUrl(nodeId: string, width = 360): string {
   const params = new URLSearchParams({ nodeId, width: String(width) })
   if (password.value.trim()) params.set('password', password.value.trim())
   return `/api/v1/public/shares/${encodeURIComponent(token.value)}/thumbnail?${params.toString()}`
+}
+function markThumbLoaded(nodeId: string) {
+  if (loadedThumbs.value.has(nodeId)) return
+  const next = new Set(loadedThumbs.value)
+  next.add(nodeId)
+  loadedThumbs.value = next
 }
 function markThumbFailed(nodeId: string) {
   if (failedThumbs.value.has(nodeId)) return
@@ -421,7 +428,7 @@ onMounted(() => {
               
             >
               <img v-if="meta.nodeType === 'FOLDER'" :src="folderIllustration" class="size-11 object-contain" alt="" />
-              <CloudIllustration v-else :name="meta.nodeName" :mime-type="meta.mimeType" class="size-11" />
+              <CloudIllustration v-else :name="meta.nodeName" :mime-type="meta.mimeType" :live-photo="meta.livePhoto" class="size-11" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -483,6 +490,10 @@ onMounted(() => {
             <div v-for="n in nodes" :key="n.id" class="file-item" :class="{ 'folder-item': n.nodeType === 'FOLDER' }" role="listitem" tabindex="0" @click="openNode(n)" @keydown.enter.self="openNode(n)">
               <template v-if="view === 'grid'">
                 <div class="file-thumb-stage">
+                  <span v-if="!canHaveThumbnail(n) || !loadedThumbs.has(n.id)" class="file-icon" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' }">
+                    <img v-if="n.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
+                    <CloudIllustration v-else :name="n.name" :mime-type="n.mimeType" :live-photo="n.livePhoto" variant="card" class="file-type-illustration" />
+                  </span>
                   <img
                     v-if="canHaveThumbnail(n)"
                     :src="thumbnailUrl(n.id, 480)"
@@ -491,12 +502,10 @@ onMounted(() => {
                     decoding="async"
                     draggable="false"
                     class="file-thumb-img"
+                    :class="{ 'absolute inset-0 opacity-0': !loadedThumbs.has(n.id) }"
+                    @load="markThumbLoaded(n.id)"
                     @error="markThumbFailed(n.id)"
                   />
-                  <span v-else class="file-icon" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' }">
-                    <img v-if="n.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                    <CloudIllustration v-else :name="n.name" :mime-type="n.mimeType" class="file-type-illustration" />
-                  </span>
                   <span v-if="n.nodeType === 'FILE' && meta.allowDownload" class="item-more-wrap" @click.stop>
                     <Button variant="ghost" size="icon-xs" aria-label="下载文件" @click="downloadFile(n.id)"><Download :size="16" /></Button>
                   </span>
@@ -508,7 +517,9 @@ onMounted(() => {
               </template>
               <template v-else>
                 <span class="file-name">
-                  <span class="file-icon overflow-hidden" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' && !canHaveThumbnail(n) }">
+                  <span class="file-icon relative overflow-hidden" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' && (!canHaveThumbnail(n) || !loadedThumbs.has(n.id)) }">
+                    <img v-if="n.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
+                    <CloudIllustration v-else-if="!canHaveThumbnail(n) || !loadedThumbs.has(n.id)" :name="n.name" :mime-type="n.mimeType" :live-photo="n.livePhoto" class="file-type-illustration" />
                     <img
                       v-if="canHaveThumbnail(n)"
                       :src="thumbnailUrl(n.id, 240)"
@@ -517,10 +528,10 @@ onMounted(() => {
                       decoding="async"
                       draggable="false"
                       class="file-thumb-img"
+                      :class="{ 'absolute inset-0 opacity-0': !loadedThumbs.has(n.id) }"
+                      @load="markThumbLoaded(n.id)"
                       @error="markThumbFailed(n.id)"
                     />
-                    <img v-else-if="n.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                    <CloudIllustration v-else :name="n.name" :mime-type="n.mimeType" class="file-type-illustration" />
                   </span>
                   <span class="filename" :title="n.name">{{ n.name }}</span>
                 </span>

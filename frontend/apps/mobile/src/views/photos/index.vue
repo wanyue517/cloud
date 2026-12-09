@@ -64,6 +64,7 @@ function toDriveNode(item: TimelineMediaItem): DriveNode {
     hidden: false,
     updatedAt: item.takenAt,
     hasChildren: false,
+    livePhoto: item.livePhoto,
   }
 }
 

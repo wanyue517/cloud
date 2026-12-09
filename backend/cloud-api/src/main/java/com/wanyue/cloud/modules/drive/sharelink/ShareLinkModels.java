@@ -47,11 +47,12 @@ public final class ShareLinkModels {
             boolean requiresPassword,
             boolean unlocked,
             boolean allowDownload,
-            String expiresAt) {}
+            String expiresAt,
+            boolean livePhoto) {}
 
     public record VerifyPasswordInput(@NotBlank @Size(max = 32) String password) {}
 
-    public record PublicNode(String id, String parentId, String name, String nodeType, long size, String mimeType, String updatedAt) {}
+    public record PublicNode(String id, String parentId, String name, String nodeType, long size, String mimeType, String updatedAt, boolean livePhoto) {}
 
     public record PublicNodeList(List<PublicNode> items, long total, int page, int pageSize) {}
 

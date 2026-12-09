@@ -29,16 +29,17 @@ export interface BackupActiveTask {
   key: string
   name: string
   percent: number
-  phase: 'preparing' | 'uploading' | 'processing'
+  phase: 'preparing' | 'hashing' | 'uploading' | 'processing'
 }
 
 export const backupRun = reactive<{
   running: boolean
   message: string
   bgDiagnostic: string
+  bgInFlightCount: number
   revision: number
   activeTasks: BackupActiveTask[]
-}>({ running: false, message: '', bgDiagnostic: '', revision: 0, activeTasks: [] })
+}>({ running: false, message: '', bgDiagnostic: '', bgInFlightCount: 0, revision: 0, activeTasks: [] })
 let active = true
 let backgroundExpired = false
 let retryAfter = 0
@@ -47,18 +48,28 @@ const scanCursors = new Map<string, BackupCursor>()
 let rescanRequested = false
 let scanGeneration = 0
 let continueTimer: ReturnType<typeof setTimeout> | undefined
+let sessionUploaded = 0
+let sessionSkipped = 0
+let sessionFailed = 0
+function resetSessionStats() {
+  sessionUploaded = 0
+  sessionSkipped = 0
+  sessionFailed = 0
+}
 function clearContinueTimer() {
   if (continueTimer) { clearTimeout(continueTimer); continueTimer = undefined }
 }
-export function resetBackupScan() { retryAfter = 0; scanGeneration++; scanCursors.clear(); clearContinueTimer() }
+export function resetBackupScan() { retryAfter = 0; scanGeneration++; scanCursors.clear(); clearContinueTimer(); resetSessionStats() }
 export function restartPhotoBackup() {
   resetBackupScan()
   if (backupRun.running) { rescanRequested = true; stopPhotoBackup() }
   else void runPhotoBackup()
 }
-export function stopPhotoBackup() {
+export function stopPhotoBackup(userInitiated = false) {
   clearContinueTimer()
+  const wasRunning = backupRun.running || Boolean(controller)
   controller?.abort()
+  if (userInitiated && wasRunning) backupRun.message = '已暂停备份'
   if (supportsNativeLivePhoto()) void cancelNativeBackupTransfers().catch(() => {})
 }
 
@@ -105,9 +116,8 @@ export function mergeNativeBackgroundCompletions(): Promise<boolean> {
     try {
       const drained = await drainNativeBackupCompletions()
       nativeInFlightKeys = new Set(drained.inFlightKeys ?? [])
-      if (drained.lastDiagnostic) {
-        backupRun.bgDiagnostic = drained.lastDiagnostic
-      }
+      backupRun.bgInFlightCount = nativeInFlightKeys.size
+      backupRun.bgDiagnostic = drained.lastDiagnostic || ''
       if (drained.accessToken) {
         saveAccessToken(drained.accessToken)
         tokensUpdated = true
@@ -141,9 +151,10 @@ export function mergeNativeBackgroundCompletions(): Promise<boolean> {
   return mergeInFlight
 }
 
-export async function runPhotoBackup() {
+export async function runPhotoBackup(continuing = false) {
   const token = getAccessToken()
   if (!active || !token || backupRun.running || Date.now() < retryAfter || !supportsNativeLivePhoto()) return
+  if (!continuing) resetSessionStats()
   backgroundExpired = false
   backupRun.running = true
   const abort = new AbortController()
@@ -185,10 +196,11 @@ export async function runPhotoBackup() {
     await beginNativeBackup(config.notificationsEnabled)
     nativeStarted = true
     if (!sameSession()) return
+    backupRun.message = sessionUploaded > 0 ? `正在备份 · 已完成 ${sessionUploaded} 项` : '正在扫描相册…'
     const scanKey = JSON.stringify([ledgerScope, config.order, [...config.selectedAlbums].sort(), config.conflictPolicy])
     const generation = scanGeneration
     const failures = loadBackupFailures(ledgerScope)
-    let uploaded = 0, skipped = 0, failed = 0, attempts = 0, pages = 0
+    let attempts = 0, pages = 0
     let blocked = false, consecutiveFailures = 0
     const visited = new Set<string>()
     const complete = (key: string) => ledger.has(key) || (config.conflictPolicy === 'SKIP' && ledger.has(skippedBackupKey(key)))
@@ -205,10 +217,10 @@ export async function runPhotoBackup() {
       if (failures[item.key] && failures[item.key]!.due > Date.now()) return true
       if (!await canContinue()) return false
       attempts++
-      backupRun.message = `正在备份 · 已完成 ${uploaded} 项`
+      backupRun.message = `正在备份 · 已完成 ${sessionUploaded} 项`
       const taskRow: BackupActiveTask = reactive({
         key: item.key,
-        name: '正在读取照片…',
+        name: '正在读取相册项目…',
         percent: 0,
         phase: 'preparing',
       })
@@ -236,14 +248,15 @@ export async function runPhotoBackup() {
         removeBackupJournal(ledgerScope, item.key)
         if (failures[item.key]) { delete failures[item.key]; saveBackupFailures(ledgerScope, failures) }
         updateBackupSettings({ lastRunAt: new Date().toISOString() }, scope)
-        if (result === 'skipped') skipped++
-        else uploaded++
+        if (result === 'skipped') sessionSkipped++
+        else sessionUploaded++
         consecutiveFailures = 0
+        backupRun.message = `正在备份 · 已完成 ${sessionUploaded} 项`
         backupRun.revision++
         void syncNativeBackupSettings(true)
       } catch (error) {
         if (abort.signal.aborted || !sameSession()) return false
-        failed++
+        sessionFailed++
         const message = error instanceof Error ? error.message : String((error as {message?: string})?.message || '照片备份失败')
         backupRun.message = message
         const delay = globalBackupDelay(error)
@@ -290,7 +303,23 @@ export async function runPhotoBackup() {
     if (sameSession() && !backgroundExpired && !blocked) {
       outcome = 'finished'
       hitBatchLimit = attempts >= 20
-      backupRun.message = `本轮完成 ${uploaded} 项，跳过 ${skipped} 项，失败 ${failed} 项${Object.keys(failures).length ? ' · 待重试 ' + Object.keys(failures).length + ' 项' : ''}`
+      const pendingRetryCount = Object.keys(failures).length
+      const bgInFlight = nativeInFlightKeys.size
+      if (hitBatchLimit) {
+        backupRun.message = `正在备份 · 已完成 ${sessionUploaded} 项，继续处理下一批…`
+      } else if (sessionUploaded === 0 && sessionSkipped === 0 && sessionFailed === 0) {
+        if (bgInFlight > 0) backupRun.message = `另有 ${bgInFlight} 项正在系统后台传输`
+        else if (pendingRetryCount > 0) backupRun.message = `暂无新项 · 待重试 ${pendingRetryCount} 项`
+        else backupRun.message = '已是最新，暂无待备份项'
+      } else {
+        const parts: string[] = []
+        if (sessionUploaded > 0) parts.push(`完成 ${sessionUploaded} 项`)
+        if (sessionSkipped > 0) parts.push(`跳过 ${sessionSkipped} 项`)
+        if (sessionFailed > 0) parts.push(`失败 ${sessionFailed} 项`)
+        if (pendingRetryCount > 0) parts.push(`待重试 ${pendingRetryCount} 项`)
+        if (bgInFlight > 0) parts.push(`后台传输中 ${bgInFlight} 项`)
+        backupRun.message = `本次备份${parts.join(' · ')}`
+      }
     }
 
   } catch (error) {
@@ -309,7 +338,7 @@ export async function runPhotoBackup() {
       clearContinueTimer()
       continueTimer = setTimeout(() => {
         continueTimer = undefined
-        if (active) void runPhotoBackup()
+        if (active) void runPhotoBackup(true)
       }, 1500)
     }
   }
@@ -325,7 +354,9 @@ export function startPhotoBackupRunner() {
       void mergeNativeBackgroundCompletions().then(() => runPhotoBackup())
     } else {
       // 切后台瞬间立即停止前台 JS 引擎与原生分片传输，避免与原生后台引擎并发重复上传
+      const wasRunning = backupRun.running
       stopPhotoBackup()
+      if (wasRunning) backupRun.message = '已转入系统后台继续备份'
       void syncNativeBackupSettings(true)
     }
   })
@@ -334,7 +365,18 @@ export function startPhotoBackupRunner() {
       void runPhotoBackup()
     }
   })
-  const reset = () => { retryAfter = 0; resetBackupScan(); rescanRequested = false; void setBackupNotifications(false).catch(() => {}); void clearNativeBackupConfig().catch(() => {}); stopPhotoBackup() }
+  const reset = () => {
+    retryAfter = 0
+    resetBackupScan()
+    rescanRequested = false
+    nativeInFlightKeys.clear()
+    backupRun.bgInFlightCount = 0
+    backupRun.bgDiagnostic = ''
+    backupRun.message = ''
+    void setBackupNotifications(false).catch(() => {})
+    void clearNativeBackupConfig().catch(() => {})
+    stopPhotoBackup()
+  }
   const expired = () => { backgroundExpired = true; controller?.abort(); backupRun.message = '已转入系统后台继续备份' }
   const tokenRefreshed = () => { void syncNativeBackupSettings(false) }
   const nativeUpdated = () => { void mergeNativeBackgroundCompletions() }

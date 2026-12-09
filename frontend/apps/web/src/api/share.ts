@@ -101,6 +101,7 @@ export interface PublicShareMeta {
   unlocked: boolean
   allowDownload: boolean
   expiresAt: string
+  livePhoto?: boolean
 }
 
 export interface PublicNode {
@@ -111,6 +112,7 @@ export interface PublicNode {
   size: number
   mimeType: string
   updatedAt: string
+  livePhoto?: boolean
 }
 
 export interface MessageItem {

@@ -6,6 +6,7 @@ import {
   Palette, Plus, RefreshCw, RotateCcw, Shield, SlidersHorizontal, Trash2, Unlock, Upload, User,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { Checkbox } from '@repo/ui/checkbox'
 import { confirm } from '@repo/ui/confirm-dialog'
 import { LucideIconByName } from '@repo/ui/icon-picker'
@@ -1058,8 +1059,8 @@ onMounted(() => {
             <div v-else class="divide-y divide-border rounded-lg border border-border">
               <div v-for="item in privateItems" :key="item.id" class="flex items-center justify-between gap-3 px-4 py-2.5">
                 <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                  <img v-if="item.nodeType === 'FOLDER'" :src="folderIllustration" class="size-5 shrink-0 object-contain" alt="" />
-                  <File v-else :size="16" class="shrink-0 text-primary" />
+                  <img v-if="item.nodeType === 'FOLDER'" :src="folderIllustration" class="size-6 shrink-0 object-contain" alt="" />
+                  <CloudIllustration v-else :name="item.name" :mime-type="item.mimeType" :live-photo="item.livePhoto" class="size-6 shrink-0" />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2">
                       <span class="truncate text-sm font-medium">{{ item.name }}</span>
