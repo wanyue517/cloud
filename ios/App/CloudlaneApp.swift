@@ -1,9 +1,21 @@
 import CloudlaneKit
 import CoreSpotlight
 import SwiftUI
+import UIKit
+
+final class CloudlaneAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        BackgroundTransferCoordinator.shared.registerBackgroundCompletionHandler(completionHandler, for: identifier)
+    }
+}
 
 @main
 struct CloudlaneApp: App {
+    @UIApplicationDelegateAdaptor(CloudlaneAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var showPrivacyBlur = false
 
@@ -32,6 +44,7 @@ struct CloudlaneApp: App {
                 case .active:
                     showPrivacyBlur = false
                     PhotoBackupEngine.shared.bootstrapIfNeeded()
+                    PhotoBackupEngine.shared.triggerAutoBackupIfEnabled()
                     Task { await APIClient.shared.keepSessionAliveIfNeeded() }
                 case .inactive:
                     if SessionManager.shared.backgroundBlurEnabled && SessionManager.shared.authState == .authenticated {

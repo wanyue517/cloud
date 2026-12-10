@@ -88,6 +88,8 @@ public final class PhotoBackupEngine {
     private let monitorQueue = DispatchQueue(label: "com.wanyue.cloudlane.backup.netmonitor")
     private var hasBootstrapped = false
     private var hasRegisteredBgTasks = false
+    private var photoObserver: PhotoLibraryObserverBridge?
+    private var failureBackoff: [String: (count: Int, nextRetryAt: Date)] = [:]
 
     private init() {
         if let data = CloudlaneConfig.sharedDefaults.data(forKey: configKey),
@@ -98,13 +100,33 @@ public final class PhotoBackupEngine {
         }
     }
 
-    /// 在首帧渲染完成后安全初始化网络监听与旧版备份账本迁移，避免在 App.init() 阶段触发竞争或 BGTask 异常
+    /// 在首帧渲染完成后安全初始化网络监听、相册变更监听与旧版备份账本迁移
     public func bootstrapIfNeeded() {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
         startNetworkMonitor()
         migrateLegacyBackupStateIfNeeded()
         refreshLedgerCounts()
+        registerPhotoObserverIfAuthorized()
+    }
+
+    public func triggerAutoBackupIfEnabled() {
+        guard config.enabled, !isRunning else { return }
+        guard checkBackupConditions().allowed else { return }
+        startManualBackup()
+    }
+
+    private func registerPhotoObserverIfAuthorized() {
+        guard photoObserver == nil else { return }
+        let auth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard auth == .authorized || auth == .limited else { return }
+        let bridge = PhotoLibraryObserverBridge { [weak self] in
+            Task { @MainActor in
+                self?.triggerAutoBackupIfEnabled()
+            }
+        }
+        PHPhotoLibrary.shared().register(bridge)
+        photoObserver = bridge
     }
 
     private func startNetworkMonitor() {
@@ -114,8 +136,12 @@ public final class PhotoBackupEngine {
             let online = path.status == .satisfied
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             Task { @MainActor in
+                let wasWiFi = self?.isOnWiFi ?? false
                 self?.isOnline = online
                 self?.isOnWiFi = wifi
+                if online && (wifi || !wasWiFi) {
+                    self?.triggerAutoBackupIfEnabled()
+                }
             }
         }
         monitor.start(queue: monitorQueue)
@@ -250,25 +276,41 @@ public final class PhotoBackupEngine {
                 processing.expirationHandler = {
                     Task { @MainActor in self.stopBackup() }
                 }
-                let ok = await self.runBackupPass(maxBatch: 25)
+                let ok = await self.runBackupPass(maxBatch: 40)
                 processing.setTaskCompleted(success: ok)
+            }
+        }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupRefreshTaskId, using: nil) { task in
+            guard let refresh = task as? BGAppRefreshTask else { return }
+            Task { @MainActor in
+                self.scheduleNextBackgroundRun()
+                refresh.expirationHandler = {
+                    Task { @MainActor in self.stopBackup() }
+                }
+                let ok = await self.runBackupPass(maxBatch: 8)
+                refresh.setTaskCompleted(success: ok)
             }
         }
     }
 
     public func scheduleNextBackgroundRun() {
         guard config.enabled, !config.targetSpaceId.isEmpty else { return }
-        let request = BGProcessingTaskRequest(identifier: CloudlaneConfig.backupProcessingTaskId)
-        request.requiresNetworkConnectivity = true
-        request.requiresExternalPower = config.chargingOnly
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
-        try? BGTaskScheduler.shared.submit(request)
+        let refresh = BGAppRefreshTaskRequest(identifier: CloudlaneConfig.backupRefreshTaskId)
+        refresh.earliestBeginDate = Date(timeIntervalSinceNow: 20 * 60)
+        try? BGTaskScheduler.shared.submit(refresh)
+
+        let processing = BGProcessingTaskRequest(identifier: CloudlaneConfig.backupProcessingTaskId)
+        processing.requiresNetworkConnectivity = true
+        processing.requiresExternalPower = config.chargingOnly
+        processing.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        try? BGTaskScheduler.shared.submit(processing)
     }
 
     public func requestPermissionAndLoadAlbums() async -> PHAuthorizationStatus {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         if status == .authorized || status == .limited {
             loadAlbums()
+            registerPhotoObserverIfAuthorized()
         }
         return status
     }
@@ -355,7 +397,7 @@ public final class PhotoBackupEngine {
         return (true, "当前满足自动备份条件")
     }
 
-    // MARK: - Incremental Backup Pass
+    // MARK: - Three-Stage Concurrent Pipeline Backup Pass
 
     @discardableResult
     public func runBackupPass(maxBatch: Int) async -> Bool {
@@ -378,70 +420,262 @@ public final class PhotoBackupEngine {
             ? await fetchCloudDirectoryFilenames(spaceId: config.targetSpaceId, parentId: config.targetParentId)
             : []
 
-        let assets = fetchSelectedAssets()
-        var uploadedInPass = 0
+        let allAssets = fetchSelectedAssets()
+        let now = Date()
+        var pendingQueue: [(asset: PHAsset, key: String, name: String)] = []
         var skippedInPass = 0
-        var failedInPass = 0
-        var consecutiveFailures = 0
 
-        for asset in assets {
-            if Task.isCancelled || uploadedInPass >= maxBatch { break }
-            let cond = checkBackupConditions()
-            if !cond.allowed {
-                statusText = cond.reason
-                return false
-            }
-
+        for asset in allAssets {
+            if pendingQueue.count >= maxBatch { break }
             let key = Self.backupKey(for: asset)
             if isAlreadyInLedger(asset: asset, key: key, ledger: ledger) { continue }
+            if let backoff = failureBackoff[key], backoff.nextRetryAt > now { continue }
 
             let name = primaryFilename(for: asset)
             if config.skipIfExistsInCloud, !name.isEmpty, cloudNames.contains(name.lowercased()) {
                 ledger.insert(key)
-                saveLedger(ledger)
-                refreshLedgerCounts()
                 skippedInPass += 1
                 continue
             }
+            pendingQueue.append((asset, key, name))
+        }
 
-            activeTaskName = name.isEmpty ? "正在读取相册项目…" : name
-            activeTaskProgress = 0.15
-            statusText = "正在备份 · 已完成 \(uploadedInPass) 项"
+        if skippedInPass > 0 {
+            saveLedger(ledger)
+            refreshLedgerCounts()
+        }
 
-            do {
-                if asset.mediaSubtypes.contains(.photoLive) {
-                    try await uploadLivePhotoAsset(asset)
-                } else {
-                    try await uploadSingleAsset(asset)
+        if pendingQueue.isEmpty {
+            statusText = skippedInPass > 0 ? "已同步跳过 \(skippedInPass) 项云端已有文件" : "已是最新，暂无待备份项"
+            return true
+        }
+
+        // 三段式并发流水线：3 路并发导出+后台托管直传，收尾 /finalize 异步解耦不阻塞下一张上传
+        let maxConcurrency = 3
+        let targetSpaceId = config.targetSpaceId
+        let targetParentId = config.targetParentId
+        let conflictPolicy = config.conflictPolicy
+        let wifiOnly = config.wifiOnly
+
+        var uploadedInPass = 0
+        var failedInPass = 0
+        var consecutiveFailures = 0
+        var nextIndex = 0
+        var finalizeTasks: [Task<Bool, Never>] = []
+
+        await withTaskGroup(of: (key: String, name: String, receipt: TransferEngine.PipelineUploadReceipt?, isLiveDone: Bool, error: Error?).self) { group in
+            func enqueueNext() {
+                guard nextIndex < pendingQueue.count, consecutiveFailures < 3, !Task.isCancelled else { return }
+                guard checkBackupConditions().allowed else { return }
+                let item = pendingQueue[nextIndex]
+                nextIndex += 1
+                activeTaskName = item.name.isEmpty ? "正在上传…" : item.name
+                activeTaskProgress = Double(uploadedInPass + 1) / Double(max(1, pendingQueue.count))
+                statusText = "正在并发备份 · 已完成 \(uploadedInPass)/\(pendingQueue.count)"
+
+                group.addTask {
+                    do {
+                        if item.asset.mediaSubtypes.contains(.photoLive) {
+                            try await Self.uploadLivePhotoPipeline(
+                                asset: item.asset,
+                                spaceId: targetSpaceId,
+                                parentId: targetParentId,
+                                wifiOnly: wifiOnly
+                            )
+                            return (item.key, item.name, nil, true, nil)
+                        } else {
+                            let receipt = try await Self.uploadSingleAssetPipeline(
+                                asset: item.asset,
+                                spaceId: targetSpaceId,
+                                parentId: targetParentId,
+                                conflictPolicy: conflictPolicy,
+                                wifiOnly: wifiOnly
+                            )
+                            return (item.key, item.name, receipt, false, nil)
+                        }
+                    } catch {
+                        return (item.key, item.name, nil, false, error)
+                    }
                 }
-                ledger.insert(key)
-                saveLedger(ledger)
-                config.lastRunAt = Date()
-                refreshLedgerCounts()
-                uploadedInPass += 1
-                consecutiveFailures = 0
-                activeTaskProgress = 1.0
-            } catch is CancellationError {
-                return false
-            } catch {
-                failedInPass += 1
-                consecutiveFailures += 1
-                if consecutiveFailures >= 3 {
-                    statusText = "连续失败 3 项，已暂停：\(error.localizedDescription)"
-                    return false
+            }
+
+            for _ in 0..<min(maxConcurrency, pendingQueue.count) {
+                enqueueNext()
+            }
+
+            while let result = await group.next() {
+                if let error = result.error {
+                    if error is CancellationError { break }
+                    failedInPass += 1
+                    consecutiveFailures += 1
+                    let prevCount = failureBackoff[result.key]?.count ?? 0
+                    let delay: TimeInterval = prevCount == 0 ? 60 : (prevCount == 1 ? 300 : 1800)
+                    failureBackoff[result.key] = (prevCount + 1, Date().addingTimeInterval(delay))
+                    if consecutiveFailures >= 3 {
+                        group.cancelAll()
+                        statusText = "连续失败 3 项，已暂停：\(error.localizedDescription)"
+                        break
+                    }
+                } else if result.isLiveDone {
+                    consecutiveFailures = 0
+                    failureBackoff.removeValue(forKey: result.key)
+                    ledger.insert(result.key)
+                    saveLedger(ledger)
+                    config.lastRunAt = Date()
+                    refreshLedgerCounts()
+                    uploadedInPass += 1
+                } else if let receipt = result.receipt {
+                    consecutiveFailures = 0
+                    // Stage 3 解耦收尾：立即投递下一张上传，同时后台异步完成 /finalize 与入账
+                    let key = result.key
+                    let fTask = Task { [weak self] () -> Bool in
+                        do {
+                            _ = try await TransferEngine.finalizePipelineReceipt(receipt)
+                            await MainActor.run {
+                                guard let self else { return }
+                                self.failureBackoff.removeValue(forKey: key)
+                                var current = self.loadLedger()
+                                current.insert(key)
+                                self.saveLedger(current)
+                                self.config.lastRunAt = Date()
+                                self.refreshLedgerCounts()
+                            }
+                            return true
+                        } catch {
+                            return false
+                        }
+                    }
+                    finalizeTasks.append(fTask)
+                    uploadedInPass += 1
                 }
+
+                statusText = "正在并发备份 · 已处理 \(uploadedInPass)/\(pendingQueue.count)"
+                enqueueNext()
             }
         }
 
+        // 等待所有异步收尾确认完毕
+        var finalizedOk = 0
+        for fTask in finalizeTasks {
+            if await fTask.value { finalizedOk += 1 } else { failedInPass += 1 }
+        }
+        let totalCompleted = max(finalizedOk, uploadedInPass - failedInPass)
+
         var parts: [String] = []
-        if uploadedInPass > 0 { parts.append("完成 \(uploadedInPass) 项") }
+        if totalCompleted > 0 { parts.append("完成 \(totalCompleted) 项") }
         if skippedInPass > 0 { parts.append("跳过 \(skippedInPass) 项") }
         if failedInPass > 0 { parts.append("失败 \(failedInPass) 项") }
         statusText = parts.isEmpty ? "已是最新，暂无待备份项" : "本次备份" + parts.joined(separator: " · ")
-        if config.notificationsEnabled && uploadedInPass > 0 {
-            sendCompletionNotification(uploaded: uploadedInPass)
+        if config.notificationsEnabled && totalCompleted > 0 {
+            sendCompletionNotification(uploaded: totalCompleted)
         }
         return failedInPass == 0
+    }
+
+    // MARK: - Nonisolated Pipeline Workers (Zero-RAM Disk Streaming)
+
+    private nonisolated static func uploadSingleAssetPipeline(
+        asset: PHAsset,
+        spaceId: String,
+        parentId: String,
+        conflictPolicy: String,
+        wifiOnly: Bool
+    ) async throws -> TransferEngine.PipelineUploadReceipt {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: {
+            asset.mediaType == .video
+                ? ($0.type == .video || $0.type == .fullSizeVideo)
+                : ($0.type == .photo || $0.type == .fullSizePhoto)
+        }) ?? resources.first else {
+            throw CloudlaneError.fileSystemError("找不到媒体原件")
+        }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("cloudlane-backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let dest = tempDir.appendingPathComponent("\(UUID().uuidString)_\((resource.originalFilename as NSString).lastPathComponent)")
+        try await writeResourceStatic(resource, to: dest)
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        return try await TransferEngine.uploadPartsForPipeline(
+            fileURL: dest,
+            spaceId: spaceId,
+            parentId: parentId,
+            displayName: (resource.originalFilename as NSString).lastPathComponent,
+            backupConflict: conflictPolicy,
+            wifiOnly: wifiOnly
+        )
+    }
+
+    private nonisolated static func uploadLivePhotoPipeline(
+        asset: PHAsset,
+        spaceId: String,
+        parentId: String,
+        wifiOnly: Bool
+    ) async throws {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let photoRes = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
+              let videoRes = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
+            let receipt = try await uploadSingleAssetPipeline(asset: asset, spaceId: spaceId, parentId: parentId, conflictPolicy: "KEEP_BOTH", wifiOnly: wifiOnly)
+            _ = try await TransferEngine.finalizePipelineReceipt(receipt)
+            return
+        }
+
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("cloudlane-live-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let photoName = (photoRes.originalFilename as NSString).lastPathComponent
+        let stem = (photoName as NSString).deletingPathExtension
+        let photoURL = workDir.appendingPathComponent(photoName)
+        let videoURL = workDir.appendingPathComponent("\(stem).mov")
+        let posterURL = workDir.appendingPathComponent("\(stem)_poster.jpg")
+
+        try await writeResourceStatic(photoRes, to: photoURL)
+        try await writeResourceStatic(videoRes, to: videoURL)
+        try? LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
+
+        let photoReceipt = try await TransferEngine.uploadPartsForPipeline(
+            fileURL: photoURL, spaceId: spaceId, parentId: parentId, displayName: photoName, backupConflict: "LIVE", wifiOnly: wifiOnly
+        )
+        let videoReceipt = try await TransferEngine.uploadPartsForPipeline(
+            fileURL: videoURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem).mov", backupConflict: "LIVE", wifiOnly: wifiOnly
+        )
+        var posterReceipt: TransferEngine.PipelineUploadReceipt?
+        if FileManager.default.fileExists(atPath: posterURL.path) {
+            posterReceipt = try? await TransferEngine.uploadPartsForPipeline(
+                fileURL: posterURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem)_poster.jpg", backupConflict: "LIVE", wifiOnly: wifiOnly
+            )
+        }
+
+        let photoNodeId = try await TransferEngine.finalizePipelineReceipt(photoReceipt)
+        let videoNodeId = try await TransferEngine.finalizePipelineReceipt(videoReceipt)
+        var posterNodeId: String? = nil
+        if let posterReceipt {
+            posterNodeId = try? await TransferEngine.finalizePipelineReceipt(posterReceipt)
+        }
+
+        if !photoNodeId.isEmpty && !videoNodeId.isEmpty {
+            let versions = try? await DriveAPI.versions(spaceId: spaceId, nodeId: photoNodeId)
+            if let versionId = versions?.first?.id {
+                try? await DriveAPI.pairLivePhoto(
+                    spaceId: spaceId,
+                    nodeId: photoNodeId,
+                    versionId: versionId,
+                    videoNodeId: videoNodeId,
+                    posterNodeId: posterNodeId
+                )
+            }
+        }
+    }
+
+    private nonisolated static func writeResourceStatic(_ resource: PHAssetResource, to dest: URL) async throws {
+        let reqOpts = PHAssetResourceRequestOptions()
+        reqOpts.isNetworkAccessAllowed = true
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: dest, options: reqOpts) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
     }
 
     public func requestNotificationPermission() async -> Bool {
@@ -679,5 +913,17 @@ public final class PhotoBackupEngine {
 
     private func saveLedger(_ set: Set<String>) {
         CloudlaneConfig.sharedDefaults.set(Array(set), forKey: currentLedgerKey())
+    }
+}
+
+private final class PhotoLibraryObserverBridge: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let onChange: @Sendable () -> Void
+
+    init(onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        onChange()
     }
 }

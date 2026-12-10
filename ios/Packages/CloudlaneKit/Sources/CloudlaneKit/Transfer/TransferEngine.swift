@@ -68,7 +68,7 @@ public final class TransferEngine {
     public static let shared = TransferEngine()
 
     public private(set) var tasks: [TransferTaskItem] = []
-    public var maxConcurrentTransfers: Int = 2
+    public var maxConcurrentTransfers: Int = 3
 
     private var runningJobs: [String: Task<Void, Never>] = [:]
 
@@ -118,6 +118,128 @@ public final class TransferEngine {
         scheduleNext(backupConflict: backupConflict)
         syncLiveActivity()
         return item
+    }
+
+    /// 三段式备份流水线专用：完成「哈希 → 建会话 → 后台托管分片上传」后立即返回收尾凭据，不阻塞等待服务端 /finalize 合并
+    public struct PipelineUploadReceipt: Sendable {
+        public let uploadId: String
+        public let sha256: String
+        public let backupConflict: String?
+        public let completedFileId: String?
+    }
+
+    public nonisolated static func uploadPartsForPipeline(
+        fileURL: URL,
+        spaceId: String,
+        parentId: String,
+        displayName: String,
+        backupConflict: String?,
+        wifiOnly: Bool
+    ) async throws -> PipelineUploadReceipt {
+        let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        let sha256 = try await Task.detached(priority: .utility) {
+            try StreamHasher.sha256Hex(of: fileURL)
+        }.value
+        try Task.checkCancellation()
+
+        let mime = CloudlaneFormatters.mimeType(for: fileURL)
+        var session = try await DriveAPI.createUploadSession(
+            spaceId: spaceId,
+            parentId: parentId,
+            name: displayName,
+            size: size,
+            mimeType: mime,
+            expectedSha256: sha256,
+            backupConflict: backupConflict
+        )
+
+        // 秒传或跳过直接完成，无需进传输与收尾池
+        if session.status == "COMPLETED" || session.status == "SKIPPED" {
+            return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: session.fileId ?? "")
+        }
+
+        var directSucceeded = false
+        if session.uploadMode == "DIRECT" {
+            var fallbackAllowed = true
+            do {
+                let direct = try await DriveAPI.directUploadInfo(uploadId: session.id)
+                fallbackAllowed = direct.fallbackAllowed ?? true
+                let partSize = max(1, session.chunkSize)
+                let partCount = max(1, session.chunkCount)
+                let uploaded = Set(direct.received ?? session.received ?? [])
+                let handle = try FileHandle(forReadingFrom: fileURL)
+                defer { try? handle.close() }
+
+                let sliceDir = FileManager.default.temporaryDirectory.appendingPathComponent("cloudlane-bg-parts", isDirectory: true)
+                try? FileManager.default.createDirectory(at: sliceDir, withIntermediateDirectories: true)
+
+                for index in 0..<partCount {
+                    try Task.checkCancellation()
+                    if uploaded.contains(index) { continue }
+                    let presigned = try await DriveAPI.presignedPartURL(uploadId: session.id, partIndex: index)
+                    guard let url = URL(string: presigned.uploadUrl), !presigned.uploadUrl.isEmpty else {
+                        throw CloudlaneError.networkError("上传地址无效")
+                    }
+                    try handle.seek(toOffset: UInt64(index) * UInt64(partSize))
+                    let chunk = try handle.read(upToCount: partSize) ?? Data()
+                    let sliceURL = sliceDir.appendingPathComponent("\(session.id)_\(index)_\(UUID().uuidString).part")
+                    try chunk.write(to: sliceURL, options: .atomic)
+                    try await BackgroundTransferCoordinator.shared.uploadPartFile(
+                        to: url,
+                        method: presigned.method ?? "PUT",
+                        headers: presigned.headers,
+                        fileURL: sliceURL,
+                        wifiOnly: wifiOnly
+                    )
+                }
+                directSucceeded = true
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if !fallbackAllowed { throw error }
+                session = try await DriveAPI.fallbackUpload(uploadId: session.id)
+            }
+        }
+
+        if !directSucceeded {
+            let chunkSize = max(1, session.chunkSize)
+            let chunkCount = max(1, session.chunkCount)
+            let received = Set(session.received ?? [])
+            let handle = try FileHandle(forReadingFrom: fileURL)
+            defer { try? handle.close() }
+            for index in 0..<chunkCount {
+                try Task.checkCancellation()
+                if received.contains(index) { continue }
+                try handle.seek(toOffset: UInt64(index) * UInt64(chunkSize))
+                let chunk = try handle.read(upToCount: chunkSize) ?? Data()
+                try await DriveAPI.uploadChunk(uploadId: session.id, index: index, data: chunk, filename: session.name)
+            }
+        }
+
+        return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: nil)
+    }
+
+    public nonisolated static func finalizePipelineReceipt(_ receipt: PipelineUploadReceipt) async throws -> String {
+        if let completed = receipt.completedFileId { return completed }
+        var session = try await DriveAPI.finalizeUpload(
+            uploadId: receipt.uploadId,
+            expectedSha256: receipt.sha256,
+            backupConflict: receipt.backupConflict
+        )
+        var attempts = 0
+        while session.status == "QUEUED" || session.status == "PROCESSING" {
+            try Task.checkCancellation()
+            attempts += 1
+            if attempts > 180 {
+                throw CloudlaneError.networkError("上传处理超时，请稍后重试")
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            session = try await DriveAPI.getUploadSession(uploadId: receipt.uploadId)
+        }
+        if session.status == "COMPLETED" || session.status == "SKIPPED" {
+            return session.fileId ?? ""
+        }
+        throw CloudlaneError.networkError(session.completionError ?? session.errorMessage ?? "上传失败")
     }
 
     /// 供相册备份/文档扫描等需要等待结果的调用方直接复用同一上传管线
@@ -360,13 +482,17 @@ public final class TransferEngine {
             }
             try handle.seek(toOffset: offset)
             let chunk = try handle.read(upToCount: partSize) ?? Data()
-            var req = URLRequest(url: url, timeoutInterval: 300)
-            req.httpMethod = presigned.method ?? "PUT"
-            presigned.headers?.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
-            let (_, resp) = try await URLSession.shared.upload(for: req, from: chunk)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw CloudlaneError.networkError("文件上传失败，请稍后重试")
-            }
+            let sliceDir = FileManager.default.temporaryDirectory.appendingPathComponent("cloudlane-bg-parts", isDirectory: true)
+            try? FileManager.default.createDirectory(at: sliceDir, withIntermediateDirectories: true)
+            let sliceURL = sliceDir.appendingPathComponent("\(session.id)_\(index)_\(UUID().uuidString).part")
+            try chunk.write(to: sliceURL, options: .atomic)
+            try await BackgroundTransferCoordinator.shared.uploadPartFile(
+                to: url,
+                method: presigned.method ?? "PUT",
+                headers: presigned.headers,
+                fileURL: sliceURL,
+                wifiOnly: false
+            )
             updateTask(taskId) {
                 $0.transferredBytes = min($0.totalBytes, Int64(offset) + Int64(chunk.count))
                 $0.statusDetail = "正在上传 \(Int($0.progress * 100))%"
