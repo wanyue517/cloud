@@ -1,8 +1,8 @@
 import Foundation
 
-/// 系统级后台托管传输协调器（URLSessionConfiguration.background）
-/// - 锁屏、切后台、甚至 App 被系统内存回收后仍由 nsurlsessiond 持续上传
-/// - 使用 uploadTask(with:fromFile:) 从磁盘流式发送，4K 大视频内存占用恒定 < 20MB
+/// 高速磁盘流式上传协调器
+/// - 前台使用高速 `URLSessionConfiguration.default` + `uploadTask(with:fromFile:)`，避免 `nsurlsessiond` 后台限速与 80–90% 卡顿，同时保持 < 20MB 内存占用
+/// - 真正处于后台任务时可按需切到 `URLSessionConfiguration.background` 托管传输
 public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelegate, URLSessionDelegate, @unchecked Sendable {
     public static let shared = BackgroundTransferCoordinator()
 
@@ -12,59 +12,54 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
     private var tempFiles: [Int: URL] = [:]
     private var backgroundCompletionHandler: (() -> Void)?
 
-    private lazy var wifiOnlySession: URLSession = makeSession(
-        identifier: CloudlaneConfig.backgroundSessionIdentifier + ".wifi",
-        allowsExpensive: false
-    )
+    /// 前台高速流式会话（不经 nsurlsessiond 限速，跑满上行带宽）
+    private lazy var foregroundFastSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 4
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 300
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
 
-    private lazy var anyNetworkSession: URLSession = makeSession(
-        identifier: CloudlaneConfig.backgroundSessionIdentifier + ".any",
-        allowsExpensive: true
-    )
+    /// 后台托管会话（仅用于真正切后台/BGTask 场景）
+    private lazy var backgroundSession: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: CloudlaneConfig.backgroundSessionIdentifier)
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 3600
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
 
     private override init() {
         super.init()
     }
 
-    private func makeSession(identifier: String, allowsExpensive: Bool) -> URLSession {
-        let config = URLSessionConfiguration.background(withIdentifier: identifier)
-        config.isDiscretionary = false
-        config.sessionSendsLaunchEvents = true
-        config.waitsForConnectivity = true
-        config.allowsExpensiveNetworkAccess = allowsExpensive
-        config.allowsConstrainedNetworkAccess = true
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 3600
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }
-
-    /// 供 AppDelegate 转发 `application(_:handleEventsForBackgroundURLSession:completionHandler:)`
     public func registerBackgroundCompletionHandler(_ handler: @escaping () -> Void, for identifier: String) {
         lock.lock()
         backgroundCompletionHandler = handler
         lock.unlock()
-        // 触发懒加载确保对应的 URLSession 实例已挂载 delegate
-        if identifier.hasSuffix(".wifi") {
-            _ = wifiOnlySession
-        } else {
-            _ = anyNetworkSession
-        }
+        _ = backgroundSession
     }
 
-    /// 从磁盘分片文件通过后台托管会话流式 PUT 上传（发送完毕自动清理临时分片文件，实时回调字节进度）
+    /// 从磁盘分片文件流式 PUT 上传（前台走高速直连，后台走系统托管，实时回调字节进度）
     public func uploadPartFile(
         to url: URL,
         method: String = "PUT",
         headers: [String: String]? = nil,
         fileURL: URL,
         wifiOnly: Bool = false,
+        useBackgroundSession: Bool = false,
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
-        var request = URLRequest(url: url, timeoutInterval: 300)
+        var request = URLRequest(url: url, timeoutInterval: 180)
         request.httpMethod = method
+        request.allowsExpensiveNetworkAccess = !wifiOnly
         headers?.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
 
-        let session = wifiOnly ? wifiOnlySession : anyNetworkSession
+        let session = useBackgroundSession ? backgroundSession : foregroundFastSession
         let task = session.uploadTask(with: request, fromFile: fileURL)
 
         try await withTaskCancellationHandler {

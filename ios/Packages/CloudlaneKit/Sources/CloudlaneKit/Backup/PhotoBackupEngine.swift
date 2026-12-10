@@ -76,6 +76,9 @@ public final class PhotoBackupEngine {
         didSet {
             persistConfig()
             refreshLedgerCounts()
+            if hasBootstrapped {
+                handleConfigChanged(oldValue: oldValue, newValue: config)
+            }
         }
     }
     public private(set) var isRunning = false
@@ -85,7 +88,7 @@ public final class PhotoBackupEngine {
     public private(set) var activeTasks: [BackupActiveTaskItem] = []
     public private(set) var batchCompleted: Int = 0
     public private(set) var batchTotal: Int = 0
-    public let maxConcurrentUploads: Int = 3
+    public let maxConcurrentUploads: Int = 2
     public private(set) var backedUpCount = 0
     public private(set) var skippedCount = 0
     public private(set) var albums: [PhotoAlbumSummary] = []
@@ -125,6 +128,33 @@ public final class PhotoBackupEngine {
         guard config.enabled, !isRunning else { return }
         guard checkBackupConditions().allowed else { return }
         startManualBackup()
+    }
+
+    /// 切换「开启相册自动备份」「仅 Wi-Fi」「仅充电」等开关时立即联动启停
+    private func handleConfigChanged(oldValue: PhotoBackupConfig, newValue: PhotoBackupConfig) {
+        let relevantChanged = oldValue.enabled != newValue.enabled
+            || oldValue.wifiOnly != newValue.wifiOnly
+            || oldValue.chargingOnly != newValue.chargingOnly
+            || oldValue.targetSpaceId != newValue.targetSpaceId
+            || oldValue.targetParentId != newValue.targetParentId
+            || oldValue.order != newValue.order
+            || oldValue.selectedAlbumIds != newValue.selectedAlbumIds
+        guard relevantChanged else { return }
+
+        if !newValue.enabled {
+            if isRunning { stopBackup() }
+            statusText = "已关闭自动备份"
+            return
+        }
+        let cond = checkBackupConditions()
+        if !cond.allowed {
+            if isRunning { stopBackup() }
+            statusText = cond.reason
+            return
+        }
+        if !isRunning {
+            startManualBackup()
+        }
     }
 
     private func registerPhotoObserverIfAuthorized() {
@@ -465,7 +495,7 @@ public final class PhotoBackupEngine {
             return true
         }
 
-        // 三段式并发流水线：3 路并发导出+后台托管直传，收尾 /finalize 异步解耦不阻塞下一张上传
+        // 严格 2 路并发（上传 + 收尾完整闭环，避免后端单线程合并堆积与出现 4-6 路虚高并发）
         let maxConcurrency = maxConcurrentUploads
         batchTotal = pendingQueue.count
         batchCompleted = 0
@@ -478,9 +508,8 @@ public final class PhotoBackupEngine {
         var failedInPass = 0
         var consecutiveFailures = 0
         var nextIndex = 0
-        var finalizeTasks: [Task<Bool, Never>] = []
 
-        await withTaskGroup(of: (key: String, name: String, receipt: TransferEngine.PipelineUploadReceipt?, isLiveDone: Bool, error: Error?).self) { group in
+        await withTaskGroup(of: (key: String, name: String, error: Error?).self) { group in
             @MainActor
             func updateActiveTask(id: String, name: String, progress: Double, phase: String) {
                 if let idx = activeTasks.firstIndex(where: { $0.id == id }) {
@@ -522,7 +551,6 @@ public final class PhotoBackupEngine {
                                 wifiOnly: wifiOnly,
                                 onProgress: progressCallback
                             )
-                            return (item.key, displayName, nil, true, nil)
                         } else {
                             let receipt = try await Self.uploadSingleAssetPipeline(
                                 asset: item.asset,
@@ -532,10 +560,12 @@ public final class PhotoBackupEngine {
                                 wifiOnly: wifiOnly,
                                 onProgress: progressCallback
                             )
-                            return (item.key, displayName, receipt, false, nil)
+                            progressCallback(0.96, "保存中")
+                            _ = try await TransferEngine.finalizePipelineReceipt(receipt)
                         }
+                        return (item.key, displayName, nil)
                     } catch {
-                        return (item.key, displayName, nil, false, error)
+                        return (item.key, displayName, error)
                     }
                 }
             }
@@ -545,8 +575,8 @@ public final class PhotoBackupEngine {
             }
 
             while let result = await group.next() {
+                removeActiveTask(id: result.key)
                 if let error = result.error {
-                    removeActiveTask(id: result.key)
                     if error is CancellationError { break }
                     failedInPass += 1
                     consecutiveFailures += 1
@@ -558,8 +588,7 @@ public final class PhotoBackupEngine {
                         statusText = "连续失败 3 项，已暂停：\(error.localizedDescription)"
                         break
                     }
-                } else if result.isLiveDone {
-                    removeActiveTask(id: result.key)
+                } else {
                     consecutiveFailures = 0
                     failureBackoff.removeValue(forKey: result.key)
                     ledger.insert(result.key)
@@ -569,34 +598,6 @@ public final class PhotoBackupEngine {
                     uploadedInPass += 1
                     batchCompleted += 1
                     activeTaskProgress = Double(batchCompleted) / Double(max(1, batchTotal))
-                } else if let receipt = result.receipt {
-                    consecutiveFailures = 0
-                    updateActiveTask(id: result.key, name: result.name, progress: 0.96, phase: "保存中")
-                    let key = result.key
-                    let fTask = Task { [weak self] () -> Bool in
-                        do {
-                            _ = try await TransferEngine.finalizePipelineReceipt(receipt)
-                            await MainActor.run {
-                                guard let self else { return }
-                                self.activeTasks.removeAll { $0.id == key }
-                                self.failureBackoff.removeValue(forKey: key)
-                                var current = self.loadLedger()
-                                current.insert(key)
-                                self.saveLedger(current)
-                                self.config.lastRunAt = Date()
-                                self.refreshLedgerCounts()
-                                self.batchCompleted += 1
-                                self.activeTaskProgress = Double(self.batchCompleted) / Double(max(1, self.batchTotal))
-                                self.statusText = "正在备份（\(max(1, self.activeTasks.count)) 路并发）· \(self.batchCompleted)/\(self.batchTotal)"
-                            }
-                            return true
-                        } catch {
-                            await MainActor.run { self?.activeTasks.removeAll { $0.id == key } }
-                            return false
-                        }
-                    }
-                    finalizeTasks.append(fTask)
-                    uploadedInPass += 1
                 }
 
                 statusText = "正在备份（\(max(1, activeTasks.count)) 路并发）· \(batchCompleted)/\(batchTotal)"
@@ -604,20 +605,13 @@ public final class PhotoBackupEngine {
             }
         }
 
-        // 等待所有异步收尾确认完毕
-        var finalizedOk = 0
-        for fTask in finalizeTasks {
-            if await fTask.value { finalizedOk += 1 } else { failedInPass += 1 }
-        }
-        let totalCompleted = max(finalizedOk, uploadedInPass - failedInPass)
-
         var parts: [String] = []
-        if totalCompleted > 0 { parts.append("完成 \(totalCompleted) 项") }
+        if uploadedInPass > 0 { parts.append("完成 \(uploadedInPass) 项") }
         if skippedInPass > 0 { parts.append("跳过 \(skippedInPass) 项") }
         if failedInPass > 0 { parts.append("失败 \(failedInPass) 项") }
         statusText = parts.isEmpty ? "已是最新，暂无待备份项" : "本次备份" + parts.joined(separator: " · ")
-        if config.notificationsEnabled && totalCompleted > 0 {
-            sendCompletionNotification(uploaded: totalCompleted)
+        if config.notificationsEnabled && uploadedInPass > 0 {
+            sendCompletionNotification(uploaded: uploadedInPass)
         }
         return failedInPass == 0
     }

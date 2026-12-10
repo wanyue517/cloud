@@ -689,7 +689,9 @@ struct FileBrowserView: View {
             .padding(.top, 6)
             .padding(.bottom, 24)
         }
-        .refreshable { await vm.reload(isRefresh: true) }
+        .refreshable {
+            await performSafeRefresh()
+        }
     }
 
     // MARK: - 网格视图（高占比 3 列正方形大图 + 一行省略文件名）
@@ -729,7 +731,25 @@ struct FileBrowserView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .refreshable { await vm.reload(isRefresh: true) }
+        .refreshable {
+            await performSafeRefresh()
+        }
+    }
+
+    /// 避免 SwiftUI ScrollView.refreshable 手势取消导致 UIRefreshControl 永远卡住旋转（含 10 秒超时兜底）
+    private func performSafeRefresh() async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await Task { @MainActor in
+                    await vm.reload(isRefresh: true)
+                }.value
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
     }
 
     // MARK: - 新建/上传底部面板（1:1 复刻 CreateActionSheet）
