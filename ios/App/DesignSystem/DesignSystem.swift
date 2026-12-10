@@ -15,6 +15,42 @@ public extension Color {
 }
 
 /// 挽月云盘 · 月光轻拟态设计 Token（1:1 对齐旧版 design-system.css）
+@MainActor
+@Observable
+final class ThemeStore {
+    static let shared = ThemeStore()
+
+    var colorMode: String {
+        didSet { UserDefaults.standard.set(colorMode, forKey: "cloudlane.theme.mode") }
+    }
+    var accentKey: String {
+        didSet { UserDefaults.standard.set(accentKey, forKey: "cloudlane.theme.accent") }
+    }
+
+    private init() {
+        self.colorMode = UserDefaults.standard.string(forKey: "cloudlane.theme.mode") ?? "system"
+        self.accentKey = UserDefaults.standard.string(forKey: "cloudlane.theme.accent") ?? "blue"
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch colorMode {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+
+    var accentColor: Color {
+        switch accentKey {
+        case "violet": return Color(hex: 0x7C3AED)
+        case "green": return Color(hex: 0x10B981)
+        case "rose": return Color(hex: 0xE11D48)
+        case "orange": return Color(hex: 0xF97316)
+        default: return Color(hex: 0x3B82F6)
+        }
+    }
+}
+
 enum MoonlightTheme {
     static let primary = Color(hex: 0x3B82F6)
     static let primaryDeep = Color(hex: 0x2563EB)

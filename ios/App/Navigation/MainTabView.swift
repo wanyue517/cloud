@@ -991,6 +991,9 @@ struct MeHubView: View {
                             .padding(.horizontal, 4)
                         MoonlightCard(cornerRadius: 20, padding: 0) {
                             VStack(spacing: 0) {
+                                NavigationLink { AppearanceSettingsView() } label: {
+                                    MoonlightMenuRow(title: "主题与外观", icon: "paintpalette.fill", iconColor: .purple)
+                                }
                                 NavigationLink { SecuritySettingsView() } label: {
                                     MoonlightMenuRow(title: "账户与安全", icon: "faceid", iconColor: .blue)
                                 }

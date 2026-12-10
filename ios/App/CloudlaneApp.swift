@@ -21,6 +21,8 @@ struct CloudlaneApp: App {
                     AppLockOverlayView()
                 }
             }
+            .tint(ThemeStore.shared.accentColor)
+            .preferredColorScheme(ThemeStore.shared.preferredColorScheme)
             .overlay(alignment: .top) {
                 ToastOverlayView()
                     .padding(.top, 8)

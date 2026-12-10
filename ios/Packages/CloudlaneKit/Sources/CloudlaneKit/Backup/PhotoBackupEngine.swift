@@ -4,6 +4,7 @@ import Network
 import Observation
 import Photos
 import UniformTypeIdentifiers
+import UserNotifications
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -418,7 +419,23 @@ public final class PhotoBackupEngine {
         if skippedInPass > 0 { parts.append("跳过 \(skippedInPass) 项") }
         if failedInPass > 0 { parts.append("失败 \(failedInPass) 项") }
         statusText = parts.isEmpty ? "已是最新，暂无待备份项" : "本次备份" + parts.joined(separator: " · ")
+        if config.notificationsEnabled && uploadedInPass > 0 {
+            sendCompletionNotification(uploaded: uploadedInPass)
+        }
         return failedInPass == 0
+    }
+
+    public func requestNotificationPermission() async -> Bool {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+
+    private func sendCompletionNotification(uploaded: Int) {
+        let content = UNMutableNotificationContent()
+        content.title = "挽月云盘"
+        content.body = "照片自动备份已完成，本次上传 \(uploaded) 项。"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "cloudlane.backup.\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
     }
 
     // MARK: - Selected Album Fetching (Honors order: NEWEST / OLDEST)

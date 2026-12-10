@@ -103,6 +103,21 @@ struct PhotoBackupSettingsView: View {
                 Toggle("仅 Wi-Fi 下备份", isOn: $engine.config.wifiOnly)
                 Toggle("仅充电时备份", isOn: $engine.config.chargingOnly)
                 Toggle("同时备份视频", isOn: $engine.config.includeVideos)
+                Toggle("备份相册地点信息", isOn: $engine.config.includeLocation)
+                Toggle("后台备份完成通知", isOn: Binding(
+                    get: { engine.config.notificationsEnabled },
+                    set: { enabled in
+                        if enabled {
+                            Task {
+                                let granted = await engine.requestNotificationPermission()
+                                engine.config.notificationsEnabled = granted
+                                if !granted { ToastCenter.shared.show("请在系统设置中开启通知权限", isError: true) }
+                            }
+                        } else {
+                            engine.config.notificationsEnabled = false
+                        }
+                    }
+                ))
                 Toggle("跳过云端已有同名文件", isOn: $engine.config.skipIfExistsInCloud)
             }
 
@@ -475,6 +490,7 @@ private struct VaultPasswordManageSheet: View {
 struct CacheSettingsView: View {
     @State private var stats = OfflineCacheStore.shared.computeStats()
     @State private var showClearOfflineConfirm = false
+    @AppStorage("cloudlane.cache.limitMB") private var cacheLimitMB = 1024
 
     var body: some View {
         Form {
@@ -483,6 +499,15 @@ struct CacheSettingsView: View {
                 LabeledContent("预览临时缓存", value: CloudlaneFormatters.formatBytes(stats.previewBytes))
                 LabeledContent("缩略图缓存", value: CloudlaneFormatters.formatBytes(stats.thumbnailBytes))
                 LabeledContent("合计", value: CloudlaneFormatters.formatBytes(stats.totalBytes))
+            }
+            Section("缓存上限") {
+                Picker("预览缓存上限", selection: $cacheLimitMB) {
+                    Text("500 MB").tag(500)
+                    Text("1 GB").tag(1024)
+                    Text("2 GB").tag(2048)
+                    Text("5 GB").tag(5120)
+                    Text("不限制").tag(0)
+                }
             }
             Section {
                 Button("清理预览与缩略图缓存") {
@@ -692,5 +717,61 @@ struct NetworkSettingsView: View {
             }
         }
         .navigationTitle("网络与流量")
+    }
+}
+
+// MARK: - Batch 3：主题与外观（浅/深/跟随系统 + 5 种强调色）
+
+struct AppearanceSettingsView: View {
+    private let accents: [(key: String, name: String, hex: UInt)] = [
+        ("blue", "海蓝", 0x3B82F6),
+        ("violet", "紫罗兰", 0x7C3AED),
+        ("green", "森林", 0x10B981),
+        ("rose", "玫瑰", 0xE11D48),
+        ("orange", "暖橙", 0xF97316)
+    ]
+
+    var body: some View {
+        @Bindable var theme = ThemeStore.shared
+        Form {
+            Section("颜色模式") {
+                Picker("模式", selection: $theme.colorMode) {
+                    Text("跟随系统").tag("system")
+                    Text("浅色").tag("light")
+                    Text("深色").tag("dark")
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section("主题强调色") {
+                HStack(spacing: 16) {
+                    ForEach(accents, id: \.key) { opt in
+                        Button {
+                            theme.accentKey = opt.key
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color(hex: opt.hex))
+                                        .frame(width: 38, height: 38)
+                                    if theme.accentKey == opt.key {
+                                        Image(systemName: "checkmark")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                Text(opt.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .navigationTitle("主题与外观")
     }
 }
