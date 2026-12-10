@@ -31,8 +31,13 @@ struct CloudlaneApp: App {
                 switch phase {
                 case .active:
                     showPrivacyBlur = false
+                    PhotoBackupEngine.shared.bootstrapIfNeeded()
                     Task { await APIClient.shared.keepSessionAliveIfNeeded() }
-                case .inactive, .background:
+                case .inactive:
+                    if SessionManager.shared.backgroundBlurEnabled && SessionManager.shared.authState == .authenticated {
+                        showPrivacyBlur = true
+                    }
+                case .background:
                     if SessionManager.shared.backgroundBlurEnabled && SessionManager.shared.authState == .authenticated {
                         showPrivacyBlur = true
                     }
@@ -40,6 +45,9 @@ struct CloudlaneApp: App {
                 @unknown default:
                     break
                 }
+            }
+            .task {
+                PhotoBackupEngine.shared.bootstrapIfNeeded()
             }
             .onContinueUserActivity(CSSearchableItemActionType) { _ in }
         }

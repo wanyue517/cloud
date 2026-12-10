@@ -84,8 +84,10 @@ public final class PhotoBackupEngine {
     private let configKey = "cloudlane.photoBackup.config.v2"
     private let legacyMigratedKey = "cloudlane.photoBackup.legacyMigrated.v2"
     private var runningTask: Task<Void, Never>?
-    private let pathMonitor = NWPathMonitor()
+    private var pathMonitor: NWPathMonitor?
     private let monitorQueue = DispatchQueue(label: "com.wanyue.cloudlane.backup.netmonitor")
+    private var hasBootstrapped = false
+    private var hasRegisteredBgTasks = false
 
     private init() {
         if let data = CloudlaneConfig.sharedDefaults.data(forKey: configKey),
@@ -94,13 +96,21 @@ public final class PhotoBackupEngine {
         } else {
             self.config = PhotoBackupConfig()
         }
+    }
+
+    /// 在首帧渲染完成后安全初始化网络监听与旧版备份账本迁移，避免在 App.init() 阶段触发竞争或 BGTask 异常
+    public func bootstrapIfNeeded() {
+        guard !hasBootstrapped else { return }
+        hasBootstrapped = true
         startNetworkMonitor()
         migrateLegacyBackupStateIfNeeded()
         refreshLedgerCounts()
     }
 
     private func startNetworkMonitor() {
-        pathMonitor.pathUpdateHandler = { [weak self] path in
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             Task { @MainActor in
@@ -108,7 +118,8 @@ public final class PhotoBackupEngine {
                 self?.isOnWiFi = wifi
             }
         }
-        pathMonitor.start(queue: monitorQueue)
+        monitor.start(queue: monitorQueue)
+        pathMonitor = monitor
     }
 
     public var isCharging: Bool {
@@ -156,24 +167,26 @@ public final class PhotoBackupEngine {
 
         if let rawConfig = UserDefaults.standard.data(forKey: "cloudlane.native.bgBackup.config.v1"),
            let legacy = try? JSONDecoder().decode(LegacyNativeBackupConfig.self, from: rawConfig) {
+            var updated = config
             if let spaceId = legacy.targetSpaceId, !spaceId.isEmpty {
-                config.targetSpaceId = spaceId
-                config.targetParentId = legacy.targetParentId ?? "0"
+                updated.targetSpaceId = spaceId
+                updated.targetParentId = legacy.targetParentId ?? "0"
             }
-            if let enabled = legacy.enabled { config.enabled = enabled }
-            if let wifiOnly = legacy.wifiOnly { config.wifiOnly = wifiOnly }
-            if let chargingOnly = legacy.chargingOnly { config.chargingOnly = chargingOnly }
-            if let includeLocation = legacy.includeLocation { config.includeLocation = includeLocation }
-            if let notifications = legacy.notificationsEnabled { config.notificationsEnabled = notifications }
+            if let enabled = legacy.enabled { updated.enabled = enabled }
+            if let wifiOnly = legacy.wifiOnly { updated.wifiOnly = wifiOnly }
+            if let chargingOnly = legacy.chargingOnly { updated.chargingOnly = chargingOnly }
+            if let includeLocation = legacy.includeLocation { updated.includeLocation = includeLocation }
+            if let notifications = legacy.notificationsEnabled { updated.notificationsEnabled = notifications }
             if let order = legacy.order, (order == "OLDEST" || order == "NEWEST") {
-                config.order = order
+                updated.order = order
             }
             if let policy = legacy.conflictPolicy, ["KEEP_BOTH", "SKIP", "REPLACE"].contains(policy) {
-                config.conflictPolicy = policy
+                updated.conflictPolicy = policy
             }
             if let albums = legacy.albums, !albums.isEmpty {
-                config.selectedAlbumIds = albums
+                updated.selectedAlbumIds = albums
             }
+            config = updated
             if ServerConfigStore.shared.serverBaseURL == nil,
                let origin = legacy.serverOrigin, !origin.isEmpty {
                 _ = try? ServerConfigStore.shared.save(rawURL: origin)
@@ -224,6 +237,8 @@ public final class PhotoBackupEngine {
     // MARK: - Background Tasks & Albums
 
     public func registerBackgroundTasks() {
+        guard !hasRegisteredBgTasks else { return }
+        hasRegisteredBgTasks = true
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupProcessingTaskId, using: nil) { task in
             guard let processing = task as? BGProcessingTask else { return }
             Task { @MainActor in
@@ -625,9 +640,6 @@ public final class PhotoBackupEngine {
     private func persistConfig() {
         if let data = try? JSONEncoder().encode(config) {
             CloudlaneConfig.sharedDefaults.set(data, forKey: configKey)
-        }
-        if config.enabled {
-            scheduleNextBackgroundRun()
         }
     }
 
