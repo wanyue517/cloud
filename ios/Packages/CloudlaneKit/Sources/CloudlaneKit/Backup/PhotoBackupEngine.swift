@@ -35,6 +35,13 @@ public struct PhotoAlbumSummary: Identifiable, Sendable, Hashable {
     public let count: Int
 }
 
+public struct BackupActiveTaskItem: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public var progress: Double
+    public var phaseText: String
+}
+
 private struct LegacyNativeBackupConfig: Decodable {
     let enabled: Bool?
     let serverOrigin: String?
@@ -75,6 +82,10 @@ public final class PhotoBackupEngine {
     public private(set) var statusText = "未启动"
     public private(set) var activeTaskName = ""
     public private(set) var activeTaskProgress: Double = 0
+    public private(set) var activeTasks: [BackupActiveTaskItem] = []
+    public private(set) var batchCompleted: Int = 0
+    public private(set) var batchTotal: Int = 0
+    public let maxConcurrentUploads: Int = 3
     public private(set) var backedUpCount = 0
     public private(set) var skippedCount = 0
     public private(set) var albums: [PhotoAlbumSummary] = []
@@ -408,11 +419,15 @@ public final class PhotoBackupEngine {
         }
 
         isRunning = true
+        batchCompleted = 0
+        batchTotal = 0
+        activeTasks = []
         statusText = "正在扫描相册…"
         defer {
             isRunning = false
             activeTaskName = ""
             activeTaskProgress = 0
+            activeTasks = []
         }
 
         var ledger = loadLedger()
@@ -451,7 +466,9 @@ public final class PhotoBackupEngine {
         }
 
         // 三段式并发流水线：3 路并发导出+后台托管直传，收尾 /finalize 异步解耦不阻塞下一张上传
-        let maxConcurrency = 3
+        let maxConcurrency = maxConcurrentUploads
+        batchTotal = pendingQueue.count
+        batchCompleted = 0
         let targetSpaceId = config.targetSpaceId
         let targetParentId = config.targetParentId
         let conflictPolicy = config.conflictPolicy
@@ -465,37 +482,60 @@ public final class PhotoBackupEngine {
 
         await withTaskGroup(of: (key: String, name: String, receipt: TransferEngine.PipelineUploadReceipt?, isLiveDone: Bool, error: Error?).self) { group in
             @MainActor
+            func updateActiveTask(id: String, name: String, progress: Double, phase: String) {
+                if let idx = activeTasks.firstIndex(where: { $0.id == id }) {
+                    activeTasks[idx].progress = progress
+                    activeTasks[idx].phaseText = phase
+                } else {
+                    activeTasks.append(BackupActiveTaskItem(id: id, name: name, progress: progress, phaseText: phase))
+                }
+            }
+
+            @MainActor
+            func removeActiveTask(id: String) {
+                activeTasks.removeAll { $0.id == id }
+            }
+
+            @MainActor
             func enqueueNext() {
                 guard nextIndex < pendingQueue.count, consecutiveFailures < 3, !Task.isCancelled else { return }
                 guard checkBackupConditions().allowed else { return }
                 let item = pendingQueue[nextIndex]
                 nextIndex += 1
-                activeTaskName = item.name.isEmpty ? "正在上传…" : item.name
-                activeTaskProgress = Double(uploadedInPass + 1) / Double(max(1, pendingQueue.count))
-                statusText = "正在并发备份 · 已完成 \(uploadedInPass)/\(pendingQueue.count)"
+                let displayName = item.name.isEmpty ? "相册项目" : item.name
+                activeTaskName = displayName
+                updateActiveTask(id: item.key, name: displayName, progress: 0.04, phase: "读取中")
+                statusText = "正在备份（\(activeTasks.count) 路并发）· \(batchCompleted)/\(batchTotal)"
 
                 group.addTask {
+                    let progressCallback: @Sendable (Double, String) -> Void = { p, phase in
+                        Task { @MainActor in
+                            updateActiveTask(id: item.key, name: displayName, progress: p, phase: phase)
+                        }
+                    }
                     do {
                         if item.asset.mediaSubtypes.contains(.photoLive) {
                             try await Self.uploadLivePhotoPipeline(
                                 asset: item.asset,
                                 spaceId: targetSpaceId,
                                 parentId: targetParentId,
-                                wifiOnly: wifiOnly
+                                wifiOnly: wifiOnly,
+                                onProgress: progressCallback
                             )
-                            return (item.key, item.name, nil, true, nil)
+                            return (item.key, displayName, nil, true, nil)
                         } else {
                             let receipt = try await Self.uploadSingleAssetPipeline(
                                 asset: item.asset,
                                 spaceId: targetSpaceId,
                                 parentId: targetParentId,
                                 conflictPolicy: conflictPolicy,
-                                wifiOnly: wifiOnly
+                                wifiOnly: wifiOnly,
+                                onProgress: progressCallback
                             )
-                            return (item.key, item.name, receipt, false, nil)
+                            return (item.key, displayName, receipt, false, nil)
                         }
                     } catch {
-                        return (item.key, item.name, nil, false, error)
+                        return (item.key, displayName, nil, false, error)
                     }
                 }
             }
@@ -506,6 +546,7 @@ public final class PhotoBackupEngine {
 
             while let result = await group.next() {
                 if let error = result.error {
+                    removeActiveTask(id: result.key)
                     if error is CancellationError { break }
                     failedInPass += 1
                     consecutiveFailures += 1
@@ -518,6 +559,7 @@ public final class PhotoBackupEngine {
                         break
                     }
                 } else if result.isLiveDone {
+                    removeActiveTask(id: result.key)
                     consecutiveFailures = 0
                     failureBackoff.removeValue(forKey: result.key)
                     ledger.insert(result.key)
@@ -525,24 +567,31 @@ public final class PhotoBackupEngine {
                     config.lastRunAt = Date()
                     refreshLedgerCounts()
                     uploadedInPass += 1
+                    batchCompleted += 1
+                    activeTaskProgress = Double(batchCompleted) / Double(max(1, batchTotal))
                 } else if let receipt = result.receipt {
                     consecutiveFailures = 0
-                    // Stage 3 解耦收尾：立即投递下一张上传，同时后台异步完成 /finalize 与入账
+                    updateActiveTask(id: result.key, name: result.name, progress: 0.96, phase: "保存中")
                     let key = result.key
                     let fTask = Task { [weak self] () -> Bool in
                         do {
                             _ = try await TransferEngine.finalizePipelineReceipt(receipt)
                             await MainActor.run {
                                 guard let self else { return }
+                                self.activeTasks.removeAll { $0.id == key }
                                 self.failureBackoff.removeValue(forKey: key)
                                 var current = self.loadLedger()
                                 current.insert(key)
                                 self.saveLedger(current)
                                 self.config.lastRunAt = Date()
                                 self.refreshLedgerCounts()
+                                self.batchCompleted += 1
+                                self.activeTaskProgress = Double(self.batchCompleted) / Double(max(1, self.batchTotal))
+                                self.statusText = "正在备份（\(max(1, self.activeTasks.count)) 路并发）· \(self.batchCompleted)/\(self.batchTotal)"
                             }
                             return true
                         } catch {
+                            await MainActor.run { self?.activeTasks.removeAll { $0.id == key } }
                             return false
                         }
                     }
@@ -550,7 +599,7 @@ public final class PhotoBackupEngine {
                     uploadedInPass += 1
                 }
 
-                statusText = "正在并发备份 · 已处理 \(uploadedInPass)/\(pendingQueue.count)"
+                statusText = "正在备份（\(max(1, activeTasks.count)) 路并发）· \(batchCompleted)/\(batchTotal)"
                 enqueueNext()
             }
         }
@@ -580,7 +629,8 @@ public final class PhotoBackupEngine {
         spaceId: String,
         parentId: String,
         conflictPolicy: String,
-        wifiOnly: Bool
+        wifiOnly: Bool,
+        onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> TransferEngine.PipelineUploadReceipt {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let resource = resources.first(where: {
@@ -602,7 +652,8 @@ public final class PhotoBackupEngine {
             parentId: parentId,
             displayName: (resource.originalFilename as NSString).lastPathComponent,
             backupConflict: conflictPolicy,
-            wifiOnly: wifiOnly
+            wifiOnly: wifiOnly,
+            onProgress: onProgress
         )
     }
 
@@ -610,12 +661,13 @@ public final class PhotoBackupEngine {
         asset: PHAsset,
         spaceId: String,
         parentId: String,
-        wifiOnly: Bool
+        wifiOnly: Bool,
+        onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let photoRes = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
               let videoRes = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
-            let receipt = try await uploadSingleAssetPipeline(asset: asset, spaceId: spaceId, parentId: parentId, conflictPolicy: "KEEP_BOTH", wifiOnly: wifiOnly)
+            let receipt = try await uploadSingleAssetPipeline(asset: asset, spaceId: spaceId, parentId: parentId, conflictPolicy: "KEEP_BOTH", wifiOnly: wifiOnly, onProgress: onProgress)
             _ = try await TransferEngine.finalizePipelineReceipt(receipt)
             return
         }
@@ -630,16 +682,17 @@ public final class PhotoBackupEngine {
         let videoURL = workDir.appendingPathComponent("\(stem).mov")
         let posterURL = workDir.appendingPathComponent("\(stem)_poster.jpg")
 
+        onProgress?(0.06, "读取实况")
         try await writeResourceStatic(photoRes, to: photoURL)
         try await writeResourceStatic(videoRes, to: videoURL)
         try? LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
 
         let photoReceipt = try await TransferEngine.uploadPartsForPipeline(
             fileURL: photoURL, spaceId: spaceId, parentId: parentId, displayName: photoName, backupConflict: "LIVE", wifiOnly: wifiOnly
-        )
+        ) { p, _ in onProgress?(0.10 + p * 0.40, "\(Int((0.10 + p * 0.40) * 100))%") }
         let videoReceipt = try await TransferEngine.uploadPartsForPipeline(
             fileURL: videoURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem).mov", backupConflict: "LIVE", wifiOnly: wifiOnly
-        )
+        ) { p, _ in onProgress?(0.50 + p * 0.35, "\(Int((0.50 + p * 0.35) * 100))%") }
         var posterReceipt: TransferEngine.PipelineUploadReceipt?
         if FileManager.default.fileExists(atPath: posterURL.path) {
             posterReceipt = try? await TransferEngine.uploadPartsForPipeline(
@@ -647,6 +700,7 @@ public final class PhotoBackupEngine {
             )
         }
 
+        onProgress?(0.92, "关联实况")
         let photoNodeId = try await TransferEngine.finalizePipelineReceipt(photoReceipt)
         let videoNodeId = try await TransferEngine.finalizePipelineReceipt(videoReceipt)
         var posterNodeId: String? = nil

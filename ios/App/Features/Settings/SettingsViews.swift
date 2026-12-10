@@ -82,13 +82,38 @@ struct PhotoBackupSettingsView: View {
                     Text("已备份 \(engine.backedUpCount) 项" + (engine.skippedCount > 0 ? " · 跳过 \(engine.skippedCount)" : ""))
                         .font(.caption.weight(.medium))
                 }
-                if engine.isRunning && !engine.activeTaskName.isEmpty {
+                if engine.isRunning && engine.batchTotal > 0 {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(engine.activeTaskName)
-                            .font(.caption)
-                            .lineLimit(1)
-                        ProgressView(value: engine.activeTaskProgress)
+                        HStack {
+                            Text("本批进度")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(engine.batchCompleted) / \(engine.batchTotal)")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                        }
+                        ProgressView(value: Double(engine.batchCompleted), total: Double(max(1, engine.batchTotal)))
                     }
+                }
+                if !engine.activeTasks.isEmpty {
+                    VStack(spacing: 10) {
+                        ForEach(engine.activeTasks) { task in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(task.name)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(task.phaseText)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                ProgressView(value: min(1.0, max(0.02, task.progress)))
+                                    .tint(.blue)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             } header: {
                 Text("自动备份")

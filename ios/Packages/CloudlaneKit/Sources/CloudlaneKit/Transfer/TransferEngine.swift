@@ -134,13 +134,16 @@ public final class TransferEngine {
         parentId: String,
         displayName: String,
         backupConflict: String?,
-        wifiOnly: Bool
+        wifiOnly: Bool,
+        onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> PipelineUploadReceipt {
         let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        onProgress?(0.08, "准备中")
         let sha256 = try await Task.detached(priority: .utility) {
             try StreamHasher.sha256Hex(of: fileURL)
         }.value
         try Task.checkCancellation()
+        onProgress?(0.15, "准备中")
 
         let mime = CloudlaneFormatters.mimeType(for: fileURL)
         var session = try await DriveAPI.createUploadSession(
@@ -155,6 +158,7 @@ public final class TransferEngine {
 
         // 秒传或跳过直接完成，无需进传输与收尾池
         if session.status == "COMPLETED" || session.status == "SKIPPED" {
+            onProgress?(1.0, "已完成")
             return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: session.fileId ?? "")
         }
 
@@ -175,7 +179,11 @@ public final class TransferEngine {
 
                 for index in 0..<partCount {
                     try Task.checkCancellation()
-                    if uploaded.contains(index) { continue }
+                    if uploaded.contains(index) {
+                        let ratio = 0.15 + 0.78 * (Double(index + 1) / Double(partCount))
+                        onProgress?(ratio, "\(Int(ratio * 100))%")
+                        continue
+                    }
                     let presigned = try await DriveAPI.presignedPartURL(uploadId: session.id, partIndex: index)
                     guard let url = URL(string: presigned.uploadUrl), !presigned.uploadUrl.isEmpty else {
                         throw CloudlaneError.networkError("上传地址无效")
@@ -190,7 +198,11 @@ public final class TransferEngine {
                         headers: presigned.headers,
                         fileURL: sliceURL,
                         wifiOnly: wifiOnly
-                    )
+                    ) { sent, expected in
+                        let partFrac = expected > 0 ? min(1.0, Double(sent) / Double(expected)) : 0
+                        let overall = 0.15 + 0.78 * ((Double(index) + partFrac) / Double(partCount))
+                        onProgress?(overall, "\(Int(overall * 100))%")
+                    }
                 }
                 directSucceeded = true
             } catch is CancellationError {
@@ -213,9 +225,12 @@ public final class TransferEngine {
                 try handle.seek(toOffset: UInt64(index) * UInt64(chunkSize))
                 let chunk = try handle.read(upToCount: chunkSize) ?? Data()
                 try await DriveAPI.uploadChunk(uploadId: session.id, index: index, data: chunk, filename: session.name)
+                let overall = 0.15 + 0.78 * (Double(index + 1) / Double(chunkCount))
+                onProgress?(overall, "\(Int(overall * 100))%")
             }
         }
 
+        onProgress?(0.95, "处理中")
         return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: nil)
     }
 

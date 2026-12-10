@@ -8,6 +8,7 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
 
     private let lock = NSLock()
     private var continuations: [Int: CheckedContinuation<Void, Error>] = [:]
+    private var progressHandlers: [Int: @Sendable (Int64, Int64) -> Void] = [:]
     private var tempFiles: [Int: URL] = [:]
     private var backgroundCompletionHandler: (() -> Void)?
 
@@ -50,13 +51,14 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
         }
     }
 
-    /// 从磁盘分片文件通过后台托管会话流式 PUT 上传（发送完毕自动清理临时分片文件）
+    /// 从磁盘分片文件通过后台托管会话流式 PUT 上传（发送完毕自动清理临时分片文件，实时回调字节进度）
     public func uploadPartFile(
         to url: URL,
         method: String = "PUT",
         headers: [String: String]? = nil,
         fileURL: URL,
-        wifiOnly: Bool = false
+        wifiOnly: Bool = false,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         var request = URLRequest(url: url, timeoutInterval: 300)
         request.httpMethod = method
@@ -69,6 +71,9 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
                 continuations[task.taskIdentifier] = continuation
+                if let onProgress {
+                    progressHandlers[task.taskIdentifier] = onProgress
+                }
                 tempFiles[task.taskIdentifier] = fileURL
                 lock.unlock()
                 task.resume()
@@ -80,9 +85,23 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
 
     // MARK: - URLSessionTaskDelegate
 
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        lock.lock()
+        let handler = progressHandlers[task.taskIdentifier]
+        lock.unlock()
+        handler?(totalBytesSent, totalBytesExpectedToSend)
+    }
+
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         let continuation = continuations.removeValue(forKey: task.taskIdentifier)
+        progressHandlers.removeValue(forKey: task.taskIdentifier)
         let tempFile = tempFiles.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
 
