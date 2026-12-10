@@ -109,11 +109,19 @@ final class FileBrowserViewModel {
         }
         errorMessage = nil
         defer { isLoading = false }
+
+        // 先并行/异步刷新分类统计与面包屑，不阻塞主列表下拉刷新完成
         if case .directory(let spaceId, let parentId, _) = source {
-            async let statsTask = try? DriveAPI.directoryStats(spaceId: spaceId, parentId: parentId, hidden: showHidden)
-            async let ancTask: [DriveNode] = parentId == "0" ? [] : ((try? await DriveAPI.ancestors(spaceId: spaceId, nodeId: parentId)) ?? [])
-            if let s = await statsTask { stats = s }
-            ancestors = await ancTask
+            Task {
+                if let s = try? await DriveAPI.directoryStats(spaceId: spaceId, parentId: parentId, hidden: self.showHidden) {
+                    self.stats = s
+                }
+                if parentId == "0" {
+                    self.ancestors = []
+                } else if let anc = try? await DriveAPI.ancestors(spaceId: spaceId, nodeId: parentId) {
+                    self.ancestors = anc
+                }
+            }
         }
         await fetch(page: 1, append: false)
     }
@@ -593,20 +601,20 @@ struct FileBrowserView: View {
         .refreshable { await vm.reload(isRefresh: true) }
     }
 
-    // MARK: - 网格视图（1:1 复刻 m-file-grid 无底框清爽 3 列）
+    // MARK: - 网格视图（高占比 3 列正方形大图 + 一行省略文件名）
 
     private var gridContent: some View {
-        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
         return ScrollView {
-            LazyVGrid(columns: columns, spacing: 18) {
+            LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(vm.nodes) { node in
                     let selected = vm.selectedIds.contains(node.id)
                     Button {
                         if vm.isSelecting { vm.toggleSelection(node.id) } else { handleTap(node) }
                     } label: {
-                        VStack(spacing: 6) {
+                        VStack(spacing: 5) {
                             ZStack(alignment: .topLeading) {
-                                NodeThumbnailView(node: node, size: 88)
+                                NodeGridSquareThumb(node: node)
                                 if vm.isSelecting {
                                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                         .foregroundStyle(selected ? MoonlightTheme.primary : .white)
@@ -616,8 +624,9 @@ struct FileBrowserView: View {
                             Text(node.name)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(MoonlightTheme.foreground(scheme))
-                                .lineLimit(2)
-                                .multilineTextAlignment(.center)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .center)
                         }
                     }
                     .buttonStyle(.plain)
@@ -625,7 +634,7 @@ struct FileBrowserView: View {
                     .onAppear { Task { await vm.loadMoreIfNeeded(currentItem: node) } }
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 24)
         }

@@ -353,6 +353,65 @@ struct NodeThumbnailView: View {
     }
 }
 
+/// 网格模式自适应满宽 1:1 大图缩略图（占满列宽，视觉占比最大化）
+struct NodeGridSquareThumb: View {
+    let node: DriveNode
+    @State private var image: UIImage?
+
+    private var category: FileCategory { FileCategory.detect(node: node) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = geo.size.width
+            ZStack {
+                if node.isFolder {
+                    Image(node.hasContent == false ? "FolderEmpty" : "FolderFilled")
+                        .resizable()
+                        .scaledToFit()
+                        .padding(10)
+                } else if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: side, height: side)
+                        .clipped()
+                } else {
+                    let colors = MoonlightTheme.iconGradient(for: category, isLivePhoto: node.livePhoto)
+                    LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .overlay {
+                            VStack(spacing: 4) {
+                                Image(systemName: node.livePhoto ? "livephoto" : category.systemImage)
+                                    .font(.system(size: side * 0.34, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                if !node.fileExtension.isEmpty {
+                                    Text(node.fileExtension.uppercased().prefix(4))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.92))
+                                }
+                            }
+                        }
+                }
+                if node.livePhoto && image != nil {
+                    Image(systemName: "livephoto")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(5)
+                }
+            }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .task(id: "\(node.id)_\(node.currentVersionId ?? "")") {
+            guard !node.isFolder && (category == .image || category == .video) else { return }
+            image = await ThumbnailPipeline.shared.thumbnail(for: node, width: 320)
+        }
+    }
+}
+
 /// 空状态视图（带旧版 MoonlightCloud 插画）
 struct EmptyStateView: View {
     @Environment(\.colorScheme) private var scheme

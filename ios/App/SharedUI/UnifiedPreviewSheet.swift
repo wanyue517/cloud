@@ -1,3 +1,4 @@
+import AVFoundation
 import CloudlaneKit
 import Photos
 import QuickLook
@@ -393,16 +394,18 @@ struct QuickLookEditableView: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Native Video Player Wrapper
+// MARK: - Native Video Player Wrapper (先展示视频封面 -> 绑定 AVPlayer 自动起播)
 
 struct NativeVideoPreviewContainer: View {
     let node: DriveNode
     @State private var streamURL: URL?
+    @State private var coverThumb: UIImage?
     @State private var resumePos: Double = 0
     @State private var errorMessage: String?
 
     var body: some View {
-        Group {
+        ZStack {
+            Color.black.ignoresSafeArea()
             if let streamURL {
                 VideoPlayerRepresentable(title: node.name, url: streamURL, mimeType: node.mimeType, resumePos: resumePos) { pos in
                     if pos > 2 {
@@ -412,26 +415,41 @@ struct NativeVideoPreviewContainer: View {
             } else if let errorMessage {
                 EmptyStateView(icon: "film", title: "视频无法播放", subtitle: errorMessage)
             } else {
-                ProgressView("加载中…")
+                ZStack {
+                    if let coverThumb {
+                        Image(uiImage: coverThumb)
+                            .resizable()
+                            .scaledToFit()
+                            .opacity(0.65)
+                    }
+                    ProgressView()
+                        .tint(.white)
+                }
             }
         }
         .task {
+            coverThumb = await ThumbnailPipeline.shared.thumbnail(for: node, width: 480)
             if let local = OfflineCacheStore.shared.existingFileURL(for: node, versionId: node.currentVersionId) {
                 streamURL = local
                 return
             }
             do {
-                async let ticketTask = DriveAPI.streamTicket(spaceId: node.spaceId, nodeId: node.id, versionId: node.currentVersionId, assetType: "ORIGINAL")
                 async let progressTask = DriveAPI.getProgress(spaceId: node.spaceId, nodeId: node.id)
-                let (ticket, progress) = try await (ticketTask, progressTask)
-                resumePos = progress?.positionValue ?? 0
-                guard let resolved = ServerConfigStore.shared.resolveAssetURL(ticket.streamUrl) else {
-                    errorMessage = "无法播放该视频"
-                    return
+                var resolvedURL: URL?
+                for assetType in ["ORIGINAL", "VIDEO_MP4", "VIDEO_HLS"] {
+                    if let ticket = try? await DriveAPI.streamTicket(spaceId: node.spaceId, nodeId: node.id, versionId: node.currentVersionId, assetType: assetType),
+                       let url = ServerConfigStore.shared.resolveAssetURL(ticket.streamUrl) {
+                        resolvedURL = url
+                        break
+                    }
                 }
-                streamURL = resolved
-            } catch {
-                errorMessage = error.localizedDescription
+                let progress = await progressTask
+                resumePos = progress?.positionValue ?? 0
+                if let resolvedURL {
+                    streamURL = resolvedURL
+                } else {
+                    errorMessage = "无法播放该视频"
+                }
             }
         }
     }
@@ -448,11 +466,18 @@ struct VideoPlayerRepresentable: UIViewControllerRepresentable {
         let vc = CloudlaneVideoPlayerController()
         vc.videoTitle = title
         vc.previewSource = (url, mimeType)
+        vc.originalSource = (url, mimeType)
         vc.resumePromptPosition = resumePos
+        let item = CloudlaneVideoPlayerController.makePlayerItem(url: url, mimeType: mimeType, initialBuffer: 2.0)
+        let player = AVPlayer(playerItem: item)
+        vc.attachPlayer(player)
         vc.onFinish = { info in
             if let pos = info["position"] as? Double {
                 onFinish(pos)
             }
+        }
+        DispatchQueue.main.async {
+            vc.beginInitialPlayback()
         }
         return vc
     }

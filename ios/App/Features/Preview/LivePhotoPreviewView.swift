@@ -3,34 +3,81 @@ import Photos
 import PhotosUI
 import SwiftUI
 
-/// 原生实况照片播放器（基于系统 PHLivePhotoView，支持长按 3D 触感播放 + 无损回存系统相册为实况）
+/// 原生实况照片播放器
+/// - 0ms 缩略图占位 -> 快速高清封面图 -> 后台拉取 photo + .mov 组装系统 PHLivePhotoView（长按播放实况 + 无损回存相册）
 struct LivePhotoPreviewView: View {
     let node: DriveNode
 
+    @State private var coverImage: UIImage?
     @State private var livePhoto: PHLivePhoto?
     @State private var composedPair: (photoURL: URL, videoURL: URL)?
-    @State private var loading = true
+    @State private var loadingLive = true
+    @State private var liveFailed = false
     @State private var saving = false
-    @State private var errorMessage: String?
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+
             if let livePhoto {
                 NativePHLivePhotoRepresentable(livePhoto: livePhoto)
                     .ignoresSafeArea(edges: .bottom)
+            } else if let coverImage {
+                Image(uiImage: coverImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView()
+                    .tint(.white)
+            }
 
-                HStack(spacing: 16) {
-                    Label("长按画面播放实况", systemImage: "livephoto")
+            HStack(spacing: 12) {
+                if livePhoto != nil {
+                    Label("长按播放实况", systemImage: "livephoto")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                        .foregroundStyle(.white)
+                } else if loadingLive {
+                    HStack(spacing: 6) {
+                        ProgressView().tint(.white).controlSize(.small)
+                        Text("加载实况…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                } else if liveFailed {
                     Button {
-                        Task { await saveToSystemPhotos() }
+                        Task { await loadLiveComponents() }
+                    } label: {
+                        Label("重试实况", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                    }
+                }
+
+                Spacer()
+
+                if composedPair != nil {
+                    Button {
+                        Task { await saveLivePhotoToSystemPhotos() }
                     } label: {
                         if saving {
-                            ProgressView().controlSize(.small)
+                            ProgressView().tint(.white).controlSize(.small)
                         } else {
-                            Label("存为系统实况", systemImage: "square.and.arrow.down")
+                            Label("保存实况", systemImage: "square.and.arrow.down")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(saving)
+                } else if let coverImage {
+                    Button {
+                        Task { await saveStillToSystemPhotos(coverImage) }
+                    } label: {
+                        if saving {
+                            ProgressView().tint(.white).controlSize(.small)
+                        } else {
+                            Label("保存图片", systemImage: "square.and.arrow.down")
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -38,38 +85,74 @@ struct LivePhotoPreviewView: View {
                     .controlSize(.small)
                     .disabled(saving)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding()
-            } else if loading {
-                ProgressView("加载中…")
-            } else {
-                EmptyStateView(icon: "livephoto.slash", title: "实况加载失败", subtitle: errorMessage ?? "请稍后重试")
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding()
         }
-        .task { await loadLivePhoto() }
+        .task {
+            await loadCoverFirst()
+            await loadLiveComponents()
+        }
     }
 
-    private func loadLivePhoto() async {
-        loading = true
-        defer { loading = false }
+    private func loadCoverFirst() async {
+        if coverImage == nil, let thumb = await ThumbnailPipeline.shared.thumbnail(for: node, width: 480) {
+            coverImage = thumb
+        }
+        let query: [String: String?] = ["versionId": node.currentVersionId]
+        for path in [
+            "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/live-photo/screen",
+            "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/live-photo/image"
+        ] {
+            if let (data, _) = try? await APIClient.shared.downloadData(path, options: APIRequestOptions(query: query, timeout: 45)),
+               let img = UIImage(data: data) {
+                coverImage = img
+                return
+            }
+        }
+    }
+
+    private func loadLiveComponents() async {
+        loadingLive = true
+        liveFailed = false
+        defer { loadingLive = false }
+
         do {
-            let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("cloudlane-live-preview-\(node.id)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+            let workDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cloudlane-live-preview-\(node.id)-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 
-            async let photoTemp = DriveAPI.downloadLivePhotoPart(spaceId: node.spaceId, nodeId: node.id, kind: "photo", versionId: node.currentVersionId)
-            async let videoTemp = DriveAPI.downloadLivePhotoPart(spaceId: node.spaceId, nodeId: node.id, kind: "video", versionId: node.currentVersionId)
-            let (rawPhoto, rawVideo) = try await (photoTemp, videoTemp)
+            let query: [String: String?] = ["versionId": node.currentVersionId]
+            async let photoDataTask = APIClient.shared.downloadData(
+                "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/live-photo/parts/photo",
+                options: APIRequestOptions(query: query, timeout: 120)
+            )
+            async let videoDataTask = APIClient.shared.downloadData(
+                "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/live-photo/parts/video",
+                options: APIRequestOptions(query: query, timeout: 120)
+            )
+            let ((photoData, _), (videoData, _)) = try await (photoDataTask, videoDataTask)
 
-            let composed = try await LivePhotoComposer.compose(photo: rawPhoto, video: rawVideo, directory: workDir)
+            // 必须落盘为带正确扩展名的本地文件，AVURLAsset 才能识别 .mov 视频容器
+            let rawPhotoURL = workDir.appendingPathComponent("raw_photo.heic")
+            let rawVideoURL = workDir.appendingPathComponent("raw_video.mov")
+            try photoData.write(to: rawPhotoURL, options: .atomic)
+            try videoData.write(to: rawVideoURL, options: .atomic)
+
+            if coverImage == nil, let img = UIImage(data: photoData) {
+                coverImage = img
+            }
+
+            let composed = try await LivePhotoComposer.compose(photo: rawPhotoURL, video: rawVideoURL, directory: workDir)
             composedPair = composed
 
             let loaded: PHLivePhoto? = await withCheckedContinuation { continuation in
                 var resumed = false
                 PHLivePhoto.request(
                     withResourceFileURLs: [composed.photoURL, composed.videoURL],
-                    placeholderImage: nil,
+                    placeholderImage: coverImage,
                     targetSize: CGSize(width: 2048, height: 2048),
                     contentMode: .aspectFit
                 ) { photo, info in
@@ -83,14 +166,14 @@ struct LivePhotoPreviewView: View {
             if let loaded {
                 livePhoto = loaded
             } else {
-                errorMessage = "系统实况视图解析失败"
+                liveFailed = true
             }
         } catch {
-            errorMessage = error.localizedDescription
+            liveFailed = true
         }
     }
 
-    private func saveToSystemPhotos() async {
+    private func saveLivePhotoToSystemPhotos() async {
         guard let pair = composedPair else { return }
         saving = true
         defer { saving = false }
@@ -100,7 +183,20 @@ struct LivePhotoPreviewView: View {
                 request.addResource(with: .photo, fileURL: pair.photoURL, options: nil)
                 request.addResource(with: .pairedVideo, fileURL: pair.videoURL, options: nil)
             }
-            ToastCenter.shared.show("已无损保存为系统实况照片")
+            ToastCenter.shared.show("已保存到相册")
+        } catch {
+            ToastCenter.shared.show("保存失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func saveStillToSystemPhotos(_ image: UIImage) async {
+        saving = true
+        defer { saving = false }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            }
+            ToastCenter.shared.show("已保存到相册")
         } catch {
             ToastCenter.shared.show("保存失败：\(error.localizedDescription)", isError: true)
         }
