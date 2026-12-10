@@ -12,6 +12,9 @@ struct PhotosTimelineView: View {
     @State private var loading = false
     @State private var loadingMore = false
     @State private var previewNode: DriveNode?
+    @State private var isSelecting = false
+    @State private var selectedIds: Set<String> = []
+    @State private var showBatchDeleteConfirm = false
 
     private var grouped: [(String, [MediaTimelineItem])] {
         let dict = Dictionary(grouping: items, by: \.dateGroup)
@@ -26,91 +29,138 @@ struct PhotosTimelineView: View {
             } else if items.isEmpty {
                 EmptyStateView(icon: "photo.on.rectangle", title: "云端相册为空", subtitle: "开启照片备份或上传照片即可按时间线浏览")
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
-                        ForEach(grouped, id: \.0) { groupTitle, groupItems in
-                            Section {
-                                let cols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
-                                LazyVGrid(columns: cols, spacing: 4) {
-                                    ForEach(groupItems) { item in
-                                        Button {
-                                            previewNode = item.toDriveNode()
-                                        } label: {
-                                            ZStack(alignment: .bottomTrailing) {
-                                                NodeGridSquareThumb(node: item.toDriveNode())
-                                                if item.mediaType == "VIDEO", let dur = item.durationSeconds {
-                                                    Text(CloudlaneFormatters.formatDuration(dur))
-                                                        .font(.caption2.bold())
-                                                        .foregroundStyle(.white)
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 2)
-                                                        .background(.black.opacity(0.6), in: Capsule())
-                                                        .padding(5)
+                VStack(spacing: 0) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
+                            ForEach(grouped, id: \.0) { groupTitle, groupItems in
+                                Section {
+                                    let cols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
+                                    LazyVGrid(columns: cols, spacing: 4) {
+                                        ForEach(groupItems) { item in
+                                            let selected = selectedIds.contains(item.id)
+                                            Button {
+                                                if isSelecting {
+                                                    if selected { selectedIds.remove(item.id) } else { selectedIds.insert(item.id) }
+                                                } else {
+                                                    previewNode = item.toDriveNode()
+                                                }
+                                            } label: {
+                                                ZStack(alignment: .bottomTrailing) {
+                                                    NodeGridSquareThumb(node: item.toDriveNode())
+                                                    if isSelecting {
+                                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                                            .font(.title3)
+                                                            .foregroundStyle(selected ? MoonlightTheme.primary : .white)
+                                                            .shadow(radius: 2)
+                                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                                            .padding(6)
+                                                    }
+                                                    if item.mediaType == "VIDEO", let dur = item.durationSeconds {
+                                                        Text(CloudlaneFormatters.formatDuration(dur))
+                                                            .font(.caption2.bold())
+                                                            .foregroundStyle(.white)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 2)
+                                                            .background(.black.opacity(0.6), in: Capsule())
+                                                            .padding(5)
+                                                    }
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                            .onAppear {
+                                                if item.id == items.last?.id {
+                                                    Task { await loadMore() }
                                                 }
                                             }
                                         }
-                                        .buttonStyle(.plain)
-                                        .onAppear {
-                                            if item.id == items.last?.id {
-                                                Task { await loadMore() }
-                                            }
-                                        }
                                     }
+                                } header: {
+                                    HStack {
+                                        Text(groupTitle.isEmpty ? "未知日期" : groupTitle)
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text("\(groupItems.count) 项")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(.ultraThinMaterial)
                                 }
-                            } header: {
-                                HStack {
-                                    Text(groupTitle.isEmpty ? "未知日期" : groupTitle)
-                                        .font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Text("\(groupItems.count) 项")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(.ultraThinMaterial)
+                            }
+
+                            if loadingMore {
+                                HStack { Spacer(); ProgressView(); Spacer() }.padding()
+                            } else if !hasMore && total > 0 {
+                                Text("共 \(total) 项")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
                             }
                         }
-
-                        if loadingMore {
-                            HStack { Spacer(); ProgressView(); Spacer() }.padding()
-                        } else if !hasMore && total > 0 {
-                            Text("共 \(total) 项")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                        }
+                        .padding(.horizontal, 4)
+                        .padding(.bottom, 24)
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 24)
+                    .refreshable { await reload() }
+
+                    if isSelecting {
+                        HStack {
+                            Button(selectedIds.count == items.count ? "取消全选" : "全选") {
+                                if selectedIds.count == items.count { selectedIds.removeAll() }
+                                else { selectedIds = Set(items.map(\.id)) }
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                showBatchDeleteConfirm = true
+                            } label: {
+                                Label("删除 (\(selectedIds.count))", systemImage: "trash")
+                            }
+                            .disabled(selectedIds.isEmpty)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .background(.ultraThinMaterial)
+                    }
                 }
-                .refreshable { await reload() }
             }
         }
-        .navigationTitle("云端相册")
+        .navigationTitle(isSelecting ? "已选 \(selectedIds.count) 项" : "云端相册")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    sortBy = (sortBy == "TAKEN") ? "UPLOADED" : "TAKEN"
-                    UserDefaults.standard.set(sortBy, forKey: "cloudlane.photos.sortBy")
-                    Task { await reload() }
-                } label: {
-                    Text(sortBy == "TAKEN" ? "按拍摄" : "按上传")
-                        .font(.caption.weight(.medium))
-                }
-
-                Menu {
-                    Picker("筛选", selection: $filter) {
-                        Text("全部").tag("ALL")
-                        Text("照片").tag("IMAGE")
-                        Text("视频").tag("VIDEO")
+                if !items.isEmpty {
+                    Button(isSelecting ? "完成" : "选择") {
+                        isSelecting.toggle()
+                        if !isSelecting { selectedIds.removeAll() }
                     }
-                    .onChange(of: filter) { _, _ in Task { await reload() } }
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
+                if !isSelecting {
+                    Button {
+                        sortBy = (sortBy == "TAKEN") ? "UPLOADED" : "TAKEN"
+                        UserDefaults.standard.set(sortBy, forKey: "cloudlane.photos.sortBy")
+                        Task { await reload() }
+                    } label: {
+                        Text(sortBy == "TAKEN" ? "按拍摄" : "按上传")
+                            .font(.caption.weight(.medium))
+                    }
+
+                    Menu {
+                        Picker("筛选", selection: $filter) {
+                            Text("全部").tag("ALL")
+                            Text("照片").tag("IMAGE")
+                            Text("视频").tag("VIDEO")
+                        }
+                        .onChange(of: filter) { _, _ in Task { await reload() } }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
                 }
             }
+        }
+        .confirmationDialog("确定将选中的 \(selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm, titleVisibility: .visible) {
+            Button("移入回收站", role: .destructive) { Task { await deleteSelected() } }
+            Button("取消", role: .cancel) {}
         }
         .sheet(item: $previewNode) { node in
             UnifiedPreviewSheet(node: node, siblings: items.map { $0.toDriveNode() })
@@ -141,5 +191,16 @@ struct PhotosTimelineView: View {
             total = res.total
             hasMore = res.hasMore
         }
+    }
+
+    private func deleteSelected() async {
+        let groupedBySpace = Dictionary(grouping: items.filter { selectedIds.contains($0.id) }, by: \.spaceId)
+        for (spaceId, spaceItems) in groupedBySpace {
+            _ = try? await DriveAPI.executeBatch(spaceId: spaceId, action: "DELETE", nodeIds: spaceItems.map(\.id))
+        }
+        ToastCenter.shared.show("已移入回收站 \(selectedIds.count) 项")
+        selectedIds.removeAll()
+        isSelecting = false
+        await reload()
     }
 }

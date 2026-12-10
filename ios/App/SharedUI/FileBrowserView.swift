@@ -314,14 +314,34 @@ struct FileBrowserView: View {
         }
         .toolbar(embeddedSpaceTitle != nil ? .hidden : .visible, for: .navigationBar)
         .toolbar {
-            if case .trash(let spaceId) = vm.source, !vm.nodes.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("清空回收站", role: .destructive) {
-                        showEmptyTrashConfirm = true
+            if embeddedSpaceTitle == nil {
+                if vm.isSelecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("取消") { vm.exitSelection() }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(vm.selectedIds.count == vm.nodes.count ? "取消全选" : "全选") {
+                            vm.toggleSelectAll()
+                        }
+                    }
+                } else {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if !vm.nodes.isEmpty && !vm.source.isTrash {
+                            Button { vm.isSelecting = true } label: {
+                                Image(systemName: "checklist")
+                            }
+                        }
+                        if case .trash = vm.source, !vm.nodes.isEmpty {
+                            Button("清空回收站", role: .destructive) {
+                                showEmptyTrashConfirm = true
+                            }
+                        }
                     }
                 }
             }
         }
+        .navigationBarBackButtonHidden(embeddedSpaceTitle == nil && vm.isSelecting)
+        .navigationTitle(embeddedSpaceTitle == nil ? (vm.isSelecting ? "已选 \(vm.selectedIds.count) 项" : vm.source.title) : "")
         .confirmationDialog("确定清空回收站？所有项目将无法恢复。", isPresented: $showEmptyTrashConfirm, titleVisibility: .visible) {
             Button("清空回收站", role: .destructive) {
                 if case .trash(let spaceId) = vm.source {
@@ -355,7 +375,6 @@ struct FileBrowserView: View {
                 }
             }
         }
-        .navigationTitle(embeddedSpaceTitle == nil ? vm.source.title : "")
         .modifier(ConditionalSearchableModifier(enabled: embeddedSpaceTitle == nil, text: $vm.searchText) {
             Task { await vm.reload() }
         })
