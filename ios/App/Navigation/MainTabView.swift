@@ -461,7 +461,7 @@ struct FilesTabRootView: View {
     }
 }
 
-// MARK: - 私密空间门禁与内容视图（支持私密空间 + 隐藏项目双视图）
+// MARK: - B1-3：私密空间完整流程（首次设密 / 锁定倒计时 / 登录密码重置 / 423回锁 / 新建私密空间 / 隐藏项操作菜单）
 
 struct PrivateVaultGateView: View {
     enum VaultTab: String, CaseIterable {
@@ -471,7 +471,9 @@ struct PrivateVaultGateView: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var unlocked = false
+    @State private var vaultStatus: VaultPasswordStatus?
     @State private var password = ""
+    @State private var setupConfirm = ""
     @State private var loading = false
     @State private var activeTab: VaultTab = .spaces
     @State private var overview: PrivateOverview?
@@ -479,6 +481,12 @@ struct PrivateVaultGateView: View {
     @State private var openSpace: Space?
     @State private var openFolder: DriveNode?
     @State private var previewNode: DriveNode?
+    @State private var actions = NodeActionCoordinator()
+    @State private var showCreatePrivateSpace = false
+    @State private var newPrivateSpaceName = ""
+    @State private var showResetSheet = false
+    @State private var resetLoginPwd = ""
+    @State private var resetNewVaultPwd = ""
 
     var body: some View {
         if unlocked {
@@ -502,7 +510,9 @@ struct PrivateVaultGateView: View {
                                 case .spaces:
                                     let spaces = overview?.spaces ?? []
                                     if spaces.isEmpty {
-                                        EmptyStateView(icon: "lock.shield", title: "暂无私密空间", subtitle: "可在空间设置中将空间设为私密")
+                                        EmptyStateView(icon: "lock.shield", title: "暂无私密空间", subtitle: "点击右上角 + 创建一个独立的私密空间", actionTitle: "新建私密空间") {
+                                            showCreatePrivateSpace = true
+                                        }
                                     } else {
                                         ForEach(spaces) { space in
                                             Button { openSpace = space } label: {
@@ -553,6 +563,18 @@ struct PrivateVaultGateView: View {
                                                                 .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                                                         }
                                                         Spacer()
+                                                        Menu {
+                                                            Button { Task { await actions.toggleHidden(node) } } label: { Label("取消隐藏", systemImage: "eye") }
+                                                            Button { actions.beginRename(node) } label: { Label("重命名", systemImage: "pencil") }
+                                                            Button { actions.beginMove(node) } label: { Label("移动到...", systemImage: "folder") }
+                                                            Button { actions.detailNode = node } label: { Label("详情", systemImage: "info.circle") }
+                                                            Divider()
+                                                            Button(role: .destructive) { actions.confirmingTrashNode = node } label: { Label("移入回收站", systemImage: "trash") }
+                                                        } label: {
+                                                            Image(systemName: "ellipsis")
+                                                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                                .frame(width: 36, height: 36)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -578,9 +600,24 @@ struct PrivateVaultGateView: View {
             .sheet(item: $previewNode) { node in
                 UnifiedPreviewSheet(node: node, onMutated: { Task { await loadOverview() } })
             }
+            .nodeActionSheets(coordinator: actions)
+            .alert("新建私密空间", isPresented: $showCreatePrivateSpace) {
+                TextField("私密空间名称", text: $newPrivateSpaceName)
+                Button("取消", role: .cancel) { newPrivateSpaceName = "" }
+                Button("创建") {
+                    let name = newPrivateSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    newPrivateSpaceName = ""
+                    guard !name.isEmpty else { return }
+                    Task {
+                        _ = try? await DriveAPI.createSpace(name: name, kind: .private)
+                        await loadOverview()
+                    }
+                }
+            }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("立即锁定") {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showCreatePrivateSpace = true } label: { Image(systemName: "plus") }
+                    Button("锁定") {
                         Task {
                             await DriveAPI.lockVault()
                             overview = nil
@@ -589,7 +626,10 @@ struct PrivateVaultGateView: View {
                     }
                 }
             }
-            .task { await loadOverview() }
+            .task {
+                actions.onMutated = { Task { await loadOverview() } }
+                await loadOverview()
+            }
         } else {
             ZStack {
                 MoonlightPageBackground()
@@ -597,52 +637,119 @@ struct PrivateVaultGateView: View {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 56))
                         .foregroundStyle(.indigo)
-                    Text("私密空间已锁定")
-                        .font(.title2.bold())
-                        .foregroundStyle(MoonlightTheme.foreground(scheme))
-                    Text("输入私密密码或使用面容 ID 解锁访问")
-                        .font(.caption)
-                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
 
-                    MoonlightCard(cornerRadius: 24, padding: 20) {
-                        VStack(spacing: 14) {
-                            SecureField("请输入私密空间密码", text: $password)
-                                .padding(.horizontal, 14)
-                                .frame(height: 50)
-                                .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16))
-                            Button {
-                                Task { await unlockWithPassword() }
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    if loading { ProgressView().tint(.white) }
-                                    else { Text("密码解锁").fontWeight(.semibold).foregroundStyle(.white) }
-                                    Spacer()
-                                }
-                                .frame(height: 48)
-                                .background(MoonlightTheme.fabGradient, in: RoundedRectangle(cornerRadius: 16))
-                            }
-                            .disabled(password.isEmpty || loading)
-
-                            if BiometricAuth.checkAvailability().isAvailable {
+                    if vaultStatus?.configured == false {
+                        Text("设置私密空间密码")
+                            .font(.title2.bold())
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                        Text("首次使用需设置独立私密密码（至少 6 位）")
+                            .font(.caption)
+                            .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                        MoonlightCard(cornerRadius: 24, padding: 20) {
+                            VStack(spacing: 14) {
+                                SecureField("设置私密密码（至少 6 位）", text: $password)
+                                    .padding(.horizontal, 14).frame(height: 50)
+                                    .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16))
+                                SecureField("再次确认私密密码", text: $setupConfirm)
+                                    .padding(.horizontal, 14).frame(height: 50)
+                                    .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16))
                                 Button {
-                                    Task { await unlockWithBiometric() }
+                                    Task { await setupPassword() }
                                 } label: {
-                                    Label("使用 \(BiometricAuth.checkAvailability().label) 解锁", systemImage: "faceid")
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 44)
+                                    HStack {
+                                        Spacer()
+                                        if loading { ProgressView().tint(.white) }
+                                        else { Text("完成设置并进入").fontWeight(.semibold).foregroundStyle(.white) }
+                                        Spacer()
+                                    }
+                                    .frame(height: 48)
+                                    .background(MoonlightTheme.fabGradient, in: RoundedRectangle(cornerRadius: 16))
                                 }
-                                .buttonStyle(.bordered)
+                                .disabled(loading || password.count < 6 || password != setupConfirm)
                             }
                         }
+                        .padding(.horizontal, 20)
+                    } else {
+                        Text("私密空间已锁定")
+                            .font(.title2.bold())
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                        if vaultStatus?.locked == true {
+                            Text("密码错误次数过多，请稍后再试或使用登录密码重置")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("输入私密密码或使用面容 ID 解锁访问")
+                                .font(.caption)
+                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                        }
+
+                        MoonlightCard(cornerRadius: 24, padding: 20) {
+                            VStack(spacing: 14) {
+                                SecureField("请输入私密空间密码", text: $password)
+                                    .padding(.horizontal, 14).frame(height: 50)
+                                    .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16))
+                                Button {
+                                    Task { await unlockWithPassword() }
+                                } label: {
+                                    HStack {
+                                        Spacer()
+                                        if loading { ProgressView().tint(.white) }
+                                        else { Text("密码解锁").fontWeight(.semibold).foregroundStyle(.white) }
+                                        Spacer()
+                                    }
+                                    .frame(height: 48)
+                                    .background(MoonlightTheme.fabGradient, in: RoundedRectangle(cornerRadius: 16))
+                                }
+                                .disabled(password.isEmpty || loading || vaultStatus?.locked == true)
+
+                                if BiometricAuth.checkAvailability().isAvailable && KeychainStore.shared.string(for: .vaultBiometricCredential) != nil {
+                                    Button {
+                                        Task { await unlockWithBiometric() }
+                                    } label: {
+                                        Label("使用 \(BiometricAuth.checkAvailability().label) 解锁", systemImage: "faceid")
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 44)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+
+                                Button("忘记密码？使用登录密码重置") {
+                                    showResetSheet = true
+                                }
+                                .font(.caption)
+                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                            }
+                        }
+                        .padding(.horizontal, 20)
                     }
-                    .padding(.horizontal, 20)
                 }
             }
             .navigationTitle("私密空间")
+            .alert("重置私密空间密码", isPresented: $showResetSheet) {
+                SecureField("账号登录密码", text: $resetLoginPwd)
+                SecureField("新的私密密码（至少 6 位）", text: $resetNewVaultPwd)
+                Button("取消", role: .cancel) { resetLoginPwd = ""; resetNewVaultPwd = "" }
+                Button("确认重置") {
+                    let loginPwd = resetLoginPwd
+                    let newPwd = resetNewVaultPwd
+                    resetLoginPwd = ""; resetNewVaultPwd = ""
+                    Task {
+                        do {
+                            vaultStatus = try await DriveAPI.resetVaultPassword(loginPassword: loginPwd, newPassword: newPwd)
+                            ToastCenter.shared.show("私密密码已重置，请使用新密码解锁")
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                        }
+                    }
+                }
+            }
             .task {
                 unlocked = await TokenCoordinator.shared.hasActiveVaultToken()
-                if unlocked { await loadOverview() }
+                if unlocked {
+                    await loadOverview()
+                } else {
+                    vaultStatus = try? await DriveAPI.vaultPasswordStatus()
+                }
             }
         }
     }
@@ -656,6 +763,30 @@ struct PrivateVaultGateView: View {
             if res.spaces.isEmpty && !res.items.isEmpty {
                 activeTab = .hidden
             }
+        } catch let err as CloudlaneError {
+            if case .privateSpaceLocked = err {
+                await TokenCoordinator.shared.clearPrivateTokens()
+                overview = nil
+                unlocked = false
+                ToastCenter.shared.show("私密会话已过期，请重新解锁", isError: true)
+            } else {
+                ToastCenter.shared.show(err.localizedDescription, isError: true)
+            }
+        } catch {
+            ToastCenter.shared.show(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func setupPassword() async {
+        loading = true
+        defer { loading = false }
+        do {
+            vaultStatus = try await DriveAPI.setupVaultPassword(password)
+            _ = try await DriveAPI.unlockVault(password: password, idleMinutes: SessionManager.shared.vaultIdleMinutes)
+            password = ""
+            setupConfirm = ""
+            unlocked = true
+            await loadOverview()
         } catch {
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
@@ -670,6 +801,7 @@ struct PrivateVaultGateView: View {
             unlocked = true
             await loadOverview()
         } catch {
+            vaultStatus = try? await DriveAPI.vaultPasswordStatus()
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
     }

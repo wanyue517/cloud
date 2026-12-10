@@ -1,7 +1,8 @@
 import CloudlaneKit
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// 1:1 复刻旧版 views/shared/index.vue（月光卡片 + 3段分段控制器 + 待处理邀请 + 链接管理）
+/// B1-4：共享中心（与我共享可点击浏览 / 我共享的可撤销 / 分享链接可查看二维码复制与确认停用）
 struct SharedCenterView: View {
     enum Tab: String, CaseIterable {
         case received = "与我共享"
@@ -17,11 +18,16 @@ struct SharedCenterView: View {
     @State private var invitations: [InvitationItem] = []
     @State private var loading = false
 
+    @State private var openReceivedFolder: ResourceShareItem?
+    @State private var previewReceivedFile: DriveNode?
+    @State private var revokingShare: ResourceShareItem?
+    @State private var disablingLink: ShareLinkItem?
+    @State private var inspectingLink: ShareLinkItem?
+
     var body: some View {
         ZStack {
             MoonlightPageBackground()
             VStack(spacing: 0) {
-                // 顶部大标题 + 分段切换
                 VStack(alignment: .leading, spacing: 14) {
                     Text("共享")
                         .font(.system(size: 28, weight: .bold))
@@ -40,7 +46,6 @@ struct SharedCenterView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 12) {
-                            // 待处理协作邀请卡片（置顶显示）
                             let pending = invitations.filter { $0.status == "PENDING" || $0.status.isEmpty }
                             if !pending.isEmpty {
                                 ForEach(pending) { inv in
@@ -83,47 +88,67 @@ struct SharedCenterView: View {
                                 if received.isEmpty {
                                     EmptyStateView(icon: "person.2", title: "暂无与我共享", subtitle: "他人向你共享的文件或文件夹会显示在这里")
                                 } else {
-                                    ForEach(received) { item in shareRowCard(item: item, isSent: false) }
+                                    ForEach(received) { item in
+                                        Button {
+                                            if item.nodeType == "FOLDER" {
+                                                openReceivedFolder = item
+                                            } else {
+                                                previewReceivedFile = DriveNode(
+                                                    id: item.nodeId,
+                                                    spaceId: item.spaceId,
+                                                    name: item.nodeName,
+                                                    nodeType: .file,
+                                                    spaceName: item.spaceName
+                                                )
+                                            }
+                                        } label: {
+                                            shareRowCard(item: item, isSent: false)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                             case .sent:
                                 if sent.isEmpty {
                                     EmptyStateView(icon: "paperplane", title: "暂无我共享的", subtitle: "你在文件菜单中共享给其他成员的资源会显示在这里")
                                 } else {
-                                    ForEach(sent) { item in shareRowCard(item: item, isSent: true) }
+                                    ForEach(sent) { item in
+                                        shareRowCard(item: item, isSent: true)
+                                    }
                                 }
                             case .links:
                                 if links.isEmpty {
                                     EmptyStateView(icon: "link", title: "暂无公开分享链接", subtitle: "在任意文件菜单中选择「公开分享」即可生成链接")
                                 } else {
                                     ForEach(links) { link in
-                                        MoonlightCard(cornerRadius: 20, padding: 16) {
-                                            HStack(spacing: 12) {
-                                                Image(systemName: "link.circle.fill")
-                                                    .font(.title2)
-                                                    .foregroundStyle(.blue)
-                                                VStack(alignment: .leading, spacing: 4) {
-                                                    Text(link.nodeName)
-                                                        .font(.system(size: 15, weight: .semibold))
-                                                        .foregroundStyle(MoonlightTheme.foreground(scheme))
-                                                        .lineLimit(1)
-                                                    Text("浏览 \(link.viewCount) · 下载 \(link.downloadCount) · \(link.disabledAt != nil ? "已停用" : "生效中")")
-                                                        .font(.caption)
-                                                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
-                                                }
-                                                Spacer()
-                                                if link.disabledAt == nil {
-                                                    Button("停用", role: .destructive) {
-                                                        Task {
-                                                            try? await ShareAPI.disableShareLink(id: link.id)
-                                                            ToastCenter.shared.show("已停用分享链接")
-                                                            await reload()
-                                                        }
+                                        Button {
+                                            inspectingLink = link
+                                        } label: {
+                                            MoonlightCard(cornerRadius: 20, padding: 16) {
+                                                HStack(spacing: 12) {
+                                                    Image(systemName: "link.circle.fill")
+                                                        .font(.title2)
+                                                        .foregroundStyle(link.disabledAt != nil ? .gray : .blue)
+                                                    VStack(alignment: .leading, spacing: 4) {
+                                                        Text(link.nodeName)
+                                                            .font(.system(size: 15, weight: .semibold))
+                                                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                                            .lineLimit(1)
+                                                        Text("浏览 \(link.viewCount) · 下载 \(link.downloadCount) · \(link.disabledAt != nil ? "已停用" : "生效中")")
+                                                            .font(.caption)
+                                                            .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                                                     }
-                                                    .buttonStyle(.bordered)
-                                                    .controlSize(.small)
+                                                    Spacer()
+                                                    if link.disabledAt == nil {
+                                                        Button("停用", role: .destructive) {
+                                                            disablingLink = link
+                                                        }
+                                                        .buttonStyle(.bordered)
+                                                        .controlSize(.small)
+                                                    }
                                                 }
                                             }
                                         }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
@@ -136,6 +161,45 @@ struct SharedCenterView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(item: $openReceivedFolder) { item in
+            FileBrowserView(source: .directory(spaceId: item.spaceId, parentId: item.nodeId, title: item.nodeName))
+        }
+        .sheet(item: $previewReceivedFile) { node in
+            UnifiedPreviewSheet(node: node)
+        }
+        .sheet(item: $inspectingLink) { link in
+            RecoverShareLinkSheet(link: link)
+        }
+        .confirmationDialog("确定撤销对该成员的共享权限？", isPresented: Binding(
+            get: { revokingShare != nil },
+            set: { if !$0 { revokingShare = nil } }
+        ), titleVisibility: .visible) {
+            Button("确认撤销", role: .destructive) {
+                guard let target = revokingShare else { return }
+                revokingShare = nil
+                Task {
+                    try? await ShareAPI.revokeResourceShare(id: target.id)
+                    ToastCenter.shared.show("已撤销共享")
+                    await reload()
+                }
+            }
+            Button("取消", role: .cancel) { revokingShare = nil }
+        }
+        .confirmationDialog("停用后该公开链接将立即失效，确定停用？", isPresented: Binding(
+            get: { disablingLink != nil },
+            set: { if !$0 { disablingLink = nil } }
+        ), titleVisibility: .visible) {
+            Button("停用链接", role: .destructive) {
+                guard let target = disablingLink else { return }
+                disablingLink = nil
+                Task {
+                    try? await ShareAPI.disableShareLink(id: target.id)
+                    ToastCenter.shared.show("已停用分享链接")
+                    await reload()
+                }
+            }
+            Button("取消", role: .cancel) { disablingLink = nil }
+        }
         .task { await reload() }
     }
 
@@ -156,6 +220,17 @@ struct SharedCenterView: View {
                         .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                 }
                 Spacer()
+                if isSent {
+                    Button("撤销", role: .destructive) {
+                        revokingShare = item
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                }
             }
         }
     }
@@ -174,6 +249,77 @@ struct SharedCenterView: View {
     }
 }
 
+/// 恢复分享链接与原生二维码弹窗
+private struct RecoverShareLinkSheet: View {
+    let link: ShareLinkItem
+    @Environment(\.dismiss) private var dismiss
+    @State private var fullURL = ""
+    @State private var loading = true
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                if loading {
+                    ProgressView("加载中…")
+                } else if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.secondary)
+                } else {
+                    if let qr = generateQRCode(from: fullURL) {
+                        Image(uiImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 190, height: 190)
+                            .padding(12)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    Text(fullURL)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                        .padding(.horizontal)
+                    HStack(spacing: 12) {
+                        Button("复制链接") {
+                            UIPasteboard.general.string = fullURL
+                            ToastCenter.shared.show("已复制链接")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        ShareLink(item: fullURL) {
+                            Label("系统分享", systemImage: "square.and.arrow.up")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .padding()
+            .navigationTitle(link.nodeName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .task {
+                do {
+                    let recovered = try await ShareAPI.recoverShareLink(id: link.id)
+                    let path = recovered.urlPath.isEmpty ? "/m/s/\(recovered.token)" : recovered.urlPath
+                    fullURL = ServerConfigStore.shared.resolveAssetURL(path)?.absoluteString ?? path
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+                loading = false
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func generateQRCode(from string: String) -> UIImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(string.utf8)
+        guard let output = filter.outputImage,
+              let cg = context.createCGImage(output, from: output.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
 /// 站内消息中心（月光卡片 + SSE 实时推送）
 struct MessagesInboxView: View {
     @Environment(\.colorScheme) private var scheme
@@ -185,7 +331,7 @@ struct MessagesInboxView: View {
         ZStack {
             MoonlightPageBackground()
             if loading && messages.isEmpty {
-                ProgressView("加载消息中...")
+                ProgressView("加载中…")
             } else if messages.isEmpty {
                 EmptyStateView(icon: "bell", title: "暂无消息", subtitle: "共享邀请、系统通知与传输事件会实时推送到这里")
             } else {
@@ -229,10 +375,12 @@ struct MessagesInboxView: View {
         .navigationTitle("消息中心")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("全部已读") {
-                    Task {
-                        try? await ShareAPI.markAllMessagesRead()
-                        await reload()
+                if messages.contains(where: { !$0.read }) {
+                    Button("全部已读") {
+                        Task {
+                            try? await ShareAPI.markAllMessagesRead()
+                            await reload()
+                        }
                     }
                 }
             }

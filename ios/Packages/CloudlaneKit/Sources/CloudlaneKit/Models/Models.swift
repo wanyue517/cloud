@@ -697,10 +697,11 @@ public struct MediaTimelineItem: Decodable, Sendable, Identifiable, Hashable {
     public let durationSeconds: Double?
     public let currentVersionId: String?
     public let revision: Int
+    public let livePhoto: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, spaceId, spaceName, parentId, name, size, mimeType, mediaType
-        case takenAt, dateGroup, width, height, durationSeconds, currentVersionId, revision
+        case takenAt, dateGroup, width, height, durationSeconds, currentVersionId, revision, livePhoto
     }
 
     public init(from decoder: Decoder) throws {
@@ -720,6 +721,7 @@ public struct MediaTimelineItem: Decodable, Sendable, Identifiable, Hashable {
         durationSeconds = try? c.decodeIfPresent(Double.self, forKey: .durationSeconds)
         currentVersionId = c.decodeStringIDIfPresent(forKey: .currentVersionId)
         revision = (try? c.decode(Int.self, forKey: .revision)) ?? 1
+        livePhoto = (try? c.decode(Bool.self, forKey: .livePhoto)) ?? false
     }
 
     public func toDriveNode() -> DriveNode {
@@ -734,6 +736,7 @@ public struct MediaTimelineItem: Decodable, Sendable, Identifiable, Hashable {
             revision: revision,
             currentVersionId: currentVersionId,
             updatedAt: takenAt,
+            livePhoto: livePhoto,
             spaceName: spaceName
         )
     }

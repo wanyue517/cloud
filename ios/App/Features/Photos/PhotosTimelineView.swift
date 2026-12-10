@@ -1,11 +1,16 @@
 import CloudlaneKit
 import SwiftUI
 
-/// 云端相册时间线（复用 NodeThumbnailView + UnifiedPreviewSheet，零重复逻辑）
+/// 云端相册时间线（B1-5：无限分页 + 按拍摄/上传时间切换 + 实况角标 + 满宽大图）
 struct PhotosTimelineView: View {
     @State private var items: [MediaTimelineItem] = []
     @State private var filter: String = "ALL"
+    @State private var sortBy: String = UserDefaults.standard.string(forKey: "cloudlane.photos.sortBy") ?? "TAKEN"
+    @State private var page = 1
+    @State private var total = 0
+    @State private var hasMore = false
     @State private var loading = false
+    @State private var loadingMore = false
     @State private var previewNode: DriveNode?
 
     private var grouped: [(String, [MediaTimelineItem])] {
@@ -14,24 +19,25 @@ struct PhotosTimelineView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
+            MoonlightPageBackground()
             if loading && items.isEmpty {
-                ProgressView("加载云端相册...")
+                ProgressView("加载中…")
             } else if items.isEmpty {
-                EmptyStateView(icon: "photo.on.rectangle", title: "云端相册为空", subtitle: "开启相册自动备份或上传照片即可按时间线浏览")
+                EmptyStateView(icon: "photo.on.rectangle", title: "云端相册为空", subtitle: "开启照片备份或上传照片即可按时间线浏览")
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
+                    LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
                         ForEach(grouped, id: \.0) { groupTitle, groupItems in
                             Section {
-                                let cols = [GridItem(.adaptive(minimum: 105), spacing: 4)]
+                                let cols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
                                 LazyVGrid(columns: cols, spacing: 4) {
                                     ForEach(groupItems) { item in
                                         Button {
                                             previewNode = item.toDriveNode()
                                         } label: {
                                             ZStack(alignment: .bottomTrailing) {
-                                                NodeThumbnailView(node: item.toDriveNode(), size: 112)
+                                                NodeGridSquareThumb(node: item.toDriveNode())
                                                 if item.mediaType == "VIDEO", let dur = item.durationSeconds {
                                                     Text(CloudlaneFormatters.formatDuration(dur))
                                                         .font(.caption2.bold())
@@ -39,50 +45,101 @@ struct PhotosTimelineView: View {
                                                         .padding(.horizontal, 5)
                                                         .padding(.vertical, 2)
                                                         .background(.black.opacity(0.6), in: Capsule())
-                                                        .padding(4)
+                                                        .padding(5)
                                                 }
                                             }
                                         }
                                         .buttonStyle(.plain)
+                                        .onAppear {
+                                            if item.id == items.last?.id {
+                                                Task { await loadMore() }
+                                            }
+                                        }
                                     }
                                 }
                             } header: {
-                                Text(groupTitle.isEmpty ? "未知日期" : groupTitle)
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal)
-                                    .padding(.vertical, 6)
-                                    .background(.ultraThinMaterial)
+                                HStack {
+                                    Text(groupTitle.isEmpty ? "未知日期" : groupTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text("\(groupItems.count) 项")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(.ultraThinMaterial)
                             }
+                        }
+
+                        if loadingMore {
+                            HStack { Spacer(); ProgressView(); Spacer() }.padding()
+                        } else if !hasMore && total > 0 {
+                            Text("共 \(total) 项")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
                         }
                     }
                     .padding(.horizontal, 4)
+                    .padding(.bottom, 24)
                 }
+                .refreshable { await reload() }
             }
         }
         .navigationTitle("云端相册")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Picker("筛选", selection: $filter) {
-                    Text("全部").tag("ALL")
-                    Text("照片").tag("IMAGE")
-                    Text("视频").tag("VIDEO")
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    sortBy = (sortBy == "TAKEN") ? "UPLOADED" : "TAKEN"
+                    UserDefaults.standard.set(sortBy, forKey: "cloudlane.photos.sortBy")
+                    Task { await reload() }
+                } label: {
+                    Text(sortBy == "TAKEN" ? "按拍摄" : "按上传")
+                        .font(.caption.weight(.medium))
                 }
-                .onChange(of: filter) { _, _ in Task { await load() } }
+
+                Menu {
+                    Picker("筛选", selection: $filter) {
+                        Text("全部").tag("ALL")
+                        Text("照片").tag("IMAGE")
+                        Text("视频").tag("VIDEO")
+                    }
+                    .onChange(of: filter) { _, _ in Task { await reload() } }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
             }
         }
         .sheet(item: $previewNode) { node in
             UnifiedPreviewSheet(node: node)
         }
-        .refreshable { await load() }
-        .task { await load() }
+        .task { await reload() }
     }
 
-    private func load() async {
+    private func reload() async {
+        page = 1
         loading = true
         defer { loading = false }
-        if let res = try? await DriveAPI.mediaTimeline(mediaType: filter, page: 1, pageSize: 120) {
+        if let res = try? await DriveAPI.mediaTimeline(mediaType: filter, sortBy: sortBy, page: 1, pageSize: 60) {
             items = res.items
+            total = res.total
+            hasMore = res.hasMore
+        }
+    }
+
+    private func loadMore() async {
+        guard hasMore, !loadingMore else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        let next = page + 1
+        if let res = try? await DriveAPI.mediaTimeline(mediaType: filter, sortBy: sortBy, page: next, pageSize: 60) {
+            let existing = Set(items.map(\.id))
+            items.append(contentsOf: res.items.filter { !existing.contains($0.id) })
+            page = next
+            total = res.total
+            hasMore = res.hasMore
         }
     }
 }

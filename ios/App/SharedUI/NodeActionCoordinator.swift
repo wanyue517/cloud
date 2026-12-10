@@ -14,8 +14,12 @@ final class NodeActionCoordinator {
     var transferMode: String = "MOVE"
 
     var sharingNode: DriveNode?
+    var folderShareNode: DriveNode?
+    var replacingNode: DriveNode?
     var versionsNode: DriveNode?
     var detailNode: DriveNode?
+    var confirmingTrashNode: DriveNode?
+    var confirmingPurgeNode: DriveNode?
 
     var onMutated: (() -> Void)?
 
@@ -138,6 +142,29 @@ final class NodeActionCoordinator {
         }
     }
 
+    func toggleHidden(_ node: DriveNode) async {
+        do {
+            try await DriveAPI.setHidden(spaceId: node.spaceId, nodeId: node.id, enabled: !node.hidden)
+            ToastCenter.shared.show(node.hidden ? "已取消隐藏" : "已设为隐藏")
+            onMutated?()
+        } catch {
+            ToastCenter.shared.show(error.localizedDescription, isError: true)
+        }
+    }
+
+    func replaceFile(_ node: DriveNode, with url: URL) async {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            _ = try await DriveAPI.replaceFile(node, fileData: data, filename: url.lastPathComponent)
+            ToastCenter.shared.show("文件已替换并保留历史版本")
+            onMutated?()
+        } catch {
+            ToastCenter.shared.show("替换失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
     func downloadOffline(_ node: DriveNode) {
         guard !node.isFolder else { return }
         _ = TransferEngine.shared.enqueueDownload(node: node, versionId: node.currentVersionId, saveOffline: true)
@@ -171,12 +198,97 @@ struct NodeActionSheetsModifier: ViewModifier {
             .sheet(item: $coordinator.sharingNode) { node in
                 CreateShareLinkSheet(node: node)
             }
+            .sheet(item: $coordinator.folderShareNode) { node in
+                FolderShareMemberSheet(node: node)
+            }
             .sheet(item: $coordinator.versionsNode) { node in
                 FileVersionsSheet(node: node, onRestored: { coordinator.onMutated?() })
             }
             .sheet(item: $coordinator.detailNode) { node in
                 NodeDetailSheet(node: node)
             }
+            .fileImporter(
+                isPresented: Binding(
+                    get: { coordinator.replacingNode != nil },
+                    set: { if !$0 { coordinator.replacingNode = nil } }
+                ),
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: false
+            ) { result in
+                guard let target = coordinator.replacingNode else { return }
+                coordinator.replacingNode = nil
+                if case .success(let urls) = result, let url = urls.first {
+                    Task { await coordinator.replaceFile(target, with: url) }
+                }
+            }
+            .confirmationDialog("确定移入回收站？", isPresented: Binding(
+                get: { coordinator.confirmingTrashNode != nil },
+                set: { if !$0 { coordinator.confirmingTrashNode = nil } }
+            ), titleVisibility: .visible) {
+                Button("移入回收站", role: .destructive) {
+                    if let node = coordinator.confirmingTrashNode {
+                        coordinator.confirmingTrashNode = nil
+                        Task { await coordinator.trash(node) }
+                    }
+                }
+                Button("取消", role: .cancel) { coordinator.confirmingTrashNode = nil }
+            }
+            .confirmationDialog("彻底删除后无法恢复，确定删除？", isPresented: Binding(
+                get: { coordinator.confirmingPurgeNode != nil },
+                set: { if !$0 { coordinator.confirmingPurgeNode = nil } }
+            ), titleVisibility: .visible) {
+                Button("彻底删除", role: .destructive) {
+                    if let node = coordinator.confirmingPurgeNode {
+                        coordinator.confirmingPurgeNode = nil
+                        Task { await coordinator.purge(node) }
+                    }
+                }
+                Button("取消", role: .cancel) { coordinator.confirmingPurgeNode = nil }
+            }
+    }
+}
+
+struct FolderShareMemberSheet: View {
+    let node: DriveNode
+    @Environment(\.dismiss) private var dismiss
+    @State private var target = ""
+    @State private var permission = "VIEWER"
+    @State private var loading = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("共享文件夹 · \(node.name)") {
+                    TextField("对方邮箱或用户名", text: $target)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Picker("权限", selection: $permission) {
+                        Text("仅查看").tag("VIEWER")
+                        Text("可编辑").tag("EDITOR")
+                    }
+                }
+                Button {
+                    Task {
+                        loading = true
+                        defer { loading = false }
+                        do {
+                            _ = try await ShareAPI.shareFolder(spaceId: node.spaceId, nodeId: node.id, target: target.trimmingCharacters(in: .whitespacesAndNewlines), permission: permission)
+                            ToastCenter.shared.show("已发送共享")
+                            dismiss()
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                        }
+                    }
+                } label: {
+                    if loading { ProgressView() } else { Text("确认共享").fontWeight(.semibold) }
+                }
+                .disabled(loading || target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .navigationTitle("共享给成员")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+        .presentationDetents([.medium])
     }
 }
 

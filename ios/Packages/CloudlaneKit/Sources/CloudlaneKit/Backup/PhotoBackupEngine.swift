@@ -1,5 +1,6 @@
 import BackgroundTasks
 import Foundation
+import Network
 import Observation
 import Photos
 import UniformTypeIdentifiers
@@ -15,10 +16,16 @@ public struct PhotoBackupConfig: Codable, Sendable, Equatable {
     public var wifiOnly: Bool = true
     public var chargingOnly: Bool = false
     public var includeVideos: Bool = true
-    public var newestFirst: Bool = true
-    public var conflictPolicy: String = "SKIP"
+    public var includeLocation: Bool = false
+    public var notificationsEnabled: Bool = false
+    /// "NEWEST" 或 "OLDEST"，严格对齐旧版 photo-backup.ts
+    public var order: String = "NEWEST"
+    /// "KEEP_BOTH" | "SKIP" | "REPLACE"，默认 KEEP_BOTH 对齐旧版
+    public var conflictPolicy: String = "KEEP_BOTH"
     public var skipIfExistsInCloud: Bool = true
-    public var selectedAlbumIds: [String] = []
+    /// ["Camera"] 表示所有照片与视频；否则为 "album:<localIdentifier>" 集合
+    public var selectedAlbumIds: [String] = ["Camera"]
+    public var lastRunAt: Date? = nil
 }
 
 public struct PhotoAlbumSummary: Identifiable, Sendable, Hashable {
@@ -27,16 +34,18 @@ public struct PhotoAlbumSummary: Identifiable, Sendable, Hashable {
     public let count: Int
 }
 
-/// 兼容旧版 Capacitor `LivePhotoPlugin.swift` 落盘的备份配置与账本结构（只读迁移，绝不破坏旧数据）
 private struct LegacyNativeBackupConfig: Decodable {
     let enabled: Bool?
     let serverOrigin: String?
     let targetSpaceId: String?
     let targetParentId: String?
+    let albums: [String]?
     let order: String?
     let conflictPolicy: String?
     let wifiOnly: Bool?
     let chargingOnly: Bool?
+    let includeLocation: Bool?
+    let notificationsEnabled: Bool?
 }
 
 private struct LegacyCompletedStore: Decodable {
@@ -45,29 +54,37 @@ private struct LegacyCompletedStore: Decodable {
     let skippedKeys: [String]?
 }
 
-/// 原生相册自动备份引擎（PhotoKit + BGTaskScheduler）
-/// - 100% 沿用旧版 `localIdentifier::modificationDate` 指纹格式并自动继承旧版 `ledger.json` / `completed.json`
-/// - 云端目标目录同名同大小基线二次防重，杜绝重复备份已备份图片与视频
-/// - 完整支持 Live Photo（原图 + 配套视频 + 封面图上传并调用 `pairLivePhoto` 绑定）
-/// - 所有上传均复用唯一 `TransferEngine`
+/// 原生相册自动备份引擎（100% 对齐旧版 photo-backup-runner.ts 逻辑）
+/// - 完整继承旧版 order / albums / conflictPolicy / ledger.json / completed.json
+/// - 强制校验仅 Wi-Fi（NWPathMonitor）与仅充电（UIDevice.batteryState）
+/// - 账本按 (userId, targetSpaceId, targetParentId) 隔离
+/// - 支持指定相册多选、单文件失败跳过继续（连续 3 次暂停）、实况三件套绑定
 @MainActor
 @Observable
 public final class PhotoBackupEngine {
     public static let shared = PhotoBackupEngine()
 
     public var config: PhotoBackupConfig {
-        didSet { persistConfig() }
+        didSet {
+            persistConfig()
+            refreshLedgerCounts()
+        }
     }
     public private(set) var isRunning = false
     public private(set) var statusText = "未启动"
+    public private(set) var activeTaskName = ""
+    public private(set) var activeTaskProgress: Double = 0
     public private(set) var backedUpCount = 0
-    public private(set) var migratedLegacyCount = 0
+    public private(set) var skippedCount = 0
     public private(set) var albums: [PhotoAlbumSummary] = []
+    public private(set) var isOnWiFi = true
+    public private(set) var isOnline = true
 
-    private let configKey = "cloudlane.photoBackup.config"
-    private let ledgerKey = "cloudlane.photoBackup.ledger"
-    private let legacyMigratedKey = "cloudlane.photoBackup.legacyMigrated.v1"
+    private let configKey = "cloudlane.photoBackup.config.v2"
+    private let legacyMigratedKey = "cloudlane.photoBackup.legacyMigrated.v2"
     private var runningTask: Task<Void, Never>?
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "com.wanyue.cloudlane.backup.netmonitor")
 
     private init() {
         if let data = CloudlaneConfig.sharedDefaults.data(forKey: configKey),
@@ -76,13 +93,48 @@ public final class PhotoBackupEngine {
         } else {
             self.config = PhotoBackupConfig()
         }
+        startNetworkMonitor()
         migrateLegacyBackupStateIfNeeded()
-        self.backedUpCount = loadLedger().count
+        refreshLedgerCounts()
     }
 
-    // MARK: - Legacy Backup Fingerprint & Config Migration
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            Task { @MainActor in
+                self?.isOnline = online
+                self?.isOnWiFi = wifi
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
+    }
 
-    /// 与旧版 `LivePhotoPlugin.backupKey(_:)` 完全一致的指纹格式
+    public var isCharging: Bool {
+        #if canImport(UIKit)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let s = UIDevice.current.batteryState
+        return s == .charging || s == .full
+        #else
+        return true
+        #endif
+    }
+
+    // MARK: - Scoped Ledger & Legacy Migration
+
+    private func currentLedgerKey() -> String {
+        let uid = SessionManager.shared.currentUser?.id ?? "default"
+        let space = config.targetSpaceId.isEmpty ? "none" : config.targetSpaceId
+        let parent = config.targetParentId.isEmpty ? "0" : config.targetParentId
+        return "cloudlane.photoBackup.ledger.v2:\(uid):\(space):\(parent)"
+    }
+
+    public func refreshLedgerCounts() {
+        let all = loadLedger()
+        skippedCount = all.filter { $0.hasPrefix("skip:") }.count
+        backedUpCount = all.count - skippedCount
+    }
+
     public nonisolated static func legacyCompatibleBackupKey(localIdentifier: String, modificationTimestamp: TimeInterval) -> String {
         "\(localIdentifier)::\(modificationTimestamp)"
     }
@@ -94,27 +146,32 @@ public final class PhotoBackupEngine {
         )
     }
 
-    /// 自动读取旧版 Capacitor App 落盘的配置与已备份指纹账本，覆盖安装后零重头校验
+    /// 强制继承旧版 `LivePhotoPlugin.swift` 落盘的备份顺序、相册列表、冲突策略与账本指纹
     @discardableResult
     public func migrateLegacyBackupStateIfNeeded(force: Bool = false) -> Int {
         if !force && CloudlaneConfig.sharedDefaults.bool(forKey: legacyMigratedKey) {
             return 0
         }
 
-        // 1. 继承旧版备份配置（仅当新版尚未配置目标空间时）
-        if config.targetSpaceId.isEmpty,
-           let rawConfig = UserDefaults.standard.data(forKey: "cloudlane.native.bgBackup.config.v1"),
+        if let rawConfig = UserDefaults.standard.data(forKey: "cloudlane.native.bgBackup.config.v1"),
            let legacy = try? JSONDecoder().decode(LegacyNativeBackupConfig.self, from: rawConfig) {
             if let spaceId = legacy.targetSpaceId, !spaceId.isEmpty {
                 config.targetSpaceId = spaceId
                 config.targetParentId = legacy.targetParentId ?? "0"
-                config.enabled = legacy.enabled ?? false
-                config.wifiOnly = legacy.wifiOnly ?? true
-                config.chargingOnly = legacy.chargingOnly ?? false
-                config.newestFirst = (legacy.order ?? "NEWEST") != "OLDEST"
-                if let policy = legacy.conflictPolicy, !policy.isEmpty {
-                    config.conflictPolicy = policy
-                }
+            }
+            if let enabled = legacy.enabled { config.enabled = enabled }
+            if let wifiOnly = legacy.wifiOnly { config.wifiOnly = wifiOnly }
+            if let chargingOnly = legacy.chargingOnly { config.chargingOnly = chargingOnly }
+            if let includeLocation = legacy.includeLocation { config.includeLocation = includeLocation }
+            if let notifications = legacy.notificationsEnabled { config.notificationsEnabled = notifications }
+            if let order = legacy.order, (order == "OLDEST" || order == "NEWEST") {
+                config.order = order
+            }
+            if let policy = legacy.conflictPolicy, ["KEEP_BOTH", "SKIP", "REPLACE"].contains(policy) {
+                config.conflictPolicy = policy
+            }
+            if let albums = legacy.albums, !albums.isEmpty {
+                config.selectedAlbumIds = albums
             }
             if ServerConfigStore.shared.serverBaseURL == nil,
                let origin = legacy.serverOrigin, !origin.isEmpty {
@@ -122,46 +179,28 @@ public final class PhotoBackupEngine {
             }
         }
 
-        // 2. 合并旧版 `Application Support/cloudlane-native-backup/ledger.json` 与 `completed.json`
         var importedKeys = Set<String>()
         if let appSupport = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
             let legacyDir = appSupport.appendingPathComponent("cloudlane-native-backup", isDirectory: true)
-            let ledgerURL = legacyDir.appendingPathComponent("ledger.json")
-            if let data = try? Data(contentsOf: ledgerURL),
-               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let keys = dict["keys"] as? [String] {
-                for key in keys where !key.isEmpty {
-                    importedKeys.insert(key.hasPrefix("skip:") ? String(key.dropFirst(5)) : key)
-                }
-            }
-
-            let completedURL = legacyDir.appendingPathComponent("completed.json")
-            if let data = try? Data(contentsOf: completedURL),
-               let completed = try? JSONDecoder().decode(LegacyCompletedStore.self, from: data) {
-                for key in completed.completedKeys ?? [] where !key.isEmpty {
-                    importedKeys.insert(key)
-                }
-                for key in completed.skippedKeys ?? [] where !key.isEmpty {
-                    importedKeys.insert(key)
-                }
-            }
+            importedKeys.formUnion(Self.extractLegacyLedgerKeys(from: legacyDir))
+        }
+        // 同时合并 v1 全局账本（若有）
+        if let v1 = CloudlaneConfig.sharedDefaults.stringArray(forKey: "cloudlane.photoBackup.ledger") {
+            importedKeys.formUnion(v1)
         }
 
         if !importedKeys.isEmpty {
             var current = loadLedger()
-            let before = current.count
             current.formUnion(importedKeys)
             saveLedger(current)
-            backedUpCount = current.count
-            migratedLegacyCount = current.count - before
-            statusText = "已同步 \(importedKeys.count) 项备份记录"
+            refreshLedgerCounts()
+            statusText = "已同步 \(backedUpCount) 项备份记录"
         }
 
         CloudlaneConfig.sharedDefaults.set(true, forKey: legacyMigratedKey)
         return importedKeys.count
     }
 
-    /// 供单元测试或外部目录导入的纯逻辑合并入口
     public nonisolated static func extractLegacyLedgerKeys(from directoryURL: URL) -> Set<String> {
         var result = Set<String>()
         let ledgerURL = directoryURL.appendingPathComponent("ledger.json")
@@ -181,7 +220,7 @@ public final class PhotoBackupEngine {
         return result
     }
 
-    // MARK: - Background Tasks & Permissions
+    // MARK: - Background Tasks & Albums
 
     public func registerBackgroundTasks() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupProcessingTaskId, using: nil) { task in
@@ -215,15 +254,18 @@ public final class PhotoBackupEngine {
     }
 
     public func loadAlbums() {
-        var result: [PhotoAlbumSummary] = []
-        let allAssets = PHAsset.fetchAssets(with: nil)
-        result.append(PhotoAlbumSummary(id: "ALL", title: "所有照片与视频", count: allAssets.count))
-
-        let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
-        userAlbums.enumerateObjects { col, _, _ in
-            let count = PHAsset.fetchAssets(in: col, options: nil).count
-            if count > 0 {
-                result.append(PhotoAlbumSummary(id: col.localIdentifier, title: col.localizedTitle ?? "未命名相册", count: count))
+        let opts = buildBaseFetchOptions()
+        var result: [PhotoAlbumSummary] = [
+            PhotoAlbumSummary(id: "Camera", title: "所有照片与视频", count: PHAsset.fetchAssets(with: opts).count)
+        ]
+        for type: PHAssetCollectionType in [.smartAlbum, .album] {
+            let collections = PHAssetCollection.fetchAssetCollections(with: type, subtype: .any, options: nil)
+            collections.enumerateObjects { col, _, _ in
+                if col.assetCollectionSubtype == .smartAlbumAllHidden { return }
+                let count = PHAsset.fetchAssets(in: col, options: opts).count
+                if count > 0, let title = col.localizedTitle {
+                    result.append(PhotoAlbumSummary(id: "album:\(col.localIdentifier)", title: title, count: count))
+                }
             }
         }
         albums = result
@@ -240,26 +282,26 @@ public final class PhotoBackupEngine {
         runningTask?.cancel()
         runningTask = nil
         isRunning = false
-        statusText = "已停止"
+        activeTaskName = ""
+        activeTaskProgress = 0
+        statusText = "已暂停备份"
     }
 
-    /// 仅将云端目标目录已存在的文件匹配进本地账本（不上传任何文件），彻底防止跨机/重装后重复上传
     public func syncCloudBaselineOnly() async {
         guard !config.targetSpaceId.isEmpty else {
             statusText = "请先选择备份目标目录"
             return
         }
         isRunning = true
-        statusText = "正在拉取云端已有文件列表..."
+        statusText = "正在同步云端已有记录…"
         defer { isRunning = false }
 
         let cloudNames = await fetchCloudDirectoryFilenames(spaceId: config.targetSpaceId, parentId: config.targetParentId)
         var ledger = loadLedger()
-        let assets = PHAsset.fetchAssets(with: buildFetchOptions())
+        let assets = fetchSelectedAssets()
         var matched = 0
 
-        for idx in 0..<assets.count {
-            let asset = assets.object(at: idx)
+        for asset in assets {
             let key = Self.backupKey(for: asset)
             if isAlreadyInLedger(asset: asset, key: key, ledger: ledger) { continue }
             let primaryName = primaryFilename(for: asset)
@@ -269,47 +311,67 @@ public final class PhotoBackupEngine {
             }
         }
         saveLedger(ledger)
-        backedUpCount = ledger.count
+        refreshLedgerCounts()
         statusText = "已同步 \(matched) 项云端已有文件"
     }
 
     public func resetLedger() {
-        CloudlaneConfig.sharedDefaults.removeObject(forKey: ledgerKey)
-        backedUpCount = 0
+        guard !isRunning else { return }
+        CloudlaneConfig.sharedDefaults.removeObject(forKey: currentLedgerKey())
+        refreshLedgerCounts()
         statusText = "已重置备份记录"
     }
 
-    // MARK: - Incremental Backup Execution (with Cloud Pre-Check & Live Photo Pairing)
+    // MARK: - Condition Check (Strict Parity with shouldRunAutoBackup)
+
+    public func checkBackupConditions() -> (allowed: Bool, reason: String) {
+        if config.targetSpaceId.isEmpty { return (false, "请先选择备份目标目录") }
+        if config.selectedAlbumIds.isEmpty { return (false, "请至少选择一个相册") }
+        if !isOnline { return (false, "当前无网络连接") }
+        if config.wifiOnly && !isOnWiFi { return (false, "等待 Wi-Fi 连接") }
+        if config.chargingOnly && !isCharging { return (false, "等待接入电源充电") }
+        let auth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if auth != .authorized && auth != .limited { return (false, "请授权相册访问") }
+        return (true, "当前满足自动备份条件")
+    }
+
+    // MARK: - Incremental Backup Pass
 
     @discardableResult
     public func runBackupPass(maxBatch: Int) async -> Bool {
-        guard !config.targetSpaceId.isEmpty else {
-            statusText = "请先选择备份目标目录"
-            return false
-        }
-        let auth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard auth == .authorized || auth == .limited else {
-            statusText = "缺少系统相册访问权限"
+        let check = checkBackupConditions()
+        guard check.allowed else {
+            statusText = check.reason
             return false
         }
 
         isRunning = true
-        statusText = "正在检查照片…"
-        defer { isRunning = false }
+        statusText = "正在扫描相册…"
+        defer {
+            isRunning = false
+            activeTaskName = ""
+            activeTaskProgress = 0
+        }
 
         var ledger = loadLedger()
-        // 二次防重护城河：预拉取云端目标目录文件名，命中即直接入账跳过，绝不重复上传
         let cloudNames: Set<String> = config.skipIfExistsInCloud
             ? await fetchCloudDirectoryFilenames(spaceId: config.targetSpaceId, parentId: config.targetParentId)
             : []
 
-        let assets = PHAsset.fetchAssets(with: buildFetchOptions())
+        let assets = fetchSelectedAssets()
         var uploadedInPass = 0
         var skippedInPass = 0
+        var failedInPass = 0
+        var consecutiveFailures = 0
 
-        for idx in 0..<assets.count {
+        for asset in assets {
             if Task.isCancelled || uploadedInPass >= maxBatch { break }
-            let asset = assets.object(at: idx)
+            let cond = checkBackupConditions()
+            if !cond.allowed {
+                statusText = cond.reason
+                return false
+            }
+
             let key = Self.backupKey(for: asset)
             if isAlreadyInLedger(asset: asset, key: key, ledger: ledger) { continue }
 
@@ -317,12 +379,15 @@ public final class PhotoBackupEngine {
             if config.skipIfExistsInCloud, !name.isEmpty, cloudNames.contains(name.lowercased()) {
                 ledger.insert(key)
                 saveLedger(ledger)
-                backedUpCount = ledger.count
+                refreshLedgerCounts()
                 skippedInPass += 1
                 continue
             }
 
-            statusText = "正在备份（本次第 \(uploadedInPass + 1) 项）"
+            activeTaskName = name.isEmpty ? "正在读取相册项目…" : name
+            activeTaskProgress = 0.15
+            statusText = "正在备份 · 已完成 \(uploadedInPass) 项"
+
             do {
                 if asset.mediaSubtypes.contains(.photoLive) {
                     try await uploadLivePhotoAsset(asset)
@@ -331,25 +396,80 @@ public final class PhotoBackupEngine {
                 }
                 ledger.insert(key)
                 saveLedger(ledger)
-                backedUpCount = ledger.count
+                config.lastRunAt = Date()
+                refreshLedgerCounts()
                 uploadedInPass += 1
-            } catch {
-                statusText = "部分文件备份失败：\(error.localizedDescription)"
+                consecutiveFailures = 0
+                activeTaskProgress = 1.0
+            } catch is CancellationError {
                 return false
+            } catch {
+                failedInPass += 1
+                consecutiveFailures += 1
+                if consecutiveFailures >= 3 {
+                    statusText = "连续失败 3 项，已暂停：\(error.localizedDescription)"
+                    return false
+                }
             }
         }
 
-        if uploadedInPass > 0 {
-            statusText = "本次已备份 \(uploadedInPass) 项" + (skippedInPass > 0 ? "（跳过云端已有 \(skippedInPass) 项）" : "")
-        } else if skippedInPass > 0 {
-            statusText = "已跳过云端已有 \(skippedInPass) 项，无需重复备份"
-        } else {
-            statusText = "已是最新，无需备份"
-        }
-        return true
+        var parts: [String] = []
+        if uploadedInPass > 0 { parts.append("完成 \(uploadedInPass) 项") }
+        if skippedInPass > 0 { parts.append("跳过 \(skippedInPass) 项") }
+        if failedInPass > 0 { parts.append("失败 \(failedInPass) 项") }
+        statusText = parts.isEmpty ? "已是最新，暂无待备份项" : "本次备份" + parts.joined(separator: " · ")
+        return failedInPass == 0
     }
 
-    // MARK: - Asset Export & Live Photo Upload/Pairing
+    // MARK: - Selected Album Fetching (Honors order: NEWEST / OLDEST)
+
+    private func buildBaseFetchOptions() -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = false
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: config.order == "OLDEST")]
+        if config.includeVideos {
+            options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        } else {
+            options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        }
+        return options
+    }
+
+    private func fetchSelectedAssets() -> [PHAsset] {
+        let options = buildBaseFetchOptions()
+        if config.selectedAlbumIds.isEmpty || config.selectedAlbumIds.contains("Camera") {
+            let fetched = PHAsset.fetchAssets(with: options)
+            var list: [PHAsset] = []
+            list.reserveCapacity(fetched.count)
+            fetched.enumerateObjects { asset, _, _ in list.append(asset) }
+            return list
+        }
+
+        let ids = config.selectedAlbumIds.compactMap { raw -> String? in
+            raw.hasPrefix("album:") ? String(raw.dropFirst(6)) : nil
+        }
+        guard !ids.isEmpty else { return [] }
+
+        let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: ids, options: nil)
+        var seen = Set<String>()
+        var combined: [PHAsset] = []
+        collections.enumerateObjects { col, _, _ in
+            let assets = PHAsset.fetchAssets(in: col, options: options)
+            assets.enumerateObjects { asset, _, _ in
+                if seen.insert(asset.localIdentifier).inserted {
+                    combined.append(asset)
+                }
+            }
+        }
+        combined.sort { a, b in
+            let da = a.creationDate ?? .distantPast
+            let db = b.creationDate ?? .distantPast
+            return config.order == "OLDEST" ? da < db : da > db
+        }
+        return combined
+    }
+
+    // MARK: - Asset Export & Live Photo Pairing
 
     private func uploadSingleAsset(_ asset: PHAsset) async throws {
         let resources = PHAssetResource.assetResources(for: asset)
@@ -371,7 +491,6 @@ public final class PhotoBackupEngine {
         )
     }
 
-    /// 实况照片三件套上传（原图 + 配套 .mov + 2048px 封面）并调用后端 `pairLivePhoto` 绑定
     private func uploadLivePhotoAsset(_ asset: PHAsset) async throws {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let photoRes = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
@@ -435,23 +554,10 @@ public final class PhotoBackupEngine {
 
     // MARK: - Helpers
 
-    private func buildFetchOptions() -> PHFetchOptions {
-        let options = PHFetchOptions()
-        options.includeHiddenAssets = false
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: !config.newestFirst)]
-        if config.includeVideos {
-            options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
-        } else {
-            options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
-        }
-        return options
-    }
-
     private func isAlreadyInLedger(asset: PHAsset, key: String, ledger: Set<String>) -> Bool {
-        if ledger.contains(key) { return true }
-        // 兼容旧版或跨时区微差：只要同一 localIdentifier 已入账即视为已备份
+        if ledger.contains(key) || ledger.contains("skip:\(key)") { return true }
         let prefix = asset.localIdentifier + "::"
-        return ledger.contains(where: { $0.hasPrefix(prefix) })
+        return ledger.contains(where: { $0.hasPrefix(prefix) || $0.hasPrefix("skip:\(prefix)") })
     }
 
     private func primaryFilename(for asset: PHAsset) -> String {
@@ -493,11 +599,8 @@ public final class PhotoBackupEngine {
         reqOpts.isNetworkAccessAllowed = true
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             PHAssetResourceManager.default().writeData(for: resource, toFile: dest, options: reqOpts) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
             }
         }
     }
@@ -512,11 +615,11 @@ public final class PhotoBackupEngine {
     }
 
     private func loadLedger() -> Set<String> {
-        let arr = CloudlaneConfig.sharedDefaults.stringArray(forKey: ledgerKey) ?? []
+        let arr = CloudlaneConfig.sharedDefaults.stringArray(forKey: currentLedgerKey()) ?? []
         return Set(arr)
     }
 
     private func saveLedger(_ set: Set<String>) {
-        CloudlaneConfig.sharedDefaults.set(Array(set), forKey: ledgerKey)
+        CloudlaneConfig.sharedDefaults.set(Array(set), forKey: currentLedgerKey())
     }
 }

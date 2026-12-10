@@ -191,11 +191,11 @@ public enum DriveAPI {
         )
     }
 
-    public static func transferNode(_ node: DriveNode, targetSpaceId: String, targetParentId: String, mode: String) async throws -> DriveNode {
+    public static func transferNode(_ node: DriveNode, targetSpaceId: String, targetParentId: String, mode: String, privacyMode: String = "PRESERVE") async throws -> DriveNode {
         struct Payload: Encodable { let targetSpaceId: String; let targetParentId: String; let mode: String; let privacyMode: String; let revision: Int }
         return try await APIClient.shared.post(
             "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/transfer",
-            body: Payload(targetSpaceId: targetSpaceId, targetParentId: targetParentId, mode: mode, privacyMode: "PRESERVE", revision: node.revision)
+            body: Payload(targetSpaceId: targetSpaceId, targetParentId: targetParentId, mode: mode, privacyMode: privacyMode, revision: node.revision)
         )
     }
 
@@ -426,6 +426,27 @@ public enum DriveAPI {
         try await APIClient.shared.get("/v1/me/private/password/status")
     }
 
+    public static func setupVaultPassword(_ password: String) async throws -> VaultPasswordStatus {
+        struct Payload: Encodable { let password: String }
+        return try await APIClient.shared.post("/v1/me/private/password/setup", body: Payload(password: password))
+    }
+
+    public static func changeVaultPassword(currentPassword: String, newPassword: String) async throws -> VaultPasswordStatus {
+        struct Payload: Encodable { let currentPassword: String; let newPassword: String }
+        return try await APIClient.shared.put("/v1/me/private/password", body: Payload(currentPassword: currentPassword, newPassword: newPassword))
+    }
+
+    public static func resetVaultPassword(loginPassword: String, newPassword: String) async throws -> VaultPasswordStatus {
+        struct Payload: Encodable { let loginPassword: String; let newPassword: String }
+        return try await APIClient.shared.post("/v1/me/private/password/reset", body: Payload(loginPassword: loginPassword, newPassword: newPassword))
+    }
+
+    public static func revokeVaultBiometric() async throws {
+        struct Payload: Encodable { let deviceId: String }
+        try await APIClient.shared.postVoid("/v1/me/private/biometric/revoke", body: Payload(deviceId: KeychainStore.shared.getOrCreateDeviceId()))
+        KeychainStore.shared.remove(.vaultBiometricCredential)
+    }
+
     public static func unlockVault(password: String, idleMinutes: Int) async throws -> UnlockPrivateResult {
         struct Payload: Encodable { let password: String; let idleMinutes: Int }
         let res: UnlockPrivateResult = try await APIClient.shared.post("/v1/me/private/unlock", body: Payload(password: password, idleMinutes: idleMinutes))
@@ -506,6 +527,19 @@ public enum ShareAPI {
 
     public static func disableShareLink(id: String) async throws {
         try await APIClient.shared.postVoid("/v1/share-links/\(id)/disable")
+    }
+
+    public static func recoverShareLink(id: String) async throws -> CreatedShareLink {
+        try await APIClient.shared.get("/v1/share-links/\(id)/recover")
+    }
+
+    public static func revokeResourceShare(id: String) async throws {
+        try await APIClient.shared.deleteVoid("/v1/shares/resources/\(id)")
+    }
+
+    public static func shareFolder(spaceId: String, nodeId: String, target: String, permission: String) async throws -> String {
+        struct Payload: Encodable { let target: String; let permission: String }
+        return try await APIClient.shared.post("/v1/spaces/\(spaceId)/nodes/\(nodeId)/shares", body: Payload(target: target, permission: permission))
     }
 
     public static func publicShareMeta(token: String, password: String? = nil) async throws -> PublicShareMeta {

@@ -231,6 +231,10 @@ struct FileBrowserView: View {
     @State private var showPhotoPicker = false
     @State private var showBatchPicker = false
     @State private var batchMode = "MOVE"
+    @State private var showBatchDeleteConfirm = false
+    @State private var showEmptyTrashConfirm = false
+    @State private var showUnlockHiddenAlert = false
+    @State private var unlockHiddenPassword = ""
 
     /// 当作为文件 Tab 根视图使用时传入空间列表与切换回调
     var embeddedSpaceTitle: String? = nil
@@ -303,6 +307,48 @@ struct FileBrowserView: View {
             }
         }
         .toolbar(embeddedSpaceTitle != nil ? .hidden : .visible, for: .navigationBar)
+        .toolbar {
+            if case .trash(let spaceId) = vm.source, !vm.nodes.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("清空回收站", role: .destructive) {
+                        showEmptyTrashConfirm = true
+                    }
+                }
+            }
+        }
+        .confirmationDialog("确定清空回收站？所有项目将无法恢复。", isPresented: $showEmptyTrashConfirm, titleVisibility: .visible) {
+            Button("清空回收站", role: .destructive) {
+                if case .trash(let spaceId) = vm.source {
+                    Task {
+                        try? await DriveAPI.emptyTrash(spaceId: spaceId)
+                        ToastCenter.shared.show("已清空回收站")
+                        await vm.reload()
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("确定将选中的 \(vm.selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm, titleVisibility: .visible) {
+            Button("移入回收站", role: .destructive) { Task { await executeBatchDelete() } }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("解锁隐藏项", isPresented: $showUnlockHiddenAlert) {
+            SecureField("请输入私密空间密码", text: $unlockHiddenPassword)
+            Button("取消", role: .cancel) { unlockHiddenPassword = "" }
+            Button("解锁") {
+                let pwd = unlockHiddenPassword
+                unlockHiddenPassword = ""
+                Task {
+                    do {
+                        _ = try await DriveAPI.unlockVault(password: pwd, idleMinutes: SessionManager.shared.vaultIdleMinutes)
+                        vm.showHidden = true
+                        await vm.reload()
+                    } catch {
+                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                    }
+                }
+            }
+        }
         .navigationTitle(embeddedSpaceTitle == nil ? vm.source.title : "")
         .modifier(ConditionalSearchableModifier(enabled: embeddedSpaceTitle == nil, text: $vm.searchText) {
             Task { await vm.reload() }
@@ -495,8 +541,27 @@ struct FileBrowserView: View {
                 }
 
                 Button {
-                    vm.showHidden.toggle()
-                    Task { await vm.reload() }
+                    if vm.showHidden {
+                        vm.showHidden = false
+                        Task { await vm.reload() }
+                    } else {
+                        Task {
+                            if await TokenCoordinator.shared.hasActiveVaultToken() {
+                                vm.showHidden = true
+                                await vm.reload()
+                            } else if KeychainStore.shared.string(for: .vaultBiometricCredential) != nil {
+                                do {
+                                    _ = try await DriveAPI.unlockVaultBiometric(idleMinutes: SessionManager.shared.vaultIdleMinutes)
+                                    vm.showHidden = true
+                                    await vm.reload()
+                                } catch {
+                                    showUnlockHiddenAlert = true
+                                }
+                            } else {
+                                showUnlockHiddenAlert = true
+                            }
+                        }
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: vm.showHidden ? "eye" : "eye.slash")
@@ -707,7 +772,7 @@ struct FileBrowserView: View {
             Spacer()
 
             Button(role: .destructive) {
-                Task { await executeBatchDelete() }
+                showBatchDeleteConfirm = true
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -732,25 +797,30 @@ struct FileBrowserView: View {
     private func nodeMenu(for node: DriveNode) -> some View {
         if vm.source.isTrash {
             Button { Task { await actions.restore(node) } } label: { Label("恢复", systemImage: "arrow.uturn.backward") }
-            Button(role: .destructive) { Task { await actions.purge(node) } } label: { Label("彻底删除", systemImage: "trash") }
+            Button(role: .destructive) { actions.confirmingPurgeNode = node } label: { Label("彻底删除", systemImage: "trash") }
         } else {
             if !node.isFolder {
                 Button { previewNode = node } label: { Label("预览", systemImage: "eye") }
                 Button { actions.downloadOffline(node) } label: { Label("离线保存", systemImage: "arrow.down.circle") }
             }
             Button { actions.sharingNode = node } label: { Label("公开分享", systemImage: "link") }
+            if node.isFolder {
+                Button { actions.folderShareNode = node } label: { Label("共享给成员", systemImage: "person.badge.plus") }
+            }
             Button { Task { await actions.toggleFavorite(node) } } label: { Label(node.favorite ? "取消收藏" : "收藏", systemImage: node.favorite ? "star.slash" : "star") }
             Button { Task { await actions.togglePin(node) } } label: { Label(node.pinned ? "取消置顶" : "置顶到首页", systemImage: "pin") }
+            Button { Task { await actions.toggleHidden(node) } } label: { Label(node.hidden ? "取消隐藏" : "设为隐藏", systemImage: node.hidden ? "eye" : "eye.slash") }
             Divider()
             Button { actions.beginRename(node) } label: { Label("重命名", systemImage: "pencil") }
             Button { actions.beginMove(node) } label: { Label("移动到...", systemImage: "folder") }
             Button { actions.beginCopy(node) } label: { Label("复制到...", systemImage: "doc.on.doc") }
             if !node.isFolder {
+                Button { actions.replacingNode = node } label: { Label("替换文件", systemImage: "arrow.triangle.2.circlepath") }
                 Button { actions.versionsNode = node } label: { Label("历史版本", systemImage: "clock.arrow.circlepath") }
             }
             Button { actions.detailNode = node } label: { Label("详情", systemImage: "info.circle") }
             Divider()
-            Button(role: .destructive) { Task { await actions.trash(node) } } label: { Label("移入回收站", systemImage: "trash") }
+            Button(role: .destructive) { actions.confirmingTrashNode = node } label: { Label("移入回收站", systemImage: "trash") }
         }
     }
 
