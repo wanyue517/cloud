@@ -464,6 +464,7 @@ public final class PhotoBackupEngine {
         var finalizeTasks: [Task<Bool, Never>] = []
 
         await withTaskGroup(of: (key: String, name: String, receipt: TransferEngine.PipelineUploadReceipt?, isLiveDone: Bool, error: Error?).self) { group in
+            @MainActor
             func enqueueNext() {
                 guard nextIndex < pendingQueue.count, consecutiveFailures < 3, !Task.isCancelled else { return }
                 guard checkBackupConditions().allowed else { return }
