@@ -154,7 +154,7 @@ public final class PhotoBackupEngine {
             saveLedger(current)
             backedUpCount = current.count
             migratedLegacyCount = current.count - before
-            statusText = "已继承旧版 \(importedKeys.count) 条备份指纹"
+            statusText = "已同步 \(importedKeys.count) 项备份记录"
         }
 
         CloudlaneConfig.sharedDefaults.set(true, forKey: legacyMigratedKey)
@@ -270,7 +270,7 @@ public final class PhotoBackupEngine {
         }
         saveLedger(ledger)
         backedUpCount = ledger.count
-        statusText = "基线校准完成：已标记 \(matched) 项云端已有文件"
+        statusText = "已同步 \(matched) 项云端已有文件"
     }
 
     public func resetLedger() {
@@ -294,7 +294,7 @@ public final class PhotoBackupEngine {
         }
 
         isRunning = true
-        statusText = "正在校验云端基线与本地账本..."
+        statusText = "正在检查照片…"
         defer { isRunning = false }
 
         var ledger = loadLedger()

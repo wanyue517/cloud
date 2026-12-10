@@ -19,13 +19,13 @@ struct DocumentScannerToolView: View {
                 Button {
                     showCamera = true
                 } label: {
-                    Label(scannedImages.isEmpty ? "开始原生文档扫描" : "重新扫描文档", systemImage: "doc.viewfinder")
+                    Label(scannedImages.isEmpty ? "开始扫描文档" : "重新扫描文档", systemImage: "doc.viewfinder")
                         .font(.headline)
                 }
                 .disabled(!VNDocumentCameraViewController.isSupported)
 
                 if !VNDocumentCameraViewController.isSupported {
-                    Text("当前设备不支持 VisionKit 文档扫描。")
+                    Text("当前设备不支持文档扫描。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

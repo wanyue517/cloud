@@ -1,8 +1,9 @@
 import CloudlaneKit
+import Photos
 import QuickLook
 import SwiftUI
 
-/// 唯一全格式预览路由容器（QuickLook + Pencil 批注回传新版本 / 原生视频 / 后台音频 / 代码与MD / 压缩包 / Excel）
+/// 唯一全格式预览路由容器（原生图片直看 / 实况 / 原生视频 / 后台音频 / QuickLook + 批注回传 / 文本 / 压缩包 / 表格）
 struct UnifiedPreviewSheet: View {
     let node: DriveNode
     var onMutated: (() -> Void)?
@@ -21,6 +22,8 @@ struct UnifiedPreviewSheet: View {
                     LivePhotoPreviewView(node: node)
                 } else {
                     switch category {
+                    case .image:
+                        NativeImagePreviewView(node: node)
                     case .video:
                         NativeVideoPreviewContainer(node: node)
                             .ignoresSafeArea()
@@ -46,7 +49,7 @@ struct UnifiedPreviewSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         _ = TransferEngine.shared.enqueueDownload(node: node, versionId: node.currentVersionId, saveOffline: true)
-                        ToastCenter.shared.show("已加入离线下载队列")
+                        ToastCenter.shared.show("已加入离线下载")
                     } label: {
                         Image(systemName: "arrow.down.circle")
                     }
@@ -55,7 +58,7 @@ struct UnifiedPreviewSheet: View {
         }
     }
 
-    // MARK: - QuickLook (+ Pencil 批注回传新版本)
+    // MARK: - QuickLook (+ 批注回传新版本)
 
     @ViewBuilder
     private var quickLookContainer: some View {
@@ -64,10 +67,10 @@ struct UnifiedPreviewSheet: View {
                 Task { await uploadAnnotatedVersion(from: editedURL) }
             }
         } else if isLoading {
-            ProgressView("正在准备原生预览...")
+            ProgressView("加载中…")
                 .task { await prepareLocalFile() }
         } else {
-            EmptyStateView(icon: "exclamationmark.triangle", title: "预览加载失败", subtitle: errorMessage ?? "未知错误", actionTitle: "重试") {
+            EmptyStateView(icon: "exclamationmark.triangle", title: "无法打开文件", subtitle: errorMessage ?? "请稍后重试", actionTitle: "重试") {
                 isLoading = true
                 errorMessage = nil
                 Task { await prepareLocalFile() }
@@ -83,10 +86,22 @@ struct UnifiedPreviewSheet: View {
         }
         do {
             let dest = OfflineCacheStore.shared.localURL(for: node, versionId: node.currentVersionId, offline: false)
-            let (temp, _) = try await APIClient.shared.downloadToFile(
-                "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/content",
-                options: APIRequestOptions(query: ["versionId": node.currentVersionId], timeout: 300)
-            )
+            let temp: URL
+            if let receipt = try? await DriveAPI.downloadURL(spaceId: node.spaceId, nodeId: node.id, versionId: node.currentVersionId),
+               receipt.mode == "DIRECT",
+               let directURL = URL(string: receipt.url) {
+                let (downloaded, resp) = try await URLSession.shared.download(from: directURL)
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw CloudlaneError.networkError("文件加载失败")
+                }
+                temp = downloaded
+            } else {
+                let (downloaded, _) = try await APIClient.shared.downloadToFile(
+                    "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/content",
+                    options: APIRequestOptions(query: ["versionId": node.currentVersionId], timeout: 120)
+                )
+                temp = downloaded
+            }
             try OfflineCacheStore.shared.commitDownloadedFile(tempURL: temp, destinationURL: dest)
             localFileURL = dest
         } catch {
@@ -99,10 +114,10 @@ struct UnifiedPreviewSheet: View {
         do {
             let data = try Data(contentsOf: url)
             _ = try await DriveAPI.replaceFile(node, fileData: data)
-            ToastCenter.shared.show("批注已保存为新版本")
+            ToastCenter.shared.show("修改已保存")
             onMutated?()
         } catch {
-            ToastCenter.shared.show("批注回传失败：\(error.localizedDescription)", isError: true)
+            ToastCenter.shared.show("保存失败：\(error.localizedDescription)", isError: true)
         }
     }
 
@@ -162,9 +177,6 @@ struct UnifiedPreviewSheet: View {
                     Image(systemName: "goforward.15").font(.title2)
                 }
             }
-            Text("支持锁屏与后台持续播放")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             Spacer()
         }
         .onAppear {
@@ -175,7 +187,174 @@ struct UnifiedPreviewSheet: View {
     }
 }
 
-// MARK: - QuickLook UIViewControllerRepresentable (支持原生批注回传)
+// MARK: - 秒开原生图片预览（缩略图占位 -> 高清屏显图 -> 支持双指缩放/双击放大/保存相册）
+
+struct NativeImagePreviewView: View {
+    let node: DriveNode
+
+    @State private var image: UIImage?
+    @State private var rawData: Data?
+    @State private var loading = true
+    @State private var errorMessage: String?
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var saving = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                scale = max(1.0, min(5.0, lastScale * value.magnification))
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.25)) {
+                            scale = scale > 1.2 ? 1.0 : 2.5
+                            lastScale = scale
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if loading {
+                ProgressView()
+                    .tint(.white)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo")
+                        .font(.largeTitle)
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text(errorMessage ?? "图片加载失败")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                    Button("重试") {
+                        Task { await loadImage() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+
+            if image != nil {
+                HStack {
+                    if loading {
+                        ProgressView().tint(.white).controlSize(.small)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await saveToPhotos() }
+                    } label: {
+                        if saving {
+                            ProgressView().tint(.white).controlSize(.small)
+                        } else {
+                            Label("保存到相册", systemImage: "square.and.arrow.down")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(saving)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+            }
+        }
+        .task { await loadImage() }
+    }
+
+    private func loadImage() async {
+        loading = true
+        errorMessage = nil
+
+        // 1. 若已有离线/缓存文件，直接秒开
+        if let existing = OfflineCacheStore.shared.existingFileURL(for: node, versionId: node.currentVersionId),
+           let data = try? Data(contentsOf: existing),
+           let img = UIImage(data: data) {
+            image = img
+            rawData = data
+            loading = false
+            return
+        }
+
+        // 2. 先用缩略图占位，避免白屏等待
+        if image == nil, let thumb = await ThumbnailPipeline.shared.thumbnail(for: node, width: 480) {
+            image = thumb
+        }
+
+        // 3. 优先走快速屏显预览图接口 -> 回退原图预览接口 -> 回退直链/内容接口
+        let query: [String: String?] = ["versionId": node.currentVersionId]
+        let candidatePaths = [
+            "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/live-photo/screen",
+            "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/live-photo/image"
+        ]
+        for path in candidatePaths {
+            if let (data, _) = try? await APIClient.shared.downloadData(path, options: APIRequestOptions(query: query, timeout: 60)),
+               let img = UIImage(data: data) {
+                image = img
+                rawData = data
+                loading = false
+                return
+            }
+        }
+
+        // 4. 直链下载兜底
+        if let receipt = try? await DriveAPI.downloadURL(spaceId: node.spaceId, nodeId: node.id, versionId: node.currentVersionId),
+           receipt.mode == "DIRECT",
+           let url = URL(string: receipt.url),
+           let (data, resp) = try? await URLSession.shared.data(from: url),
+           let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+           let img = UIImage(data: data) {
+            image = img
+            rawData = data
+            loading = false
+            return
+        }
+
+        if let (data, _) = try? await APIClient.shared.downloadData(
+            "/v1/spaces/\(node.spaceId)/nodes/\(node.id)/content",
+            options: APIRequestOptions(query: query, timeout: 90)
+        ), let img = UIImage(data: data) {
+            image = img
+            rawData = data
+            loading = false
+            return
+        }
+
+        if image == nil {
+            errorMessage = "图片加载失败"
+        }
+        loading = false
+    }
+
+    private func saveToPhotos() async {
+        guard let img = image else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                if let rawData {
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, data: rawData, options: nil)
+                } else {
+                    PHAssetChangeRequest.creationRequestForAsset(from: img)
+                }
+            }
+            ToastCenter.shared.show("已保存到相册")
+        } catch {
+            ToastCenter.shared.show("保存失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+}
+
+// MARK: - QuickLook UIViewControllerRepresentable
 
 struct QuickLookEditableView: UIViewControllerRepresentable {
     let url: URL
@@ -214,7 +393,7 @@ struct QuickLookEditableView: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Native Video Player Wrapper (复用现有 CloudlaneVideoPlayerController)
+// MARK: - Native Video Player Wrapper
 
 struct NativeVideoPreviewContainer: View {
     let node: DriveNode
@@ -233,7 +412,7 @@ struct NativeVideoPreviewContainer: View {
             } else if let errorMessage {
                 EmptyStateView(icon: "film", title: "视频无法播放", subtitle: errorMessage)
             } else {
-                ProgressView("正在解析视频流...")
+                ProgressView("加载中…")
             }
         }
         .task {
@@ -247,7 +426,7 @@ struct NativeVideoPreviewContainer: View {
                 let (ticket, progress) = try await (ticketTask, progressTask)
                 resumePos = progress?.positionValue ?? 0
                 guard let resolved = ServerConfigStore.shared.resolveAssetURL(ticket.streamUrl) else {
-                    errorMessage = "无效的视频流地址"
+                    errorMessage = "无法播放该视频"
                     return
                 }
                 streamURL = resolved
@@ -291,7 +470,7 @@ struct TextCodePreviewView: View {
     var body: some View {
         Group {
             if loading {
-                ProgressView("加载文本中...")
+                ProgressView("加载中…")
             } else {
                 ScrollView {
                     Text(text)
@@ -323,7 +502,7 @@ struct ArchivePreviewView: View {
     var body: some View {
         Group {
             if loading {
-                ProgressView("解析压缩包目录...")
+                ProgressView("加载中…")
             } else if let listing {
                 List(listing.entries) { entry in
                     HStack {
@@ -340,7 +519,7 @@ struct ArchivePreviewView: View {
                     }
                 }
             } else {
-                EmptyStateView(icon: "doc.zipper", title: "无法解析压缩包", subtitle: "格式不受支持或文件已损坏")
+                EmptyStateView(icon: "doc.zipper", title: "无法打开压缩包", subtitle: "格式不受支持或文件已损坏")
             }
         }
         .task {
@@ -370,7 +549,7 @@ struct ExcelPreviewView: View {
                 .onChange(of: selectedSheet) { _, idx in Task { await loadRows(sheetIndex: idx) } }
             }
             if loading {
-                ProgressView("加载表格中...").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty {
                 EmptyStateView(icon: "tablecells", title: "空工作表", subtitle: "当前工作表没有数据")
             } else {

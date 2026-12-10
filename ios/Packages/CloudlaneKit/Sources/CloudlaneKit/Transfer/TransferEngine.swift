@@ -251,14 +251,14 @@ public final class TransferEngine {
     private func runUpload(taskId: String, backupConflict: String?) async {
         guard let item = tasks.first(where: { $0.id == taskId }) else { return }
         do {
-            updateTask(taskId) { $0.status = .hashing; $0.statusDetail = "计算校验摘要" }
+            updateTask(taskId) { $0.status = .hashing; $0.statusDetail = "准备上传" }
             let fileURL = item.localURL
             let sha256 = try await Task.detached(priority: .utility) {
                 try StreamHasher.sha256Hex(of: fileURL)
             }.value
             try Task.checkCancellation()
 
-            updateTask(taskId) { $0.status = .transferring; $0.statusDetail = "创建上传会话" }
+            updateTask(taskId) { $0.status = .transferring; $0.statusDetail = "正在上传" }
             let mime = CloudlaneFormatters.mimeType(for: fileURL)
             var session = try await DriveAPI.createUploadSession(
                 spaceId: item.spaceId,
@@ -275,23 +275,28 @@ public final class TransferEngine {
                 updateTask(taskId) {
                     $0.transferredBytes = $0.totalBytes
                     $0.status = .completed
-                    $0.statusDetail = "极速秒传完成"
+                    $0.statusDetail = "上传完成"
                     $0.resultingNodeId = session.fileId
                 }
                 return
             }
 
-            // 尝试对象存储直传；失败自动回退分片上传
+            // 按后端契约：uploadMode == "DIRECT" 时直接上传到对象存储预签名 URL
             var directSucceeded = false
-            if let direct = try? await DriveAPI.directUploadInfo(uploadId: session.id),
-               direct.direct == true || direct.uploadMode == "DIRECT" {
+            if session.uploadMode == "DIRECT" {
+                var fallbackAllowed = true
                 do {
+                    let direct = try await DriveAPI.directUploadInfo(uploadId: session.id)
+                    fallbackAllowed = direct.fallbackAllowed ?? true
                     try await uploadPartsDirect(taskId: taskId, session: session, direct: direct, fileURL: fileURL)
                     directSucceeded = true
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    session = (try? await DriveAPI.fallbackUpload(uploadId: session.id)) ?? session
+                    if !fallbackAllowed {
+                        throw error
+                    }
+                    session = try await DriveAPI.fallbackUpload(uploadId: session.id)
                 }
             }
 
@@ -299,7 +304,7 @@ public final class TransferEngine {
                 try await uploadPartsFallback(taskId: taskId, session: session, fileURL: fileURL)
             }
 
-            updateTask(taskId) { $0.status = .finalizing; $0.statusDetail = "服务端合并校验中" }
+            updateTask(taskId) { $0.status = .finalizing; $0.statusDetail = "即将完成" }
             let finalFileId = try await waitForFinalize(
                 uploadId: session.id,
                 expectedSha256: sha256,
@@ -325,9 +330,9 @@ public final class TransferEngine {
     }
 
     private func uploadPartsDirect(taskId: String, session: UploadSession, direct: DirectUploadInfo, fileURL: URL) async throws {
-        let partSize = max(1, direct.partSize ?? direct.chunkSize ?? session.chunkSize)
-        let partCount = max(1, direct.partCount ?? direct.chunkCount ?? session.chunkCount)
-        let uploaded = Set(direct.uploadedParts ?? session.received ?? [])
+        let partSize = max(1, session.chunkSize)
+        let partCount = max(1, session.chunkCount)
+        let uploaded = Set(direct.received ?? session.received ?? [])
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
 
@@ -340,8 +345,8 @@ public final class TransferEngine {
                 continue
             }
             let presigned = try await DriveAPI.presignedPartURL(uploadId: session.id, partIndex: index)
-            guard let url = URL(string: presigned.url) else {
-                throw CloudlaneError.networkError("预签名分片地址无效")
+            guard let url = URL(string: presigned.uploadUrl), !presigned.uploadUrl.isEmpty else {
+                throw CloudlaneError.networkError("上传地址无效")
             }
             try handle.seek(toOffset: offset)
             let chunk = try handle.read(upToCount: partSize) ?? Data()
@@ -350,11 +355,11 @@ public final class TransferEngine {
             presigned.headers?.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
             let (_, resp) = try await URLSession.shared.upload(for: req, from: chunk)
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw CloudlaneError.networkError("直传分片 \(index + 1) 失败")
+                throw CloudlaneError.networkError("文件上传失败，请稍后重试")
             }
             updateTask(taskId) {
                 $0.transferredBytes = min($0.totalBytes, Int64(offset) + Int64(chunk.count))
-                $0.statusDetail = "直传分片 \(index + 1)/\(partCount)"
+                $0.statusDetail = "正在上传 \(Int($0.progress * 100))%"
             }
             syncLiveActivity()
         }
@@ -380,7 +385,7 @@ public final class TransferEngine {
             try await DriveAPI.uploadChunk(uploadId: session.id, index: index, data: chunk, filename: session.name)
             updateTask(taskId) {
                 $0.transferredBytes = min($0.totalBytes, Int64(offset) + Int64(chunk.count))
-                $0.statusDetail = "上传分片 \(index + 1)/\(chunkCount)"
+                $0.statusDetail = "正在上传 \(Int($0.progress * 100))%"
             }
             syncLiveActivity()
         }
@@ -393,7 +398,7 @@ public final class TransferEngine {
             try Task.checkCancellation()
             attempts += 1
             if attempts > 180 {
-                throw CloudlaneError.networkError("服务端合并超时，请稍后在任务中心查看")
+                throw CloudlaneError.networkError("上传处理超时，请稍后重试")
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
             session = try await DriveAPI.getUploadSession(uploadId: uploadId)
@@ -401,13 +406,13 @@ public final class TransferEngine {
         if session.status == "COMPLETED" || session.status == "SKIPPED" {
             return session.fileId ?? ""
         }
-        throw CloudlaneError.networkError(session.completionError ?? session.errorMessage ?? "上传收尾失败")
+        throw CloudlaneError.networkError(session.completionError ?? session.errorMessage ?? "上传失败")
     }
 
     private func runDownload(taskId: String) async {
         guard let item = tasks.first(where: { $0.id == taskId }), let nodeId = item.nodeId else { return }
         do {
-            updateTask(taskId) { $0.status = .transferring; $0.statusDetail = "获取下载通道" }
+            updateTask(taskId) { $0.status = .transferring; $0.statusDetail = "正在下载" }
             let tempURL: URL
             if let receipt = try? await DriveAPI.downloadURL(spaceId: item.spaceId, nodeId: nodeId, versionId: item.uploadSessionId),
                receipt.mode == "DIRECT",

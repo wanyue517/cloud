@@ -36,7 +36,7 @@ struct SharedCenterView: View {
                 .padding(.bottom, 12)
 
                 if loading && received.isEmpty && sent.isEmpty && links.isEmpty {
-                    ProgressView("加载共享中心...").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 12) {
@@ -129,7 +129,7 @@ struct SharedCenterView: View {
                             }
                         }
                         .padding(.horizontal, 20)
-                        .padding(.bottom, 96)
+                        .padding(.bottom, 24)
                     }
                     .refreshable { await reload() }
                 }

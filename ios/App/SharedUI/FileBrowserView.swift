@@ -102,15 +102,17 @@ final class FileBrowserViewModel {
         return pills
     }
 
-    func reload() async {
+    func reload(isRefresh: Bool = false) async {
         currentPage = 1
-        isLoading = true
+        if !isRefresh {
+            isLoading = true
+        }
         errorMessage = nil
         defer { isLoading = false }
         if case .directory(let spaceId, let parentId, _) = source {
             async let statsTask = try? DriveAPI.directoryStats(spaceId: spaceId, parentId: parentId, hidden: showHidden)
             async let ancTask: [DriveNode] = parentId == "0" ? [] : ((try? await DriveAPI.ancestors(spaceId: spaceId, nodeId: parentId)) ?? [])
-            stats = await statsTask
+            if let s = await statsTask { stats = s }
             ancestors = await ancTask
         }
         await fetch(page: 1, append: false)
@@ -251,7 +253,7 @@ struct FileBrowserView: View {
                 }
 
                 if vm.isLoading && vm.nodes.isEmpty {
-                    ProgressView("正在加载文件...")
+                    ProgressView("加载中…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let err = vm.errorMessage, vm.nodes.isEmpty {
                     EmptyStateView(icon: "wifi.exclamationmark", title: "加载失败", subtitle: err, actionTitle: "重试") {
@@ -289,13 +291,14 @@ struct FileBrowserView: View {
                         .shadow(color: MoonlightTheme.primary.opacity(0.35), radius: 12, y: 6)
                 }
                 .padding(.trailing, 20)
-                .padding(.bottom, embeddedSpaceTitle != nil ? 86 : 24)
+                .padding(.bottom, 20)
             }
         }
         .toolbar(embeddedSpaceTitle != nil ? .hidden : .visible, for: .navigationBar)
         .navigationTitle(embeddedSpaceTitle == nil ? vm.source.title : "")
-        .searchable(text: $vm.searchText, prompt: "搜索文件、照片和文档")
-        .onSubmit(of: .search) { Task { await vm.reload() } }
+        .modifier(ConditionalSearchableModifier(enabled: embeddedSpaceTitle == nil, text: $vm.searchText) {
+            Task { await vm.reload() }
+        })
         .navigationDestination(item: $openFolder) { folder in
             FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
         }
@@ -585,9 +588,9 @@ struct FileBrowserView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 6)
-            .padding(.bottom, 108)
+            .padding(.bottom, 24)
         }
-        .refreshable { await vm.reload() }
+        .refreshable { await vm.reload(isRefresh: true) }
     }
 
     // MARK: - 网格视图（1:1 复刻 m-file-grid 无底框清爽 3 列）
@@ -624,9 +627,9 @@ struct FileBrowserView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
-            .padding(.bottom, 108)
+            .padding(.bottom, 24)
         }
-        .refreshable { await vm.reload() }
+        .refreshable { await vm.reload(isRefresh: true) }
     }
 
     // MARK: - 新建/上传底部面板（1:1 复刻 CreateActionSheet）
@@ -832,5 +835,22 @@ struct FileBrowserView: View {
         }
         selectedPhotoItems = []
         if count > 0 { ToastCenter.shared.show("已加入 \(count) 个媒体上传任务") }
+    }
+}
+
+private struct ConditionalSearchableModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+    let onSubmit: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .searchable(text: $text, prompt: "搜索文件、照片和文档")
+                .onSubmit(of: .search, onSubmit)
+        } else {
+            content
+        }
     }
 }

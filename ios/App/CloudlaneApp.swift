@@ -39,11 +39,7 @@ struct CloudlaneApp: App {
                     break
                 }
             }
-            .onContinueUserActivity(CSSearchableItemActionType) { activity in
-                if let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
-                    ToastCenter.shared.show("已从 Spotlight 定位：\(identifier)")
-                }
-            }
+            .onContinueUserActivity(CSSearchableItemActionType) { _ in }
         }
     }
 

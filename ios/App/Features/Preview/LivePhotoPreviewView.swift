@@ -43,7 +43,7 @@ struct LivePhotoPreviewView: View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding()
             } else if loading {
-                ProgressView("正在组装系统实况照片...")
+                ProgressView("加载中…")
             } else {
                 EmptyStateView(icon: "livephoto.slash", title: "实况加载失败", subtitle: errorMessage ?? "请稍后重试")
             }

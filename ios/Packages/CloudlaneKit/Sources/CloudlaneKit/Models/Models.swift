@@ -554,19 +554,26 @@ public struct UploadSession: Decodable, Sendable, Identifiable {
 }
 
 public struct DirectUploadInfo: Decodable, Sendable {
-    public let direct: Bool?
-    public let uploadMode: String?
-    public let partSize: Int?
-    public let chunkSize: Int?
-    public let partCount: Int?
-    public let chunkCount: Int?
-    public let uploadedParts: [Int]?
+    public let received: [Int]?
+    public let concurrency: Int?
+    public let fallbackAllowed: Bool?
 }
 
 public struct PresignedPartURL: Decodable, Sendable {
-    public let url: String
+    public let uploadUrl: String
     public let headers: [String: String]?
     public let method: String?
+
+    enum CodingKeys: String, CodingKey { case uploadUrl, url, headers, method }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        uploadUrl = (try? c.decode(String.self, forKey: .uploadUrl))
+            ?? (try? c.decode(String.self, forKey: .url))
+            ?? ""
+        headers = try? c.decodeIfPresent([String: String].self, forKey: .headers)
+        method = try? c.decodeIfPresent(String.self, forKey: .method)
+    }
 }
 
 public struct DownloadURLReceipt: Decodable, Sendable {

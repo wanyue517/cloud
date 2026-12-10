@@ -360,7 +360,7 @@ struct HomeDashboardView: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
-                    .padding(.bottom, 108)
+                    .padding(.bottom, 24)
                 }
                 .refreshable { await load() }
             }
@@ -461,27 +461,135 @@ struct FilesTabRootView: View {
     }
 }
 
-// MARK: - 私密空间门禁
+// MARK: - 私密空间门禁与内容视图（支持私密空间 + 隐藏项目双视图）
 
 struct PrivateVaultGateView: View {
+    enum VaultTab: String, CaseIterable {
+        case spaces = "私密空间"
+        case hidden = "隐藏项目"
+    }
+
     @Environment(\.colorScheme) private var scheme
     @State private var unlocked = false
     @State private var password = ""
     @State private var loading = false
+    @State private var activeTab: VaultTab = .spaces
+    @State private var overview: PrivateOverview?
+    @State private var loadingOverview = false
+    @State private var openSpace: Space?
+    @State private var openFolder: DriveNode?
+    @State private var previewNode: DriveNode?
 
     var body: some View {
         if unlocked {
-            FileBrowserView(source: .privateVault)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("立即锁定") {
-                            Task {
-                                await DriveAPI.lockVault()
-                                unlocked = false
+            ZStack {
+                MoonlightPageBackground()
+                VStack(spacing: 0) {
+                    MoonlightSegmentedControl(
+                        items: VaultTab.allCases.map { ($0, $0.rawValue) },
+                        selection: $activeTab
+                    )
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+
+                    if loadingOverview && overview == nil {
+                        ProgressView("加载中…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                switch activeTab {
+                                case .spaces:
+                                    let spaces = overview?.spaces ?? []
+                                    if spaces.isEmpty {
+                                        EmptyStateView(icon: "lock.shield", title: "暂无私密空间", subtitle: "可在空间设置中将空间设为私密")
+                                    } else {
+                                        ForEach(spaces) { space in
+                                            Button { openSpace = space } label: {
+                                                MoonlightCard(cornerRadius: 20, padding: 16) {
+                                                    HStack(spacing: 12) {
+                                                        Image(systemName: "lock.fill")
+                                                            .font(.title3)
+                                                            .foregroundStyle(.indigo)
+                                                            .frame(width: 44, height: 44)
+                                                            .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                                                        VStack(alignment: .leading, spacing: 3) {
+                                                            Text(space.name)
+                                                                .font(.system(size: 15, weight: .semibold))
+                                                                .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                                            Text("私密空间")
+                                                                .font(.caption)
+                                                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                        }
+                                                        Spacer()
+                                                        Image(systemName: "chevron.right")
+                                                            .font(.caption)
+                                                            .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                    }
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                case .hidden:
+                                    let items = overview?.items ?? []
+                                    if items.isEmpty {
+                                        EmptyStateView(icon: "eye.slash", title: "暂无隐藏项目", subtitle: "设为隐藏的文件或文件夹会显示在这里")
+                                    } else {
+                                        ForEach(items) { node in
+                                            Button {
+                                                if node.isFolder { openFolder = node } else { previewNode = node }
+                                            } label: {
+                                                MoonlightCard(cornerRadius: 20, padding: 14) {
+                                                    HStack(spacing: 12) {
+                                                        NodeThumbnailView(node: node, size: 44)
+                                                        VStack(alignment: .leading, spacing: 3) {
+                                                            Text(node.name)
+                                                                .font(.system(size: 15, weight: .semibold))
+                                                                .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                                                .lineLimit(1)
+                                                            Text("\(node.spaceName ?? "") · \(CloudlaneFormatters.formatDate(node.updatedAt))")
+                                                                .font(.caption)
+                                                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                        }
+                                                        Spacer()
+                                                    }
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
                             }
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 24)
+                        }
+                        .refreshable { await loadOverview() }
+                    }
+                }
+            }
+            .navigationTitle("私密空间")
+            .navigationDestination(item: $openSpace) { space in
+                FileBrowserView(source: .directory(spaceId: space.id, parentId: "0", title: space.name))
+            }
+            .navigationDestination(item: $openFolder) { folder in
+                FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
+            }
+            .sheet(item: $previewNode) { node in
+                UnifiedPreviewSheet(node: node, onMutated: { Task { await loadOverview() } })
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("立即锁定") {
+                        Task {
+                            await DriveAPI.lockVault()
+                            overview = nil
+                            unlocked = false
                         }
                     }
                 }
+            }
+            .task { await loadOverview() }
         } else {
             ZStack {
                 MoonlightPageBackground()
@@ -532,7 +640,24 @@ struct PrivateVaultGateView: View {
                 }
             }
             .navigationTitle("私密空间")
-            .task { unlocked = await TokenCoordinator.shared.hasActiveVaultToken() }
+            .task {
+                unlocked = await TokenCoordinator.shared.hasActiveVaultToken()
+                if unlocked { await loadOverview() }
+            }
+        }
+    }
+
+    private func loadOverview() async {
+        loadingOverview = true
+        defer { loadingOverview = false }
+        do {
+            let res = try await DriveAPI.privateOverview()
+            overview = res
+            if res.spaces.isEmpty && !res.items.isEmpty {
+                activeTab = .hidden
+            }
+        } catch {
+            ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
     }
 
@@ -543,6 +668,7 @@ struct PrivateVaultGateView: View {
             _ = try await DriveAPI.unlockVault(password: password, idleMinutes: SessionManager.shared.vaultIdleMinutes)
             password = ""
             unlocked = true
+            await loadOverview()
         } catch {
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
@@ -554,6 +680,7 @@ struct PrivateVaultGateView: View {
         do {
             _ = try await DriveAPI.unlockVaultBiometric(idleMinutes: SessionManager.shared.vaultIdleMinutes)
             unlocked = true
+            await loadOverview()
         } catch {
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
@@ -717,7 +844,7 @@ struct MeHubView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 108)
+                .padding(.bottom, 24)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
