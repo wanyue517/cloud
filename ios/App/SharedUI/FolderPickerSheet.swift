@@ -1,0 +1,156 @@
+import CloudlaneKit
+import SwiftUI
+
+/// 唯一目录选择器（移动、复制、分享转存、相册备份目标目录、文档扫描保存目录全部复用）
+struct FolderPickerSheet: View {
+    let title: String
+    let confirmLabel: String
+    let onConfirm: (_ spaceId: String, _ parentId: String, _ folderName: String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var spaces: [Space] = []
+    @State private var selectedSpace: Space?
+    @State private var breadcrumbs: [(id: String, name: String)] = [("0", "根目录")]
+    @State private var folders: [DriveNode] = []
+    @State private var loading = false
+    @State private var errorMessage: String?
+
+    private var currentParentId: String { breadcrumbs.last?.id ?? "0" }
+    private var currentFolderName: String {
+        if breadcrumbs.count <= 1 {
+            return selectedSpace?.name ?? "根目录"
+        }
+        return breadcrumbs.last?.name ?? "目录"
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !spaces.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(spaces) { space in
+                                Button {
+                                    selectedSpace = space
+                                    breadcrumbs = [("0", space.name)]
+                                    Task { await loadFolders() }
+                                } label: {
+                                    Text(space.name)
+                                        .font(.subheadline.weight(selectedSpace?.id == space.id ? .semibold : .regular))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            selectedSpace?.id == space.id ? Color.accentColor.opacity(0.16) : Color(.secondarySystemBackground),
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                    }
+                }
+
+                // 面包屑导航
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(breadcrumbs.enumerated()), id: \.offset) { idx, crumb in
+                            if idx > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button(crumb.name) {
+                                breadcrumbs = Array(breadcrumbs.prefix(idx + 1))
+                                Task { await loadFolders() }
+                            }
+                            .font(.caption.weight(idx == breadcrumbs.count - 1 ? .semibold : .regular))
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 6)
+                }
+
+                Divider()
+
+                if loading {
+                    ProgressView("加载目录中...")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage {
+                    EmptyStateView(icon: "exclamationmark.triangle", title: "加载失败", subtitle: errorMessage, actionTitle: "重试") {
+                        Task { await loadFolders() }
+                    }
+                } else if folders.isEmpty {
+                    EmptyStateView(icon: "folder", title: "当前目录无子文件夹", subtitle: "可直接选择当前位置")
+                } else {
+                    List(folders) { folder in
+                        Button {
+                            breadcrumbs.append((folder.id, folder.name))
+                            Task { await loadFolders() }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(.blue)
+                                Text(folder.name)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmLabel) {
+                        guard let spaceId = selectedSpace?.id else { return }
+                        onConfirm(spaceId, currentParentId, currentFolderName)
+                        dismiss()
+                    }
+                    .disabled(selectedSpace == nil)
+                }
+            }
+            .task {
+                await bootstrap()
+            }
+        }
+    }
+
+    private func bootstrap() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let list = try await DriveAPI.spaces()
+            spaces = list
+            if let first = list.first {
+                selectedSpace = first
+                breadcrumbs = [("0", first.name)]
+                await loadFolders()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadFolders() async {
+        guard let spaceId = selectedSpace?.id else { return }
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            let page = try await DriveAPI.nodes(spaceId: spaceId, parentId: currentParentId, page: 1, pageSize: 200, sort: "name", order: "asc")
+            folders = page.items.filter(\.isFolder)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

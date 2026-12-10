@@ -1,0 +1,50 @@
+name: iOS 原生安装包自动构建（IPA）
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: '构建模式（sideload=免费自签单主包 / full=含文件挂载与灵动岛等扩展）'
+        required: true
+        default: 'sideload'
+        type: choice
+        options:
+          - sideload
+          - full
+  push:
+    branches: [main, feat/ios-native, feat/mobile-moonlight-ui, feat/r2-zero-egress-media]
+    paths:
+      - 'ios/**'
+      - 'scripts/build-ios-native.py'
+      - '.github/workflows/ios-native.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-native:
+    name: 编译原生 iOS 并打包 IPA
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 构建未签名原生 IPA
+        run: |
+          PROFILE="${{ github.event.inputs.profile || 'sideload' }}"
+          python3 scripts/build-ios-native.py --profile "$PROFILE"
+
+      - name: 上传 IPA 与编译日志
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Wanyue-Native-iOS-${{ github.event.inputs.profile || 'sideload' }}
+          path: |
+            release-dist/ios-native/*.ipa
+            release-dist/ios-native/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 14
