@@ -185,6 +185,10 @@ struct PhotoBackupSettingsView: View {
             Button("确认重置", role: .destructive) { engine.resetLedger() }
             Button("取消", role: .cancel) {}
         }
+        .onAppear {
+            engine.bootstrapIfNeeded()
+            engine.refreshLedgerCounts()
+        }
     }
 }
 

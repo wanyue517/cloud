@@ -134,11 +134,15 @@ public final class PhotoBackupEngine {
 
     // MARK: - Scoped Ledger & Legacy Migration
 
-    private func currentLedgerKey() -> String {
-        let uid = SessionManager.shared.currentUser?.id ?? "default"
+    private func scopedLedgerKey(uid: String) -> String {
         let space = config.targetSpaceId.isEmpty ? "none" : config.targetSpaceId
         let parent = config.targetParentId.isEmpty ? "0" : config.targetParentId
         return "cloudlane.photoBackup.ledger.v2:\(uid):\(space):\(parent)"
+    }
+
+    private func currentLedgerKey() -> String {
+        let uid = SessionManager.shared.currentUser?.id ?? "default"
+        return scopedLedgerKey(uid: uid)
     }
 
     public func refreshLedgerCounts() {
@@ -644,8 +648,33 @@ public final class PhotoBackupEngine {
     }
 
     private func loadLedger() -> Set<String> {
-        let arr = CloudlaneConfig.sharedDefaults.stringArray(forKey: currentLedgerKey()) ?? []
-        return Set(arr)
+        var merged = Set<String>()
+        let activeKey = currentLedgerKey()
+        if let arr = CloudlaneConfig.sharedDefaults.stringArray(forKey: activeKey) {
+            merged.formUnion(arr)
+        }
+        // 兼容启动时 currentUser 尚未拉取前落到 default 作用域的账本
+        let defaultKey = scopedLedgerKey(uid: "default")
+        if defaultKey != activeKey,
+           let defaultArr = CloudlaneConfig.sharedDefaults.stringArray(forKey: defaultKey),
+           !defaultArr.isEmpty {
+            merged.formUnion(defaultArr)
+            CloudlaneConfig.sharedDefaults.set(Array(merged), forKey: activeKey)
+        }
+        // 若当前作用域为空，再兜底实时合并旧版 ledger.json / completed.json 与 v1 全局账本
+        if merged.isEmpty {
+            if let appSupport = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+                let legacyDir = appSupport.appendingPathComponent("cloudlane-native-backup", isDirectory: true)
+                merged.formUnion(Self.extractLegacyLedgerKeys(from: legacyDir))
+            }
+            if let v1 = CloudlaneConfig.sharedDefaults.stringArray(forKey: "cloudlane.photoBackup.ledger") {
+                merged.formUnion(v1)
+            }
+            if !merged.isEmpty {
+                CloudlaneConfig.sharedDefaults.set(Array(merged), forKey: activeKey)
+            }
+        }
+        return merged
     }
 
     private func saveLedger(_ set: Set<String>) {
