@@ -56,14 +56,22 @@ struct PhotoBackupSettingsView: View {
                 Toggle("仅 Wi-Fi 环境备份", isOn: $engine.config.wifiOnly)
                 Toggle("仅充电时后台备份", isOn: $engine.config.chargingOnly)
                 Toggle("同时备份视频", isOn: $engine.config.includeVideos)
+                Toggle("跳过云端已有同名文件（防重保护）", isOn: $engine.config.skipIfExistsInCloud)
                 Toggle("最新照片优先", isOn: $engine.config.newestFirst)
             } header: {
-                Text("备份策略（BGTaskScheduler 原生后台调度）")
+                Text("备份策略（兼容旧版账本 + 云端基线防重）")
             }
 
             Section("当前状态") {
                 LabeledContent("状态", value: engine.statusText)
-                LabeledContent("已备份记录", value: "\(engine.backedUpCount) 项")
+                LabeledContent("已备份指纹数", value: "\(engine.backedUpCount) 项")
+                Button("校准云端基线（仅入账不上传）") {
+                    Task {
+                        _ = await engine.requestPermissionAndLoadAlbums()
+                        await engine.syncCloudBaselineOnly()
+                    }
+                }
+                .disabled(engine.isRunning)
                 Button(engine.isRunning ? "停止当前备份" : "立即执行一次增量备份") {
                     if engine.isRunning {
                         engine.stopBackup()

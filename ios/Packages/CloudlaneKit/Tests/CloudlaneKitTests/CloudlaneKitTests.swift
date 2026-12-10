@@ -43,4 +43,21 @@ final class CloudlaneKitTests: XCTestCase {
         XCTAssertEqual(FileCategory.detect(name: "song.flac", mimeType: "audio/flac"), .audio)
         XCTAssertEqual(FileCategory.detect(name: "archive.tar.gz", mimeType: "application/gzip"), .archive)
     }
+
+    func testLegacyBackupKeyAndLedgerMigration() throws {
+        let key = PhotoBackupEngine.legacyCompatibleBackupKey(localIdentifier: "ABC-123/L0/001", modificationTimestamp: 1700000000.0)
+        XCTAssertEqual(key, "ABC-123/L0/001::1700000000.0")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloudlane-legacy-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ledgerJSON = #"{"scope":"s1","keys":["A::1.0","skip:B::2.0"]}"#.data(using: .utf8)!
+        try ledgerJSON.write(to: dir.appendingPathComponent("ledger.json"))
+        let completedJSON = #"{"ledgerScope":"s1","completedKeys":["C::3.0"],"skippedKeys":["D::4.0"]}"#.data(using: .utf8)!
+        try completedJSON.write(to: dir.appendingPathComponent("completed.json"))
+
+        let migrated = PhotoBackupEngine.extractLegacyLedgerKeys(from: dir)
+        XCTAssertEqual(migrated, Set(["A::1.0", "B::2.0", "C::3.0", "D::4.0"]))
+    }
 }

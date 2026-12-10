@@ -17,20 +17,24 @@ struct UnifiedPreviewSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                switch category {
-                case .video:
-                    NativeVideoPreviewContainer(node: node)
-                        .ignoresSafeArea()
-                case .audio:
-                    audioPlayerView
-                case .markdown, .code:
-                    TextCodePreviewView(node: node)
-                case .archive:
-                    ArchivePreviewView(node: node)
-                case .spreadsheet:
-                    ExcelPreviewView(node: node)
-                default:
-                    quickLookContainer
+                if node.livePhoto {
+                    LivePhotoPreviewView(node: node)
+                } else {
+                    switch category {
+                    case .video:
+                        NativeVideoPreviewContainer(node: node)
+                            .ignoresSafeArea()
+                    case .audio:
+                        audioPlayerView
+                    case .markdown, .code:
+                        TextCodePreviewView(node: node)
+                    case .archive:
+                        ArchivePreviewView(node: node)
+                    case .spreadsheet:
+                        ExcelPreviewView(node: node)
+                    default:
+                        quickLookContainer
+                    }
                 }
             }
             .navigationTitle(node.name)

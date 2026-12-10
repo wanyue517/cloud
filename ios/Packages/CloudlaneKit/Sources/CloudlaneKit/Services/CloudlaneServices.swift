@@ -367,6 +367,23 @@ public enum DriveAPI {
         try await APIClient.shared.deleteVoid("/v1/uploads/\(uploadId)")
     }
 
+    // Live Photo Pairing & Parts
+    public static func pairLivePhoto(spaceId: String, nodeId: String, versionId: String, videoNodeId: String, posterNodeId: String?) async throws {
+        struct Payload: Encodable { let versionId: String; let videoNodeId: String; let posterNodeId: String? }
+        let _: EmptyData = try await APIClient.shared.post(
+            "/v1/spaces/\(spaceId)/nodes/\(nodeId)/live-photo",
+            body: Payload(versionId: versionId, videoNodeId: videoNodeId, posterNodeId: posterNodeId)
+        )
+    }
+
+    public static func downloadLivePhotoPart(spaceId: String, nodeId: String, kind: String, versionId: String? = nil) async throws -> URL {
+        let (tempURL, _) = try await APIClient.shared.downloadToFile(
+            "/v1/spaces/\(spaceId)/nodes/\(nodeId)/live-photo/parts/\(kind)",
+            options: APIRequestOptions(query: ["versionId": versionId], timeout: 300)
+        )
+        return tempURL
+    }
+
     // Private Vault
     public static func vaultPasswordStatus() async throws -> VaultPasswordStatus {
         try await APIClient.shared.get("/v1/me/private/password/status")
