@@ -50,7 +50,17 @@ public enum AuthAPI {
         var opts = APIRequestOptions(skipRefresh: true)
         if let refresh { opts.headers["X-Refresh-Token"] = refresh }
         try? await APIClient.shared.postVoid("/v1/auth/logout", options: opts)
+        OfflineCacheStore.shared.clearPreviewAndThumbCaches()
+        await ThumbnailPipeline.shared.clearMemory()
         await SessionManager.shared.markUnauthenticated()
+    }
+
+    public static func qrScan(qrId: String) async throws {
+        try await APIClient.shared.postVoid("/v1/auth/qr/\(qrId)/scan")
+    }
+
+    public static func qrConfirm(qrId: String) async throws {
+        try await APIClient.shared.postVoid("/v1/auth/qr/\(qrId)/confirm")
     }
 }
 
@@ -64,6 +74,19 @@ public enum AccountAPI {
     public static func updateMe(displayName: String, avatarUrl: String?) async throws {
         struct Payload: Encodable { let displayName: String; let avatarUrl: String? }
         try await APIClient.shared.putVoid("/v1/me", body: Payload(displayName: displayName, avatarUrl: avatarUrl))
+    }
+
+    public static func uploadAvatar(data: Data, filename: String = "avatar.jpg") async throws -> String {
+        struct UploadedImage: Decodable { let id: String?; let url: String }
+        let res: UploadedImage = try await APIClient.shared.uploadMultipart(
+            method: "POST",
+            path: "/v1/assets/images",
+            filename: filename,
+            mimeType: "image/jpeg",
+            fileData: data,
+            extraFields: ["category": "avatar"]
+        )
+        return res.url
     }
 
     public static func changePassword(currentPassword: String, newPassword: String) async throws {
@@ -108,6 +131,15 @@ public enum DriveAPI {
     public static func createSpace(name: String, kind: SpaceKind = .personal, description: String? = nil, color: String? = nil) async throws -> String {
         struct Payload: Encodable { let name: String; let kind: String; let description: String?; let color: String? }
         return try await APIClient.shared.post("/v1/spaces", body: Payload(name: name, kind: kind.rawValue, description: description, color: color))
+    }
+
+    public static func updateSpace(id: String, name: String, description: String? = nil, color: String? = nil) async throws {
+        struct Payload: Encodable { let name: String; let description: String?; let color: String? }
+        try await APIClient.shared.putVoid("/v1/spaces/\(id)", body: Payload(name: name, description: description, color: color))
+    }
+
+    public static func deleteSpace(id: String, confirmation: String) async throws {
+        try await APIClient.shared.deleteVoid("/v1/spaces/\(id)", options: APIRequestOptions(query: ["confirmation": confirmation]))
     }
 
     // Nodes
@@ -332,6 +364,28 @@ public enum DriveAPI {
 
     public static func archiveEntries(spaceId: String, nodeId: String, versionId: String? = nil) async throws -> ArchiveListing {
         try await APIClient.shared.get("/v1/spaces/\(spaceId)/nodes/\(nodeId)/preview/archive/entries", options: APIRequestOptions(query: ["versionId": versionId], timeout: 120))
+    }
+
+    public static func archiveExtract(spaceId: String, nodeId: String, entryPath: String, versionId: String? = nil) async throws -> Data {
+        let (data, _) = try await APIClient.shared.downloadData(
+            "/v1/spaces/\(spaceId)/nodes/\(nodeId)/preview/archive/extract",
+            options: APIRequestOptions(query: ["entryPath": entryPath, "versionId": versionId], timeout: 120)
+        )
+        return data
+    }
+
+    public static func createZipBatch(spaceId: String, nodeIds: [String]) async throws -> BatchExecuteResult {
+        struct Payload: Encodable { let nodeIds: [String] }
+        return try await APIClient.shared.post("/v1/spaces/\(spaceId)/batch/zip", body: Payload(nodeIds: nodeIds))
+    }
+
+    public static func downloadZipBatch(jobId: String) async throws -> URL {
+        let (temp, _) = try await APIClient.shared.downloadToFile("/v1/batch/jobs/\(jobId)/download", options: APIRequestOptions(timeout: 300))
+        return temp
+    }
+
+    public static func listUploads() async throws -> [UploadSession] {
+        try await APIClient.shared.get("/v1/uploads")
     }
 
     public static func excelSheets(spaceId: String, nodeId: String, versionId: String? = nil) async throws -> ExcelMetadata {

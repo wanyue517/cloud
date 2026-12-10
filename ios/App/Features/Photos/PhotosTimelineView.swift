@@ -113,7 +113,7 @@ struct PhotosTimelineView: View {
             }
         }
         .sheet(item: $previewNode) { node in
-            UnifiedPreviewSheet(node: node)
+            UnifiedPreviewSheet(node: node, siblings: items.map { $0.toDriveNode() })
         }
         .task { await reload() }
     }

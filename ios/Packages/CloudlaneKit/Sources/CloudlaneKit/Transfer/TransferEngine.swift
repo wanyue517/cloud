@@ -227,6 +227,16 @@ public final class TransferEngine {
         syncLiveActivity()
     }
 
+    public func pauseAll() {
+        let activeIds = tasks.filter { [.queued, .hashing, .transferring].contains($0.status) }.map(\.id)
+        for id in activeIds { pause(taskId: id) }
+    }
+
+    public func retryAllFailedOrPaused() {
+        let ids = tasks.filter { $0.status == .failed || $0.status == .paused }.map(\.id)
+        for id in ids { resume(taskId: id) }
+    }
+
     // MARK: - Execution Scheduler
 
     private func scheduleNext(backupConflict: String?) {

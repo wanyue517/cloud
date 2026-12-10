@@ -72,9 +72,15 @@ final class FileBrowserViewModel {
     var hasMore = false
     var errorMessage: String?
     var searchText = ""
-    var sortBy: FileSortOption = .updatedAt
-    var sortDesc = true
-    var isGrid = false
+    var sortBy: FileSortOption = FileSortOption(rawValue: UserDefaults.standard.string(forKey: "cloudlane.files.sortBy") ?? "") ?? .updatedAt {
+        didSet { UserDefaults.standard.set(sortBy.rawValue, forKey: "cloudlane.files.sortBy") }
+    }
+    var sortDesc = UserDefaults.standard.object(forKey: "cloudlane.files.sortDesc") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(sortDesc, forKey: "cloudlane.files.sortDesc") }
+    }
+    var isGrid = UserDefaults.standard.bool(forKey: "cloudlane.files.isGrid") {
+        didSet { UserDefaults.standard.set(isGrid, forKey: "cloudlane.files.isGrid") }
+    }
     var isSelecting = false
     var selectedIds: Set<String> = []
     private var currentPage = 1
@@ -357,7 +363,8 @@ struct FileBrowserView: View {
             FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
         }
         .sheet(item: $previewNode) { node in
-            UnifiedPreviewSheet(node: node, onMutated: { Task { await vm.reload() } })
+            let mediaSiblings = vm.nodes.filter { !$0.isFolder }
+            UnifiedPreviewSheet(node: node, siblings: mediaSiblings, onMutated: { Task { await vm.reload() } })
         }
         .sheet(isPresented: $showCreateSheet) {
             createActionSheet
@@ -769,6 +776,13 @@ struct FileBrowserView: View {
             }
             .disabled(vm.selectedIds.isEmpty)
 
+            Button {
+                Task { await executeBatchZip() }
+            } label: {
+                Label("打包", systemImage: "doc.zipper")
+            }
+            .disabled(vm.selectedIds.isEmpty)
+
             Spacer()
 
             Button(role: .destructive) {
@@ -874,6 +888,20 @@ struct FileBrowserView: View {
             await vm.reload()
         } catch {
             ToastCenter.shared.show(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func executeBatchZip() async {
+        guard let target = vm.source.writableTarget else { return }
+        do {
+            let job = try await DriveAPI.createZipBatch(spaceId: target.spaceId, nodeIds: Array(vm.selectedIds))
+            let temp = try await DriveAPI.downloadZipBatch(jobId: job.id)
+            let dest = OfflineCacheStore.shared.offlineRootURL.appendingPathComponent("打包下载_\(Int(Date().timeIntervalSince1970)).zip")
+            try OfflineCacheStore.shared.commitDownloadedFile(tempURL: temp, destinationURL: dest)
+            ToastCenter.shared.show("已打包保存到离线文件")
+            vm.exitSelection()
+        } catch {
+            ToastCenter.shared.show("打包下载失败：\(error.localizedDescription)", isError: true)
         }
     }
 

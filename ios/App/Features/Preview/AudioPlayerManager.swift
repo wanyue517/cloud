@@ -179,9 +179,10 @@ final class AudioPlayerManager {
 
     private func updateNowPlayingInfo() {
         guard let node = currentNode else { return }
+        let safeTitle = node.hidden ? "私密音频" : node.name
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: node.name,
-            MPMediaItemPropertyArtist: node.spaceName ?? "挽月云盘",
+            MPMediaItemPropertyTitle: safeTitle,
+            MPMediaItemPropertyArtist: node.hidden ? "挽月云盘" : (node.spaceName ?? "挽月云盘"),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? playbackRate : 0.0
         ]
@@ -192,24 +193,32 @@ final class AudioPlayerManager {
     }
 }
 
-/// 全局悬浮音频迷你条（支持锁屏/后台持续播放）
+/// 全局悬浮音频迷你条（支持点击展开全屏播放器）
 struct FloatingAudioMiniBar: View {
+    @State private var showFullPlayer = false
+
     var body: some View {
         let mgr = AudioPlayerManager.shared
         if let node = mgr.currentNode {
             HStack(spacing: 12) {
-                Image(systemName: "music.note")
-                    .foregroundStyle(.pink)
-                    .frame(width: 32, height: 32)
-                    .background(.pink.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(node.name)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    Text("\(CloudlaneFormatters.formatDuration(mgr.currentTime)) / \(CloudlaneFormatters.formatDuration(mgr.duration))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                Button { showFullPlayer = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "music.note")
+                            .foregroundStyle(.pink)
+                            .frame(width: 32, height: 32)
+                            .background(.pink.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(node.hidden ? "私密音频" : node.name)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(CloudlaneFormatters.formatDuration(mgr.currentTime)) / \(CloudlaneFormatters.formatDuration(mgr.duration))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
                 Spacer()
                 Button { mgr.togglePlayPause() } label: {
                     Image(systemName: mgr.isPlaying ? "pause.fill" : "play.fill")
@@ -225,6 +234,14 @@ struct FloatingAudioMiniBar: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: .black.opacity(0.1), radius: 10, y: 3)
             .padding(.horizontal, 12)
+            .sheet(isPresented: $showFullPlayer) {
+                NavigationStack {
+                    AudioFullPlayerView(node: node)
+                        .navigationTitle(node.hidden ? "私密音频" : node.name)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("收起") { showFullPlayer = false } } }
+                }
+            }
         }
     }
 }

@@ -1,65 +1,138 @@
 import CloudlaneKit
 import SwiftUI
 
-/// 统一传输任务中心（上传/下载全部由 TransferEngine 驱动）
+/// B2-5：传输任务中心（本机队列 + 云端上传会话记录 + 全部暂停/重试/清理）
 struct TransferCenterView: View {
-    @State private var filter: TransferKind? = nil
-
-    private var filteredTasks: [TransferTaskItem] {
-        let all = TransferEngine.shared.tasks
-        guard let filter else { return all }
-        return all.filter { $0.kind == filter }
+    enum Tab: String, CaseIterable {
+        case local = "本机传输"
+        case server = "云端记录"
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Picker("类型", selection: $filter) {
-                Text("全部").tag(TransferKind?.none)
-                Text("上传").tag(TransferKind?.some(.upload))
-                Text("下载").tag(TransferKind?.some(.download))
-            }
-            .pickerStyle(.segmented)
-            .padding()
+    @State private var tab: Tab = .local
+    @State private var serverUploads: [UploadSession] = []
+    @State private var loadingServer = false
 
-            if filteredTasks.isEmpty {
-                EmptyStateView(icon: "arrow.up.arrow.down.circle", title: "暂无传输任务", subtitle: "上传文件、离线下载或相册备份任务会在这里实时展示")
-            } else {
-                List(filteredTasks) { task in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Image(systemName: task.kind == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                                .foregroundStyle(task.kind == .upload ? .blue : .green)
-                            Text(task.name)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            Spacer()
-                            controlButtons(for: task)
-                        }
-                        if [.hashing, .transferring, .finalizing, .paused].contains(task.status) {
-                            ProgressView(value: task.progress)
-                        }
-                        HStack {
-                            Text(task.errorMessage ?? task.statusDetail)
-                                .font(.caption)
-                                .foregroundStyle(task.status == .failed ? .red : .secondary)
-                            Spacer()
-                            Text("\(CloudlaneFormatters.formatBytes(task.transferredBytes)) / \(CloudlaneFormatters.formatBytes(task.totalBytes))")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
+    var body: some View {
+        ZStack {
+            MoonlightPageBackground()
+            VStack(spacing: 0) {
+                MoonlightSegmentedControl(
+                    items: Tab.allCases.map { ($0, $0.rawValue) },
+                    selection: $tab
+                )
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+
+                if tab == .local {
+                    localList
+                } else {
+                    serverList
                 }
-                .listStyle(.plain)
             }
         }
-        .navigationTitle("传输中心")
+        .navigationTitle("传输任务")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("清理已完成") {
-                    TransferEngine.shared.clearFinished()
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if tab == .local {
+                    Menu {
+                        Button("全部暂停") { TransferEngine.shared.pauseAll() }
+                        Button("全部重试") { TransferEngine.shared.retryAllFailedOrPaused() }
+                        Divider()
+                        Button("清理已完成") { TransferEngine.shared.clearFinished() }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                } else {
+                    Button { Task { await loadServerUploads() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
                 }
             }
+        }
+        .onChange(of: tab) { _, next in
+            if next == .server { Task { await loadServerUploads() } }
+        }
+    }
+
+    @ViewBuilder
+    private var localList: some View {
+        let tasks = TransferEngine.shared.tasks
+        if tasks.isEmpty {
+            EmptyStateView(icon: "arrow.up.arrow.down.circle", title: "暂无传输任务", subtitle: "上传文件、离线下载或照片备份任务会在这里实时展示")
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(tasks) { task in
+                        MoonlightCard(cornerRadius: 18, padding: 14) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Image(systemName: task.kind == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                                        .foregroundStyle(task.kind == .upload ? .blue : .green)
+                                    Text(task.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    controlButtons(for: task)
+                                }
+                                if [.hashing, .transferring, .finalizing, .paused].contains(task.status) {
+                                    ProgressView(value: task.progress)
+                                }
+                                HStack {
+                                    Text(task.errorMessage ?? task.statusDetail)
+                                        .font(.caption)
+                                        .foregroundStyle(task.status == .failed ? .red : .secondary)
+                                    Spacer()
+                                    Text("\(CloudlaneFormatters.formatBytes(task.transferredBytes)) / \(CloudlaneFormatters.formatBytes(task.totalBytes))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var serverList: some View {
+        if loadingServer && serverUploads.isEmpty {
+            ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if serverUploads.isEmpty {
+            EmptyStateView(icon: "icloud", title: "暂无云端上传记录", subtitle: "服务端未完成或最近完成的上传会话会显示在这里")
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(serverUploads) { session in
+                        MoonlightCard(cornerRadius: 18, padding: 14) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(session.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                                    Text("状态：\(session.status) · \(CloudlaneFormatters.formatBytes(session.size ?? session.sizeBytes ?? 0))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if session.status != "COMPLETED" {
+                                    Button("取消", role: .destructive) {
+                                        Task {
+                                            try? await DriveAPI.cancelUploadSession(uploadId: session.id)
+                                            await loadServerUploads()
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+            }
+            .refreshable { await loadServerUploads() }
         }
     }
 
@@ -67,23 +140,23 @@ struct TransferCenterView: View {
     private func controlButtons(for task: TransferTaskItem) -> some View {
         switch task.status {
         case .queued, .hashing, .transferring:
-            Button { TransferEngine.shared.pause(taskId: task.id) } label: {
-                Image(systemName: "pause.circle")
-            }
-            .buttonStyle(.borderless)
+            Button { TransferEngine.shared.pause(taskId: task.id) } label: { Image(systemName: "pause.circle") }
+                .buttonStyle(.borderless)
         case .paused, .failed:
-            Button { TransferEngine.shared.resume(taskId: task.id) } label: {
-                Image(systemName: "play.circle")
-            }
-            .buttonStyle(.borderless)
+            Button { TransferEngine.shared.resume(taskId: task.id) } label: { Image(systemName: "play.circle") }
+                .buttonStyle(.borderless)
         default:
             EmptyView()
         }
         if task.status != .completed && task.status != .cancelled {
-            Button(role: .destructive) { TransferEngine.shared.cancel(taskId: task.id) } label: {
-                Image(systemName: "xmark.circle")
-            }
-            .buttonStyle(.borderless)
+            Button(role: .destructive) { TransferEngine.shared.cancel(taskId: task.id) } label: { Image(systemName: "xmark.circle") }
+                .buttonStyle(.borderless)
         }
+    }
+
+    private func loadServerUploads() async {
+        loadingServer = true
+        defer { loadingServer = false }
+        serverUploads = (try? await DriveAPI.listUploads()) ?? []
     }
 }

@@ -837,40 +837,72 @@ struct MeHubView: View {
             MoonlightPageBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("我的")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(MoonlightTheme.foreground(scheme))
-                        .padding(.top, 12)
+                    HStack {
+                        Text("我的")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                        Spacer()
+                        NavigationLink { QRScanLoginView() } label: {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.system(size: 20))
+                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                .frame(width: 40, height: 40)
+                        }
+                    }
+                    .padding(.top, 12)
 
-                    // 用户资料卡片（1:1 复刻 me-profile-button）
-                    MoonlightCard(cornerRadius: 24, padding: 18) {
-                        HStack(spacing: 14) {
-                            Text(String((user?.displayName.isEmpty == false ? user!.displayName : "挽").prefix(1)))
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 56, height: 56)
-                                .background(MoonlightTheme.avatarGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 8) {
-                                    Text(user?.displayName.isEmpty == false ? user!.displayName : "个人用户")
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundStyle(MoonlightTheme.foreground(scheme))
-                                    if user?.admin == true {
-                                        Text("管理员")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(MoonlightTheme.primary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 2)
-                                            .background(MoonlightTheme.primary.opacity(0.14), in: Capsule())
+                    // 用户资料卡片（点击进入个人资料编辑 + 显示真实头像）
+                    NavigationLink { ProfileEditView() } label: {
+                        MoonlightCard(cornerRadius: 24, padding: 18) {
+                            HStack(spacing: 14) {
+                                if let rawAvatar = user?.avatarUrl,
+                                   let resolved = ServerConfigStore.shared.resolveAssetURL(rawAvatar) {
+                                    AsyncImage(url: resolved) { phase in
+                                        if let img = phase.image {
+                                            img.resizable().scaledToFill()
+                                        } else {
+                                            Text(String((user?.displayName.isEmpty == false ? user!.displayName : "挽").prefix(1)))
+                                                .font(.system(size: 20, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                .background(MoonlightTheme.avatarGradient)
+                                        }
                                     }
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                } else {
+                                    Text(String((user?.displayName.isEmpty == false ? user!.displayName : "挽").prefix(1)))
+                                        .font(.system(size: 20, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 56, height: 56)
+                                        .background(MoonlightTheme.avatarGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                                 }
-                                Text(ServerConfigStore.shared.serverBaseURL?.host ?? "私人云端已连接")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 8) {
+                                        Text(user?.displayName.isEmpty == false ? user!.displayName : "个人用户")
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                        if user?.admin == true {
+                                            Text("管理员")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(MoonlightTheme.primary)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 2)
+                                                .background(MoonlightTheme.primary.opacity(0.14), in: Capsule())
+                                        }
+                                    }
+                                    Text("点击编辑昵称与头像")
+                                        .font(.caption)
+                                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                             }
-                            Spacer()
                         }
                     }
+                    .buttonStyle(.plain)
 
                     // 云端容量大卡片 + 72x72 环形进度（1:1 复刻 m-quota-card + m-quota-ring）
                     MoonlightCard(cornerRadius: 24, padding: 20) {
@@ -961,6 +993,12 @@ struct MeHubView: View {
                             VStack(spacing: 0) {
                                 NavigationLink { SecuritySettingsView() } label: {
                                     MoonlightMenuRow(title: "账户与安全", icon: "faceid", iconColor: .blue)
+                                }
+                                NavigationLink { FilePreferencesView() } label: {
+                                    MoonlightMenuRow(title: "文件偏好", icon: "slider.horizontal.3", iconColor: .indigo)
+                                }
+                                NavigationLink { NetworkSettingsView() } label: {
+                                    MoonlightMenuRow(title: "网络与流量", icon: "wifi", iconColor: .green)
                                 }
                                 NavigationLink { CacheSettingsView() } label: {
                                     MoonlightMenuRow(title: "存储与缓存", icon: "internaldrive", iconColor: .cyan)

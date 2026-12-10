@@ -1,4 +1,5 @@
 import CloudlaneKit
+import PhotosUI
 import SwiftUI
 
 struct SettingsHomeView: View {
@@ -505,5 +506,191 @@ struct CacheSettingsView: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+}
+
+// MARK: - B2-4：个人资料编辑 / 文件偏好 / 网络与流量设置
+
+struct ProfileEditView: View {
+    @State private var displayName = SessionManager.shared.currentUser?.displayName ?? ""
+    @State private var avatarUrl = SessionManager.shared.currentUser?.avatarUrl ?? ""
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var saving = false
+    @State private var uploadingAvatar = false
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 16) {
+                    avatarPreview
+                    VStack(alignment: .leading, spacing: 6) {
+                        PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                            Text(uploadingAvatar ? "正在上传头像…" : "更换头像")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .disabled(uploadingAvatar)
+                        if !avatarUrl.isEmpty {
+                            Button("清除当前头像", role: .destructive) {
+                                avatarUrl = ""
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+
+            Section("昵称") {
+                TextField("请输入昵称", text: $displayName)
+            }
+
+            Section {
+                Button {
+                    Task { await saveProfile() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if saving { ProgressView() } else { Text("保存资料").fontWeight(.semibold) }
+                        Spacer()
+                    }
+                }
+                .disabled(saving || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .navigationTitle("个人资料")
+        .onChange(of: selectedPhoto) { _, item in
+            guard let item else { return }
+            Task { await uploadSelectedAvatar(item) }
+        }
+    }
+
+    @ViewBuilder
+    private var avatarPreview: some View {
+        if let resolved = ServerConfigStore.shared.resolveAssetURL(avatarUrl) {
+            AsyncImage(url: resolved) { phase in
+                if let img = phase.image {
+                    img.resizable().scaledToFill()
+                } else {
+                    avatarInitial
+                }
+            }
+            .frame(width: 60, height: 60)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        } else {
+            avatarInitial
+        }
+    }
+
+    private var avatarInitial: some View {
+        Text(String((displayName.isEmpty ? "挽" : displayName).prefix(1)))
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 60, height: 60)
+            .background(MoonlightTheme.avatarGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func uploadSelectedAvatar(_ item: PhotosPickerItem) async {
+        uploadingAvatar = true
+        defer { uploadingAvatar = false }
+        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
+        do {
+            let url = try await AccountAPI.uploadAvatar(data: data)
+            avatarUrl = url
+            ToastCenter.shared.show("头像已上传，点击保存生效")
+        } catch {
+            ToastCenter.shared.show("头像上传失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func saveProfile() async {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await AccountAPI.updateMe(displayName: trimmed, avatarUrl: avatarUrl.isEmpty ? nil : avatarUrl)
+            if let fresh = try? await AccountAPI.me() {
+                SessionManager.shared.currentUser = fresh
+            }
+            ToastCenter.shared.show("个人资料已更新")
+        } catch {
+            ToastCenter.shared.show(error.localizedDescription, isError: true)
+        }
+    }
+}
+
+struct FilePreferencesView: View {
+    @State private var defaultView = UserDefaults.standard.bool(forKey: "cloudlane.files.isGrid") ? "grid" : "list"
+    @State private var defaultSort = UserDefaults.standard.string(forKey: "cloudlane.files.sortBy") ?? "updatedAt"
+    @State private var maxVersions = 10
+    @State private var systemMax = 50
+    @State private var loading = true
+
+    var body: some View {
+        Form {
+            Section("默认浏览方式") {
+                Picker("文件视图", selection: $defaultView) {
+                    Text("列表视图").tag("list")
+                    Text("网格视图").tag("grid")
+                }
+                .onChange(of: defaultView) { _, v in
+                    UserDefaults.standard.set(v == "grid", forKey: "cloudlane.files.isGrid")
+                }
+
+                Picker("默认排序", selection: $defaultSort) {
+                    Text("按时间").tag("updatedAt")
+                    Text("按名称").tag("name")
+                    Text("按大小").tag("size")
+                }
+                .onChange(of: defaultSort) { _, v in
+                    UserDefaults.standard.set(v, forKey: "cloudlane.files.sortBy")
+                }
+            }
+
+            Section("历史版本保留上限") {
+                if loading {
+                    ProgressView()
+                } else {
+                    Stepper("最多保留 \(maxVersions) 个版本", value: $maxVersions, in: 1...max(1, systemMax))
+                    Button("保存版本策略") {
+                        Task {
+                            if let updated = try? await AccountAPI.updateVersionPolicy(maxVersions: maxVersions) {
+                                maxVersions = updated.maxVersions
+                                ToastCenter.shared.show("版本保留策略已保存")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("文件偏好")
+        .task {
+            if let policy = try? await AccountAPI.versionPolicy() {
+                maxVersions = policy.maxVersions
+                systemMax = policy.systemMaxVersions
+            }
+            loading = false
+        }
+    }
+}
+
+struct NetworkSettingsView: View {
+    @AppStorage("cloudlane.network.wifiOnlyUpload") private var wifiOnlyUpload = false
+    @AppStorage("cloudlane.network.warnCellularVideo") private var warnCellularVideo = true
+    @AppStorage("cloudlane.network.dataSaverThumbs") private var dataSaverThumbs = false
+
+    var body: some View {
+        let engine = PhotoBackupEngine.shared
+        Form {
+            Section("当前网络状态") {
+                LabeledContent("网络连接", value: engine.isOnline ? (engine.isOnWiFi ? "Wi-Fi" : "蜂窝移动网络") : "离线")
+            }
+            Section("流量保护") {
+                Toggle("仅 Wi-Fi 环境下自动上传", isOn: $wifiOnlyUpload)
+                Toggle("蜂窝网络播放视频前提醒", isOn: $warnCellularVideo)
+                Toggle("蜂窝网络使用省流缩略图", isOn: $dataSaverThumbs)
+            }
+        }
+        .navigationTitle("网络与流量")
     }
 }
