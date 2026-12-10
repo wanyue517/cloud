@@ -1,41 +1,46 @@
 import CloudlaneKit
 import SwiftUI
 
-/// 主应用 4-Tab 外壳（首页 / 文件 / 共享 / 我的）+ 全局浮条 + 统一 Toast
+/// 主应用 4-Tab 外壳（1:1 对齐旧版 MobileTabLayout.vue：首页 / 文件 / 共享 / 我的）
 struct MainTabView: View {
     @State private var selectedTab = 0
     @State private var showTransfers = false
     @State private var spaces: [Space] = []
     @State private var activeSpace: Space?
+    @State private var unreadMessageCount = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
             TabView(selection: $selectedTab) {
                 NavigationStack {
-                    HomeDashboardView(spaces: spaces, onSelectSpace: { space in
-                        activeSpace = space
-                        selectedTab = 1
-                    })
+                    HomeDashboardView(
+                        unreadCount: unreadMessageCount,
+                        onOpenTransfers: { showTransfers = true }
+                    )
                 }
-                .tabItem { Label("首页", systemImage: "house.fill") }
+                .tabItem { Label("首页", systemImage: "house") }
                 .tag(0)
 
                 NavigationStack {
-                    FilesTabRootView(spaces: $spaces, activeSpace: $activeSpace)
+                    FilesTabRootView(spaces: $spaces, activeSpace: $activeSpace, onReloadSpaces: { await loadSpacesAndProfile() })
                 }
-                .tabItem { Label("文件", systemImage: "folder.fill") }
+                .tabItem { Label("文件", systemImage: "folder") }
                 .tag(1)
 
                 NavigationStack {
                     SharedCenterView()
                 }
-                .tabItem { Label("共享", systemImage: "person.2.fill") }
+                .tabItem { Label("共享", systemImage: "person.2") }
                 .tag(2)
 
                 NavigationStack {
-                    MeHubView()
+                    MeHubView(
+                        defaultSpaceId: activeSpace?.id ?? spaces.first?.id ?? "0",
+                        unreadCount: unreadMessageCount
+                    )
                 }
-                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
+                .tabItem { Label("我的", systemImage: "person") }
+                .badge(min(99, unreadMessageCount + TransferEngine.shared.activeCount))
                 .tag(3)
             }
 
@@ -63,6 +68,7 @@ struct MainTabView: View {
     private func loadSpacesAndProfile() async {
         async let userTask = try? AccountAPI.me()
         async let spacesTask = try? DriveAPI.spaces()
+        async let inboxTask = try? ShareAPI.inboxMessages()
         if let user = await userTask {
             SessionManager.shared.currentUser = user
         }
@@ -72,168 +78,393 @@ struct MainTabView: View {
                 activeSpace = list.first(where: { !$0.isPrivate }) ?? list.first
             }
         }
+        if let inbox = await inboxTask {
+            unreadMessageCount = inbox.unreadCount
+        }
     }
 }
 
-// MARK: - 首页工作台
+// MARK: - Tab 1：1:1 复刻旧版 views/home/index.vue（月光轻拟态首页）
 
 struct HomeDashboardView: View {
-    let spaces: [Space]
-    let onSelectSpace: (Space) -> Void
+    @Environment(\.colorScheme) private var scheme
+    let unreadCount: Int
+    let onOpenTransfers: () -> Void
 
-    @State private var recent: [RecentAccessItem] = []
-    @State private var quickAccess: [QuickAccessItem] = []
+    @State private var quickItems: [QuickAccessItem] = []
+    @State private var recentItems: [RecentAccessItem] = []
     @State private var previewNode: DriveNode?
+    @State private var openSearch = false
+    @State private var openMessages = false
+    @State private var openRecent = false
+
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        if hour < 6 { return "夜深了" }
+        if hour < 12 { return "早安" }
+        if hour < 18 { return "午后好" }
+        return "晚上好"
+    }
 
     var body: some View {
-        List {
-            // 快捷入口宫格
-            Section {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                    quickLink(title: "相册", icon: "photo.on.rectangle.angled", color: .green) { PhotosTimelineView() }
-                    quickLink(title: "收藏", icon: "star.fill", color: .orange) { FileBrowserView(source: .favorites) }
-                    quickLink(title: "离线", icon: "arrow.down.circle.fill", color: .blue) { FileBrowserView(source: .offline) }
-                    quickLink(title: "扫文档", icon: "doc.viewfinder", color: .purple) { DocumentScannerToolView() }
-                    quickLink(title: "私密", icon: "lock.shield.fill", color: .indigo) { PrivateVaultGateView() }
-                    quickLink(title: "搜索", icon: "magnifyingglass", color: .teal) { FileBrowserView(source: .search(query: "")) }
-                    quickLink(title: "传输", icon: "arrow.up.arrow.down.circle.fill", color: .cyan) { TransferCenterView() }
-                    quickLink(title: "消息", icon: "bell.fill", color: .pink) { MessagesInboxView() }
+        let user = SessionManager.shared.currentUser
+        ZStack {
+            MoonlightPageBackground()
+            VStack(spacing: 0) {
+                // 固定顶部 BrandBar（Logo + 站点名 | 传输任务 + 消息中心）
+                HStack {
+                    HStack(spacing: 8) {
+                        Image("BrandLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 32, height: 32)
+                        Text("挽月云盘")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                    }
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Button(action: onOpenTransfers) {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                    .frame(width: 40, height: 40)
+                                if TransferEngine.shared.activeCount > 0 {
+                                    Circle().fill(MoonlightTheme.primary).frame(width: 7, height: 7).offset(x: -7, y: 8)
+                                }
+                            }
+                        }
+                        Button { openMessages = true } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "envelope")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                    .frame(width: 40, height: 40)
+                                if unreadCount > 0 {
+                                    Circle().fill(MoonlightTheme.primary).frame(width: 7, height: 7).offset(x: -7, y: 8)
+                                }
+                            }
+                        }
+                    }
                 }
-                .padding(.vertical, 6)
-            }
+                .padding(.horizontal, 20)
+                .frame(height: 56)
 
-            if !spaces.isEmpty {
-                Section("我的空间") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        // 欢迎区 + 搜索框 + Moonlight Hero 卡片
+                        VStack(alignment: .leading, spacing: 18) {
+                            HStack(alignment: .center) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("你的私人云端")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .tracking(1.6)
+                                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                    Text("\(greeting)，\(user?.displayName.isEmpty == false ? user!.displayName : "欢迎回来")")
+                                        .font(.system(size: 26, weight: .bold))
+                                        .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Text(String((user?.displayName.isEmpty == false ? user!.displayName : "挽").prefix(1)))
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(MoonlightTheme.avatarGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            }
+
+                            // 搜索入口条（1:1 复刻 m-home-search）
+                            Button { openSearch = true } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "magnifyingglass")
+                                    Text("搜索文件、照片和文档")
+                                    Spacer()
+                                }
+                                .font(.system(size: 14))
+                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                .padding(.horizontal, 16)
+                                .frame(height: 50)
+                                .background(MoonlightTheme.cardGradient(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke(MoonlightTheme.cardBorder(scheme), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            // 月光 Hero 卡片（1:1 复刻 m-home-hero + MoonlightCloud 插画 + 云端空间进度）
+                            MoonlightCard(cornerRadius: 24, padding: 20) {
+                                VStack(alignment: .leading, spacing: 18) {
+                                    HStack(alignment: .top) {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            Text("每一份珍贵，\n都安心收好。")
+                                                .font(.system(size: 21, weight: .bold))
+                                                .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                                .lineSpacing(4)
+                                            Text("照片、灵感与日常，在自己的云端井然有序。")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                .lineSpacing(3)
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "checkmark.shield.fill")
+                                                Text("私有存储 · 安全同步")
+                                            }
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(MoonlightTheme.primary)
+                                        }
+                                        Spacer(minLength: 4)
+                                        Image("MoonlightCloud")
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 122, height: 122)
+                                    }
+
+                                    // 底部云端空间进度条
+                                    VStack(spacing: 8) {
+                                        HStack {
+                                            Text("云端空间")
+                                            Spacer()
+                                            if let user {
+                                                Text("\(CloudlaneFormatters.formatBytes(user.usedBytes)) / \(CloudlaneFormatters.formatBytes(user.quotaBytes))")
+                                            } else {
+                                                Text("正在读取…")
+                                            }
+                                        }
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+
+                                        let ratio = (user != nil && user!.quotaBytes > 0)
+                                            ? min(1.0, Double(user!.usedBytes) / Double(user!.quotaBytes))
+                                            : 0.0
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .leading) {
+                                                Capsule().fill(MoonlightTheme.mutedBg(scheme))
+                                                Capsule()
+                                                    .fill(MoonlightTheme.quotaBarGradient)
+                                                    .frame(width: max(4, geo.size.width * ratio))
+                                            }
+                                        }
+                                        .frame(height: 5)
+                                    }
+                                }
+                            }
+                        }
+
+                        // 快捷访问横向卡片（1:1 复刻 quickItems）
+                        if !quickItems.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Label("快捷访问", systemImage: "pin.fill")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                    Spacer()
+                                    Text("\(quickItems.count) 项")
+                                        .font(.caption)
+                                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                }
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 12) {
+                                        ForEach(quickItems) { item in
+                                            MoonlightCard(cornerRadius: 22, padding: 14) {
+                                                ZStack(alignment: .topTrailing) {
+                                                    Button {
+                                                        previewNode = item.toDriveNode()
+                                                    } label: {
+                                                        VStack(alignment: .leading, spacing: 8) {
+                                                            NodeThumbnailView(node: item.toDriveNode(), size: 42)
+                                                            Text(item.name)
+                                                                .font(.system(size: 14, weight: .semibold))
+                                                                .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                                                .lineLimit(1)
+                                                            Text(item.spaceName)
+                                                                .font(.caption)
+                                                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                                .lineLimit(1)
+                                                        }
+                                                        .frame(width: 132, alignment: .leading)
+                                                    }
+                                                    .buttonStyle(.plain)
+
+                                                    Button {
+                                                        Task {
+                                                            try? await DriveAPI.setPin(spaceId: item.spaceId, nodeId: item.nodeId, enabled: false)
+                                                            quickItems.removeAll { $0.id == item.id }
+                                                            ToastCenter.shared.show("已取消快捷访问")
+                                                        }
+                                                    } label: {
+                                                        Image(systemName: "xmark")
+                                                            .font(.caption2)
+                                                            .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                            .padding(6)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 继续浏览（1:1 复刻 recentItems）
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label("继续浏览", systemImage: "clock")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                Spacer()
+                                Button { openRecent = true } label: {
+                                    HStack(spacing: 2) {
+                                        Text("查看全部")
+                                        Image(systemName: "chevron.right")
+                                    }
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(MoonlightTheme.primary)
+                                }
+                            }
+
+                            if recentItems.isEmpty {
+                                MoonlightCard(cornerRadius: 20, padding: 20) {
+                                    Text("最近打开过的文件会显示在这里")
+                                        .font(.subheadline)
+                                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                        .frame(maxWidth: .infinity, alignment: .center)
+                                }
+                            } else {
+                                VStack(spacing: 10) {
+                                    ForEach(recentItems.prefix(8)) { item in
+                                        Button {
+                                            previewNode = item.toDriveNode()
+                                        } label: {
+                                            MoonlightCard(cornerRadius: 20, padding: 14) {
+                                                HStack(spacing: 12) {
+                                                    NodeThumbnailView(node: item.toDriveNode(), size: 44)
+                                                    VStack(alignment: .leading, spacing: 3) {
+                                                        Text(item.name)
+                                                            .font(.system(size: 15, weight: .semibold))
+                                                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                                            .lineLimit(1)
+                                                        Text("\(item.spaceName) · \(CloudlaneFormatters.formatDate(item.accessedAt))")
+                                                            .font(.system(size: 13))
+                                                            .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                                    }
+                                                    Spacer()
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 108)
+                }
+                .refreshable { await load() }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(isPresented: $openSearch) { FileBrowserView(source: .search(query: "")) }
+        .navigationDestination(isPresented: $openMessages) { MessagesInboxView() }
+        .navigationDestination(isPresented: $openRecent) { FileBrowserView(source: .recent) }
+        .sheet(item: $previewNode) { node in UnifiedPreviewSheet(node: node) }
+        .task { await load() }
+    }
+
+    private func load() async {
+        async let r = try? DriveAPI.recentAccess()
+        async let q = try? DriveAPI.quickAccess()
+        recentItems = await r ?? []
+        quickItems = await q ?? []
+        SpotlightIndexer.index(nodes: recentItems.map { $0.toDriveNode() })
+    }
+}
+
+// MARK: - Tab 2：文件根视图（空间切换 Sheet + 完整目录工作台）
+
+struct FilesTabRootView: View {
+    @Binding var spaces: [Space]
+    @Binding var activeSpace: Space?
+    let onReloadSpaces: () async -> Void
+
+    @State private var showSwitcher = false
+    @State private var openSearch = false
+    @State private var showCreateSpace = false
+    @State private var newSpaceName = ""
+
+    var body: some View {
+        Group {
+            if let space = activeSpace {
+                FileBrowserView(
+                    source: .directory(spaceId: space.id, parentId: "0", title: space.name),
+                    embeddedSpaceTitle: space.name,
+                    onOpenSpaceSwitcher: { showSwitcher = true },
+                    onOpenSearch: { openSearch = true }
+                )
+                .id(space.id)
+            } else {
+                ZStack {
+                    MoonlightPageBackground()
+                    ProgressView("加载空间中...")
+                }
+            }
+        }
+        .navigationDestination(isPresented: $openSearch) {
+            FileBrowserView(source: .search(query: ""))
+        }
+        .sheet(isPresented: $showSwitcher) {
+            NavigationStack {
+                List {
                     ForEach(spaces) { space in
                         Button {
-                            onSelectSpace(space)
+                            activeSpace = space
+                            showSwitcher = false
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: space.isPrivate ? "lock.fill" : (space.kind == .shared ? "person.2.fill" : "externaldrive.fill"))
                                     .foregroundStyle(space.isPrivate ? .indigo : .blue)
                                 Text(space.name).foregroundStyle(.primary)
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !quickAccess.isEmpty {
-                Section("置顶与常用") {
-                    ForEach(quickAccess.prefix(6)) { item in
-                        Button { previewNode = item.toDriveNode() } label: {
-                            HStack(spacing: 12) {
-                                NodeThumbnailView(node: item.toDriveNode(), size: 40)
-                                VStack(alignment: .leading) {
-                                    Text(item.name).foregroundStyle(.primary).lineLimit(1)
-                                    Text(item.spaceName).font(.caption).foregroundStyle(.secondary)
+                                if space.id == activeSpace?.id {
+                                    Image(systemName: "checkmark").foregroundStyle(.blue)
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            if !recent.isEmpty {
-                Section("最近浏览") {
-                    ForEach(recent.prefix(8)) { item in
-                        Button { previewNode = item.toDriveNode() } label: {
-                            HStack(spacing: 12) {
-                                NodeThumbnailView(node: item.toDriveNode(), size: 40)
-                                VStack(alignment: .leading) {
-                                    Text(item.name).foregroundStyle(.primary).lineLimit(1)
-                                    Text("\(item.spaceName) · \(CloudlaneFormatters.formatDate(item.accessedAt))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                .navigationTitle("切换空间")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { showSwitcher = false } }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showCreateSpace = true } label: { Label("新建空间", systemImage: "plus") }
                     }
                 }
             }
-        }
-        .navigationTitle("挽月云盘")
-        .sheet(item: $previewNode) { node in UnifiedPreviewSheet(node: node) }
-        .refreshable { await load() }
-        .task { await load() }
-    }
-
-    private func quickLink<Dest: View>(title: String, icon: String, color: Color, @ViewBuilder destination: () -> Dest) -> some View {
-        NavigationLink(destination: destination) {
-            VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(color)
-                    .frame(width: 44, height: 44)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func load() async {
-        async let r = try? DriveAPI.recentAccess()
-        async let q = try? DriveAPI.quickAccess()
-        recent = await r ?? []
-        quickAccess = await q ?? []
-        SpotlightIndexer.index(nodes: recent.map { $0.toDriveNode() })
-    }
-}
-
-// MARK: - 文件标签根视图（复用唯一 FileBrowserView）
-
-struct FilesTabRootView: View {
-    @Binding var spaces: [Space]
-    @Binding var activeSpace: Space?
-    @State private var showTrash = false
-
-    var body: some View {
-        Group {
-            if let space = activeSpace {
-                FileBrowserView(source: .directory(spaceId: space.id, parentId: "0", title: space.name))
-                    .id(space.id)
-                    .navigationDestination(isPresented: $showTrash) {
-                        FileBrowserView(source: .trash(spaceId: space.id))
+            .presentationDetents([.medium])
+            .alert("新建个人空间", isPresented: $showCreateSpace) {
+                TextField("空间名称", text: $newSpaceName)
+                Button("取消", role: .cancel) { newSpaceName = "" }
+                Button("创建") {
+                    let name = newSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    newSpaceName = ""
+                    guard !name.isEmpty else { return }
+                    Task {
+                        _ = try? await DriveAPI.createSpace(name: name, kind: .personal)
+                        await onReloadSpaces()
                     }
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Menu {
-                                ForEach(spaces) { s in
-                                    Button {
-                                        activeSpace = s
-                                    } label: {
-                                        Label(s.name, systemImage: s.id == space.id ? "checkmark" : (s.isPrivate ? "lock" : "folder"))
-                                    }
-                                }
-                                Divider()
-                                Button {
-                                    showTrash = true
-                                } label: {
-                                    Label("回收站", systemImage: "trash")
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(space.name).font(.headline)
-                                    Image(systemName: "chevron.down").font(.caption2)
-                                }
-                            }
-                        }
-                    }
-            } else {
-                ProgressView("加载空间中...")
+                }
             }
         }
     }
 }
 
-// MARK: - 私密空间解锁门禁（面容 ID + 密码）
+// MARK: - 私密空间门禁
 
 struct PrivateVaultGateView: View {
+    @Environment(\.colorScheme) private var scheme
     @State private var unlocked = false
     @State private var password = ""
     @State private var loading = false
@@ -252,38 +483,56 @@ struct PrivateVaultGateView: View {
                     }
                 }
         } else {
-            VStack(spacing: 20) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 56))
-                    .foregroundStyle(.indigo)
-                Text("私密空间已锁定")
-                    .font(.title2.bold())
-                SecureField("请输入私密空间密码", text: $password)
-                    .padding()
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal, 28)
+            ZStack {
+                MoonlightPageBackground()
+                VStack(spacing: 20) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(.indigo)
+                    Text("私密空间已锁定")
+                        .font(.title2.bold())
+                        .foregroundStyle(MoonlightTheme.foreground(scheme))
+                    Text("输入私密密码或使用面容 ID 解锁访问")
+                        .font(.caption)
+                        .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
 
-                Button {
-                    Task { await unlockWithPassword() }
-                } label: {
-                    if loading { ProgressView() } else { Text("密码解锁").fontWeight(.semibold) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(password.isEmpty || loading)
+                    MoonlightCard(cornerRadius: 24, padding: 20) {
+                        VStack(spacing: 14) {
+                            SecureField("请输入私密空间密码", text: $password)
+                                .padding(.horizontal, 14)
+                                .frame(height: 50)
+                                .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16))
+                            Button {
+                                Task { await unlockWithPassword() }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    if loading { ProgressView().tint(.white) }
+                                    else { Text("密码解锁").fontWeight(.semibold).foregroundStyle(.white) }
+                                    Spacer()
+                                }
+                                .frame(height: 48)
+                                .background(MoonlightTheme.fabGradient, in: RoundedRectangle(cornerRadius: 16))
+                            }
+                            .disabled(password.isEmpty || loading)
 
-                if BiometricAuth.checkAvailability().isAvailable {
-                    Button {
-                        Task { await unlockWithBiometric() }
-                    } label: {
-                        Label("使用 \(BiometricAuth.checkAvailability().label) 解锁", systemImage: "faceid")
+                            if BiometricAuth.checkAvailability().isAvailable {
+                                Button {
+                                    Task { await unlockWithBiometric() }
+                                } label: {
+                                    Label("使用 \(BiometricAuth.checkAvailability().label) 解锁", systemImage: "faceid")
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 44)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
                     }
-                    .buttonStyle(.bordered)
+                    .padding(.horizontal, 20)
                 }
             }
             .navigationTitle("私密空间")
-            .task {
-                unlocked = await TokenCoordinator.shared.hasActiveVaultToken()
-            }
+            .task { unlocked = await TokenCoordinator.shared.hasActiveVaultToken() }
         }
     }
 
@@ -311,44 +560,170 @@ struct PrivateVaultGateView: View {
     }
 }
 
-// MARK: - 我的中心
+// MARK: - Tab 4：1:1 复刻旧版 views/me/index.vue（个人资料卡 + 环形容量卡 + 分组菜单）
 
 struct MeHubView: View {
+    @Environment(\.colorScheme) private var scheme
+    let defaultSpaceId: String
+    let unreadCount: Int
+    @State private var showLogoutConfirm = false
+
     var body: some View {
         let user = SessionManager.shared.currentUser
-        List {
-            Section {
-                HStack(spacing: 14) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 48))
-                        .foregroundStyle(.blue)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(user?.displayName.isEmpty == false ? user!.displayName : "挽月用户")
-                            .font(.headline)
-                        if let user, user.quotaBytes > 0 {
-                            let ratio = Double(user.usedBytes) / Double(user.quotaBytes)
-                            ProgressView(value: min(1, ratio))
-                            Text("已用 \(CloudlaneFormatters.formatBytes(user.usedBytes)) / \(CloudlaneFormatters.formatBytes(user.quotaBytes))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+        let quotaPercent: Double = (user != nil && user!.quotaBytes > 0)
+            ? min(1.0, Double(user!.usedBytes) / Double(user!.quotaBytes))
+            : 0.0
+
+        ZStack {
+            MoonlightPageBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("我的")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(MoonlightTheme.foreground(scheme))
+                        .padding(.top, 12)
+
+                    // 用户资料卡片（1:1 复刻 me-profile-button）
+                    MoonlightCard(cornerRadius: 24, padding: 18) {
+                        HStack(spacing: 14) {
+                            Text(String((user?.displayName.isEmpty == false ? user!.displayName : "挽").prefix(1)))
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 56, height: 56)
+                                .background(MoonlightTheme.avatarGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(user?.displayName.isEmpty == false ? user!.displayName : "个人用户")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                    if user?.admin == true {
+                                        Text("管理员")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(MoonlightTheme.primary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2)
+                                            .background(MoonlightTheme.primary.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                Text(ServerConfigStore.shared.serverBaseURL?.host ?? "私人云端已连接")
+                                    .font(.caption)
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    // 云端容量大卡片 + 72x72 环形进度（1:1 复刻 m-quota-card + m-quota-ring）
+                    MoonlightCard(cornerRadius: 24, padding: 20) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("我的云端容量")
+                                    .font(.caption)
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                Text(user != nil ? CloudlaneFormatters.formatBytes(user!.usedBytes) : "—")
+                                    .font(.system(size: 28, weight: .bold))
+                                    .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                Text("总容量 \(user != nil ? CloudlaneFormatters.formatBytes(user!.quotaBytes) : "正在读取…")")
+                                    .font(.caption)
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                            }
+                            Spacer()
+                            ZStack {
+                                Circle()
+                                    .stroke(MoonlightTheme.mutedBg(scheme), lineWidth: 6)
+                                Circle()
+                                    .trim(from: 0, to: quotaPercent)
+                                    .stroke(MoonlightTheme.primary, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                Text("\(Int(quotaPercent * 100))%")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(MoonlightTheme.primary)
+                            }
+                            .frame(width: 72, height: 72)
+                        }
+                    }
+
+                    // 文件与工具（1:1 复刻旧版顺序与图标色）
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("文件与工具")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                            .padding(.horizontal, 4)
+                        MoonlightCard(cornerRadius: 20, padding: 0) {
+                            VStack(spacing: 0) {
+                                NavigationLink { PhotosTimelineView() } label: {
+                                    MoonlightMenuRow(title: "相册", icon: "photo.on.rectangle.angled", iconColor: .purple)
+                                }
+                                NavigationLink { PhotoBackupSettingsView() } label: {
+                                    MoonlightMenuRow(title: "照片备份", icon: "icloud.and.arrow.up", iconColor: .teal)
+                                }
+                                NavigationLink { TransferCenterView() } label: {
+                                    MoonlightMenuRow(
+                                        title: "传输任务",
+                                        icon: "arrow.up.arrow.down",
+                                        iconColor: .blue,
+                                        badge: TransferEngine.shared.activeCount > 0 ? "\(TransferEngine.shared.activeCount)" : nil
+                                    )
+                                }
+                                NavigationLink { FileBrowserView(source: .favorites) } label: {
+                                    MoonlightMenuRow(title: "我的收藏", icon: "star.fill", iconColor: .orange)
+                                }
+                                NavigationLink { MessagesInboxView() } label: {
+                                    MoonlightMenuRow(
+                                        title: "消息中心",
+                                        icon: "bell.fill",
+                                        iconColor: .indigo,
+                                        badge: unreadCount > 0 ? "\(unreadCount)" : nil
+                                    )
+                                }
+                                NavigationLink { PrivateVaultGateView() } label: {
+                                    MoonlightMenuRow(title: "私密空间", icon: "lock.fill", iconColor: .indigo)
+                                }
+                                NavigationLink { FileBrowserView(source: .offline) } label: {
+                                    MoonlightMenuRow(title: "离线文件", icon: "arrow.down.circle.fill", iconColor: .teal)
+                                }
+                                NavigationLink { DocumentScannerToolView() } label: {
+                                    MoonlightMenuRow(title: "文档扫描", icon: "doc.viewfinder", iconColor: .orange)
+                                }
+                                NavigationLink { FileBrowserView(source: .trash(spaceId: defaultSpaceId)) } label: {
+                                    MoonlightMenuRow(title: "回收站", icon: "trash", iconColor: .gray, showDivider: false)
+                                }
+                            }
+                        }
+                    }
+
+                    // 常用设置
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("常用设置")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                            .padding(.horizontal, 4)
+                        MoonlightCard(cornerRadius: 20, padding: 0) {
+                            VStack(spacing: 0) {
+                                NavigationLink { SecuritySettingsView() } label: {
+                                    MoonlightMenuRow(title: "账户与安全", icon: "faceid", iconColor: .blue)
+                                }
+                                NavigationLink { CacheSettingsView() } label: {
+                                    MoonlightMenuRow(title: "存储与缓存", icon: "internaldrive", iconColor: .cyan)
+                                }
+                                NavigationLink { ServerConfigView() } label: {
+                                    MoonlightMenuRow(title: "服务器配置", icon: "server.rack", iconColor: .purple)
+                                }
+                                Button { showLogoutConfirm = true } label: {
+                                    MoonlightMenuRow(title: "退出登录", icon: "rectangle.portrait.and.arrow.right", iconColor: .red, showDivider: false)
+                                }
+                            }
                         }
                     }
                 }
-                .padding(.vertical, 6)
-            }
-
-            Section("常用工具") {
-                NavigationLink { TransferCenterView() } label: { Label("传输任务中心", systemImage: "arrow.up.arrow.down.circle") }
-                NavigationLink { FileBrowserView(source: .offline) } label: { Label("离线文件", systemImage: "arrow.down.circle") }
-                NavigationLink { PhotosTimelineView() } label: { Label("云端相册", systemImage: "photo.on.rectangle") }
-                NavigationLink { DocumentScannerToolView() } label: { Label("文档扫描转 PDF", systemImage: "doc.viewfinder") }
-                NavigationLink { MessagesInboxView() } label: { Label("消息中心", systemImage: "bell") }
-            }
-
-            Section {
-                NavigationLink { SettingsHomeView() } label: { Label("系统设置", systemImage: "gearshape") }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 108)
             }
         }
-        .navigationTitle("我的")
+        .toolbar(.hidden, for: .navigationBar)
+        .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) { Task { await AuthAPI.logout() } }
+            Button("取消", role: .cancel) {}
+        }
     }
 }

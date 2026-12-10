@@ -1,8 +1,9 @@
 import CloudlaneKit
 import SwiftUI
 
-/// 服务器地址配置页（首次启动与设置中复用）
+/// 服务器地址配置页（月光轻拟态风格）
 struct ServerConfigView: View {
+    @Environment(\.colorScheme) private var scheme
     var onConfigured: (() -> Void)?
 
     @State private var inputURL: String = ServerConfigStore.shared.serverBaseURL?.absoluteString ?? ""
@@ -11,47 +12,95 @@ struct ServerConfigView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("例如 https://cloud.example.com", text: $inputURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("自托管云盘服务器地址")
-                } footer: {
-                    Text("支持 HTTPS 域名或局域网 http://IP:端口，自动补全 /api 路径。")
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).foregroundStyle(.red).font(.footnote)
-                    }
-                }
-
-                Section {
-                    Button {
-                        Task { await saveAndContinue() }
-                    } label: {
-                        HStack {
+            ZStack {
+                MoonlightPageBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("挽月云盘 · 私人的云端")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                Text("连接服务器")
+                                    .font(.system(size: 28, weight: .bold))
+                                    .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                Text("输入你的自托管云盘地址，支持 HTTPS 域名或局域网 IP。")
+                                    .font(.caption)
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                            }
                             Spacer()
-                            if testing { ProgressView() } else { Text("连接并保存").fontWeight(.semibold) }
-                            Spacer()
+                            Image("MoonlightCloud")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 110, height: 110)
+                        }
+                        .padding(.top, 12)
+
+                        MoonlightCard(cornerRadius: 24, padding: 20) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("服务器地址")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                TextField("例如 https://cloud.example.com", text: $inputURL)
+                                    .keyboardType(.URL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 50)
+                                    .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                                if let errorMessage {
+                                    Text(errorMessage).foregroundStyle(.red).font(.footnote)
+                                }
+
+                                Button {
+                                    Task { await saveAndContinue() }
+                                } label: {
+                                    HStack {
+                                        Spacer()
+                                        if testing { ProgressView().tint(.white) }
+                                        else { Text("连接并保存").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
+                                        Spacer()
+                                    }
+                                    .frame(height: 50)
+                                    .background(MoonlightTheme.fabGradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                }
+                                .disabled(testing || inputURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+
+                        let history = ServerConfigStore.shared.history
+                        if !history.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("历史服务器")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                    .padding(.horizontal, 4)
+                                MoonlightCard(cornerRadius: 20, padding: 0) {
+                                    VStack(spacing: 0) {
+                                        ForEach(Array(history.enumerated()), id: \.offset) { idx, item in
+                                            Button {
+                                                inputURL = item
+                                            } label: {
+                                                MoonlightMenuRow(
+                                                    title: item,
+                                                    icon: "server.rack",
+                                                    iconColor: MoonlightTheme.primary,
+                                                    showDivider: idx < history.count - 1
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    .disabled(testing || inputURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                let history = ServerConfigStore.shared.history
-                if !history.isEmpty {
-                    Section("历史服务器") {
-                        ForEach(history, id: \.self) { item in
-                            Button(item) { inputURL = item }
-                        }
-                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 32)
                 }
             }
-            .navigationTitle("服务器配置")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 
@@ -69,7 +118,7 @@ struct ServerConfigView: View {
     }
 }
 
-/// 邮箱登录 / 注册 / 找回密码一体化认证页
+/// 1:1 复刻旧版 AuthLayout.vue 的登录/注册/找回密码页
 struct AuthView: View {
     enum Mode: String, CaseIterable {
         case login = "登录"
@@ -77,6 +126,7 @@ struct AuthView: View {
         case reset = "找回密码"
     }
 
+    @Environment(\.colorScheme) private var scheme
     @State private var mode: Mode = .login
     @State private var email = ""
     @State private var password = ""
@@ -87,75 +137,117 @@ struct AuthView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 24) {
-                    VStack(spacing: 8) {
-                        Image(systemName: "cloud.fill")
-                            .font(.system(size: 56))
-                            .foregroundStyle(.blue.gradient)
-                        Text("挽月云盘")
-                            .font(.largeTitle.bold())
-                        if let server = ServerConfigStore.shared.serverBaseURL?.host {
-                            Text(server)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 28)
-
-                    Picker("模式", selection: $mode) {
-                        ForEach(Mode.allCases, id: \.self) { m in Text(m.rawValue).tag(m) }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-
-                    VStack(spacing: 14) {
-                        TextField("邮箱地址", text: $email)
-                            .keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding()
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-
-                        if mode != .login {
-                            HStack(spacing: 10) {
-                                TextField("邮箱验证码", text: $code)
-                                    .keyboardType(.numberPad)
-                                    .padding()
-                                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                                Button(codeSent ? "重发" : "获取验证码") {
-                                    Task { await sendCode() }
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(email.isEmpty || loading)
-                            }
-                        }
-
-                        SecureField(mode == .reset ? "新密码" : "密码", text: $password)
-                            .padding()
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-
-                        Button {
-                            Task { await submit() }
-                        } label: {
+            ZStack {
+                MoonlightPageBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        // 顶部 Logo + 标题 + MoonlightCloud 插画（1:1 复刻 AuthLayout.vue）
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack {
+                                Image("BrandLogo")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 40, height: 40)
+                                    .padding(8)
+                                    .background(MoonlightTheme.cardGradient(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .shadow(color: MoonlightTheme.cardShadow(scheme), radius: 8, y: 3)
                                 Spacer()
-                                if loading { ProgressView().tint(.white) }
-                                else { Text(mode.rawValue).fontWeight(.semibold) }
-                                Spacer()
+                                Button {
+                                    showServerConfig = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "server.rack")
+                                        Text(ServerConfigStore.shared.serverBaseURL?.host ?? "切换服务器")
+                                            .lineLimit(1)
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(MoonlightTheme.cardGradient(scheme), in: Capsule())
+                                }
                             }
-                            .padding(.vertical, 14)
+
+                            Text("挽月云盘 · 私人的云端")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                .padding(.top, 6)
+
+                            Text(mode == .login ? "欢迎回来" : (mode == .register ? "创建账号" : "找回密码"))
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundStyle(MoonlightTheme.foreground(scheme))
+
+                            HStack(alignment: .center, spacing: 12) {
+                                Text("照片、文件与每一次灵感，都在这里，安心等你。")
+                                    .font(.caption)
+                                    .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
+                                    .lineSpacing(4)
+                                Spacer()
+                                Image("MoonlightCloud")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 118, height: 118)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(loading || email.isEmpty || password.isEmpty || (mode != .login && code.isEmpty))
+                        .padding(.top, 16)
+
+                        MoonlightCard(cornerRadius: 28, padding: 20) {
+                            VStack(spacing: 14) {
+                                MoonlightSegmentedControl(
+                                    items: Mode.allCases.map { ($0, $0.rawValue) },
+                                    selection: $mode
+                                )
+
+                                TextField("邮箱地址", text: $email)
+                                    .keyboardType(.emailAddress)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 50)
+                                    .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                                if mode != .login {
+                                    HStack(spacing: 10) {
+                                        TextField("邮箱验证码", text: $code)
+                                            .keyboardType(.numberPad)
+                                            .padding(.horizontal, 14)
+                                            .frame(height: 50)
+                                            .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        Button(codeSent ? "重发" : "获取验证码") {
+                                            Task { await sendCode() }
+                                        }
+                                        .font(.subheadline.weight(.medium))
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 50)
+                                        .background(MoonlightTheme.mutedBg(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .disabled(email.isEmpty || loading)
+                                    }
+                                }
+
+                                SecureField(mode == .reset ? "新密码" : "密码", text: $password)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 50)
+                                    .background(MoonlightTheme.insetBg(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                                Button {
+                                    Task { await submit() }
+                                } label: {
+                                    HStack {
+                                        Spacer()
+                                        if loading { ProgressView().tint(.white) }
+                                        else { Text(mode.rawValue).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white) }
+                                        Spacer()
+                                    }
+                                    .frame(height: 50)
+                                    .background(MoonlightTheme.fabGradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                }
+                                .padding(.top, 4)
+                                .disabled(loading || email.isEmpty || password.isEmpty || (mode != .login && code.isEmpty))
+                            }
+                        }
                     }
-                    .padding(.horizontal)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("切换服务器") { showServerConfig = true }
-                        .font(.footnote)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 32)
                 }
             }
             .sheet(isPresented: $showServerConfig) {
@@ -208,9 +300,10 @@ struct AuthView: View {
 struct AppLockOverlayView: View {
     var body: some View {
         VStack(spacing: 20) {
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(.blue)
+            Image("BrandLogo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 68, height: 68)
             Text("挽月云盘已锁定")
                 .font(.title2.bold())
             Button("验证身份解锁") {

@@ -137,6 +137,43 @@ public enum DriveAPI {
         return try await APIClient.shared.get("/v1/spaces/\(spaceId)/nodes", options: APIRequestOptions(query: q))
     }
 
+    public static func nodes(
+        spaceId: String,
+        parentId: String = "0",
+        category: String?,
+        page: Int = 1,
+        pageSize: Int = 60,
+        sort: String = "updatedAt",
+        order: String = "desc",
+        hidden: Bool = false
+    ) async throws -> NodePage {
+        var q: [String: String?] = [
+            "parentId": parentId,
+            "page": String(page),
+            "pageSize": String(pageSize),
+            "sort": sort,
+            "order": order
+        ]
+        if let category, !category.isEmpty, category != "ALL" { q["category"] = category }
+        if hidden { q["hidden"] = "true" }
+        return try await APIClient.shared.get("/v1/spaces/\(spaceId)/nodes", options: APIRequestOptions(query: q))
+    }
+
+    public static func directoryStats(spaceId: String, parentId: String = "0", hidden: Bool = false) async throws -> DirectoryStats {
+        try await APIClient.shared.get("/v1/spaces/\(spaceId)/stats", options: APIRequestOptions(query: [
+            "parentId": parentId,
+            "hidden": hidden ? "true" : "false"
+        ]))
+    }
+
+    public static func executeBatch(spaceId: String, action: String, nodeIds: [String], targetSpaceId: String? = nil, targetParentId: String? = nil) async throws -> BatchExecuteResult {
+        struct Payload: Encodable { let action: String; let nodeIds: [String]; let targetSpaceId: String?; let targetParentId: String? }
+        return try await APIClient.shared.post(
+            "/v1/spaces/\(spaceId)/batch/execute",
+            body: Payload(action: action, nodeIds: nodeIds, targetSpaceId: targetSpaceId, targetParentId: targetParentId)
+        )
+    }
+
     public static func ancestors(spaceId: String, nodeId: String) async throws -> [DriveNode] {
         try await APIClient.shared.get("/v1/spaces/\(spaceId)/nodes/\(nodeId)/ancestors")
     }
