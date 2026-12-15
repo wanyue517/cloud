@@ -26,7 +26,9 @@ public class LivePhotoController {
 
     @PostMapping
     public R<LivePhotoService.State> pair(Authentication auth, @PathVariable long space, @PathVariable long id,
-            @Valid @RequestBody PairInput input) throws IOException {
+            @Valid @RequestBody PairInput input, @RequestParam(required=false) String backupTicket) throws IOException {
+        if (backupTicket!=null) return R.ok(service.pairBackup(((UserIdPrincipal)auth.getPrincipal()).userId(),
+                space,id,input.versionId(),input.videoNodeId(),input.posterNodeId(),backupTicket));
         return R.ok(service.pair(((UserIdPrincipal) auth.getPrincipal()).userId(), space, id, input.versionId(), input.videoNodeId(), input.posterNodeId()));
     }
 

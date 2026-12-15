@@ -15,9 +15,9 @@ import java.util.List;
 public class MediaSourceMetadataService {
     private final JdbcTemplate db;
     private final DriveService drive;
-    private final JsonMapper json = new JsonMapper();
+    private static final JsonMapper json = new JsonMapper();
     public MediaSourceMetadataService(JdbcTemplate db, DriveService drive) { this.db = db; this.drive = drive; }
-    private String digest(Object value) {
+    private static String digest(Object value) {
         try {
             return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                     .digest(json.writeValueAsBytes(value)));
@@ -70,6 +70,10 @@ public class MediaSourceMetadataService {
             @NotNull @Pattern(regexp="[0-9a-f]{64}") String assetId,
             @Min(-2208988800000L) @Max(7258118400000L) Long modifiedAtMs,
             @Size(max=255) String originalFilename,@Pattern(regexp="[0-9a-fA-F-]{36}") String ticket) {}
+    static String pairKey(String photo,long size,String video,long videoSize) {
+        return digest(List.of(photo.toLowerCase(java.util.Locale.ROOT),size,video.toLowerCase(java.util.Locale.ROOT),videoSize));
+    }
+
     public record Decision(String outcome,String nodeId) {}
 
     @Transactional
@@ -90,7 +94,7 @@ public class MediaSourceMetadataService {
             return new Decision("REUSED",Long.toString(hit.node()));
         }
         if (!live) return new Decision("MISSING",null);
-        String key = digest(List.of(p.sha256(),p.size(),p.videoSha256(),p.videoSize()));
+        String key = pairKey(p.sha256(),p.size(),p.videoSha256(),p.videoSize());
         var active = db.queryForList("""
                 SELECT ticket,user_id FROM photo_backup_live_claim WHERE space_id=? AND parent_id=?
                   AND pair_key=UNHEX(?) AND expires_at>UTC_TIMESTAMP(3) FOR UPDATE
@@ -169,7 +173,10 @@ public class MediaSourceMetadataService {
                 SELECT n.id node_id, COALESCE(src.id,0) source_id, src.asset_id,src.platform,src.original_filename,
                        n.name,b.size_bytes,b.sha256,src.modified_at,COALESCE(src.taken_at,m.taken_at) taken_at,
                        COALESCE(src.width,m.width) width,COALESCE(src.height,m.height) height,v.mime_type,
-                       (lp.photo_version_id IS NOT NULL OR COALESCE(src.media_subtype,'')='LIVE') is_live,
+                       (lp.photo_version_id IS NOT NULL OR EXISTS (SELECT 1 FROM media_asset_source ls
+                           WHERE ls.version_id=v.id AND ls.media_subtype='LIVE')
+                           OR EXISTS (SELECT 1 FROM upload_session us WHERE us.file_id=n.id AND us.backup_conflict='LIVE'
+                               AND us.completion_sha256=b.sha256)) is_live,
                        (lp.photo_version_id IS NOT NULL AND vb.id IS NOT NULL
                           AND (lp.poster_node_id IS NULL OR pb.id IS NOT NULL)) live_complete,
                        vb.sha256 video_sha256,vb.size_bytes video_size

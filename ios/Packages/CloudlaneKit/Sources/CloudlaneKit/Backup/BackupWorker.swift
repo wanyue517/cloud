@@ -211,7 +211,7 @@ struct BackupWorker {
         if let videoID, let posterID {
             try await validate()
             try await DriveAPI.pairLivePhoto(spaceId: config.targetSpaceId, nodeId: node, versionId: version,
-                                             videoNodeId: videoID, posterNodeId: posterID)
+                                             videoNodeId: videoID, posterNodeId: posterID, backupTicket: entry.ticket)
         }
         return entry.tracks[role]?.outcome == "REPLACED" ? .replaced : .committed
     }

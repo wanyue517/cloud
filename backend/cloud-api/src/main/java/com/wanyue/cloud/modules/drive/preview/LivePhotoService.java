@@ -91,6 +91,31 @@ public class LivePhotoService {
         return new State(true, asset.status(), asset.errorMessage());
     }
 
+    // 上传可能跨越租约有效期。绑定前根据当前原件重新计算键，过期任务不得覆盖后来的预约。
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
+    public State pairBackup(long user,long space,long node,long version,long videoNode,Long posterNode,String ticket) throws IOException {
+        drive.access(user,space,true,true);
+        long parent = Long.parseLong(drive.getNode(space,node,false).parentId());
+        drive.lockBackupDirectory(user,space,parent);
+        var photo = drive.mediaSource(user,space,node,null);
+        var video = drive.mediaSource(user,space,videoNode,null);
+        if (photo.versionId()!=version || photo.etag()==null || video.etag()==null
+                || drive.isProtectedMedia(space,node) || drive.isProtectedMedia(space,videoNode)
+                || Long.parseLong(drive.getNode(space,videoNode,false).parentId())!=parent
+                || posterNode!=null && (drive.isProtectedMedia(space,posterNode)
+                    || Long.parseLong(drive.getNode(space,posterNode,false).parentId())!=parent))
+            throw BizException.conflict("实况原件或所在目录已变化");
+        String key = MediaSourceMetadataService.pairKey(photo.etag(),photo.size(),video.etag(),video.size());
+        int removed = db.update("""
+                DELETE FROM photo_backup_live_claim WHERE space_id=? AND parent_id=? AND pair_key=UNHEX(?)
+                  AND user_id=? AND ticket=? AND expires_at>UTC_TIMESTAMP(3)
+                """,space,parent,key,user,ticket);
+        if (removed!=1) throw BizException.conflict("实况预约已变化，请重新核验");
+        var prior = drive.matchBackup(space,parent,photo.etag(),photo.size(),"LIVE",video.etag(),video.size());
+        if (prior!=null && prior.node()!=node) throw BizException.conflict("已存在相同实况，请重新核验");
+        return pair(user,space,node,version,videoNode,posterNode);
+    }
+
     @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public State pair(long user, long space, long node, long version, long videoNode) throws IOException {
         return pair(user, space, node, version, videoNode, null);

@@ -459,11 +459,12 @@ public enum DriveAPI {
     }
 
     // Live Photo Pairing & Parts
-    public static func pairLivePhoto(spaceId: String, nodeId: String, versionId: String, videoNodeId: String, posterNodeId: String?) async throws {
+    public static func pairLivePhoto(spaceId: String, nodeId: String, versionId: String, videoNodeId: String, posterNodeId: String?, backupTicket: String? = nil) async throws {
         struct Payload: Encodable { let versionId: String; let videoNodeId: String; let posterNodeId: String? }
         let _: EmptyData = try await APIClient.shared.post(
             "/v1/spaces/\(spaceId)/nodes/\(nodeId)/live-photo",
-            body: Payload(versionId: versionId, videoNodeId: videoNodeId, posterNodeId: posterNodeId)
+            body: Payload(versionId: versionId, videoNodeId: videoNodeId, posterNodeId: posterNodeId),
+            options: APIRequestOptions(query: ["backupTicket": backupTicket])
         )
     }
 

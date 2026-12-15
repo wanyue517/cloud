@@ -330,7 +330,8 @@ public class DriveService {
                 """ : """
                 LEFT JOIN live_photo_pair lp ON lp.photo_version_id=v.id
                 LEFT JOIN media_asset_source ms ON ms.version_id=v.id AND ms.media_subtype='LIVE'
-                WHERE lp.photo_version_id IS NULL AND ms.id IS NULL
+                LEFT JOIN upload_session us ON us.file_id=n.id AND us.backup_conflict='LIVE' AND us.completion_sha256=b.sha256
+                WHERE lp.photo_version_id IS NULL AND ms.id IS NULL AND us.id IS NULL
                 """;
         var rows = db.query("""
                 SELECT n.id,v.id,n.name,v.mime_type FROM blob_object b
@@ -375,7 +376,8 @@ public class DriveService {
             boolean independent = "FILE".equals(row.get("node_type")) && !DirectUploadService.enabled(row.get("hidden"))
                     && row.get("live_photo_owner_id") == null && !isProtectedMedia(space, node)
                     && db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=? FOR UPDATE", row.get("current_version_id")).isEmpty()
-                    && (!byContent || db.queryForList("SELECT id FROM media_asset_source WHERE version_id=? AND media_subtype='LIVE' FOR UPDATE",row.get("current_version_id")).isEmpty());
+                    && (!byContent || db.queryForList("SELECT id FROM media_asset_source WHERE version_id=? AND media_subtype='LIVE' FOR UPDATE",row.get("current_version_id")).isEmpty()
+                        && db.queryForList("SELECT id FROM upload_session WHERE file_id=? AND backup_conflict='LIVE' AND completion_sha256=? FOR UPDATE",node,row.get("sha256")).isEmpty());
             if (independent) {
                 resolveNodeAccess(user, space, node, true, false);
                 if (!"LIVE".equals(conflict) && sha256 != null && row.get("sha256") != null
