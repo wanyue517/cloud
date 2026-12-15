@@ -516,6 +516,7 @@ public struct RecentAccessItem: Decodable, Sendable, Identifiable, Hashable {
 
 public struct UploadSession: Decodable, Sendable, Identifiable {
     public let id: String
+    public let backupOutcome: String?
     public let uploadMode: String?
     public let spaceId: String
     public let parentId: String?
@@ -532,13 +533,14 @@ public struct UploadSession: Decodable, Sendable, Identifiable {
     public let completionError: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, uploadMode, spaceId, parentId, name, size, sizeBytes, chunkSize, chunkCount
+        case id, backupOutcome, uploadMode, spaceId, parentId, name, size, sizeBytes, chunkSize, chunkCount
         case received, receivedCount, status, fileId, errorMessage, completionError
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeStringID(forKey: .id)
+        backupOutcome = try? c.decodeIfPresent(String.self, forKey: .backupOutcome)
         uploadMode = try? c.decodeIfPresent(String.self, forKey: .uploadMode)
         spaceId = c.decodeStringIDIfPresent(forKey: .spaceId) ?? "0"
         parentId = c.decodeStringIDIfPresent(forKey: .parentId)

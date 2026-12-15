@@ -409,7 +409,7 @@ public final class PhotoBackupEngine {
         batchTotal = 0
         activeTaskProgress = 0
         statusText = "正在获取云端备份记录"
-        let index = try await BackupIndex.fetch(space: options.targetSpaceId, parent: options.targetParentId)
+        let index = try await BackupIndex.fetch(space: options.targetSpaceId, parent: options.targetParentId, scope: id)
         try validate()
         let records = try await BackupStore.shared.load(id)
         let defaults = CloudlaneConfig.sharedDefaults
@@ -423,13 +423,13 @@ public final class PhotoBackupEngine {
         }
         try validate()
         var queue: [(PHAsset,String)] = []
-        var deferred = 0
+        var deferred = 0, local = 0, skipped = 0
         var resumable: [(PHAsset,String)] = []
         for asset in assets {
             let key = Self.backupKey(for: asset)
             if let row = records[key], !preview {
-                if row.state == "done" { found += 1; continue }
-                if row.state == "skipped" && options.conflictPolicy == "SKIP" { continue }
+                if row.state == "done" { local += 1; found += 1; continue }
+                if row.state == "skipped" && options.conflictPolicy == "SKIP" { skipped += 1; continue }
                 if let date = row.retryAt, date > Date() { deferred += 1; continue }
                 if !row.tracks.isEmpty { resumable.append((asset,key)); continue }
             }
@@ -439,7 +439,7 @@ public final class PhotoBackupEngine {
         batchTotal = queue.count
         unresolved = deferred
         let limit = min(maxBatch, queue.count)
-        var cursor = 0, completed = 0, skipped = 0, failures = 0
+        var cursor = 0, completed = 0, replaced = 0, failures = 0
         var lastError: String?
         typealias Outcome = (String, Result<BackupWorker.Result, Error>)
         try await withThrowingTaskGroup(of: Outcome.self) { group in
@@ -476,6 +476,9 @@ public final class PhotoBackupEngine {
                 var done = BackupStore.Entry()
                 done.state = "done"
                 switch result {
+                case .success(.verified):
+                    // 预检只报告内容命中，正式备份时才允许补写来源。
+                    found += 1
                 case .success(.existing):
                     found += 1
                     if records[key]?.state != "done" { try await BackupStore.shared.save(done, scope: id, key: key) }
@@ -493,6 +496,9 @@ public final class PhotoBackupEngine {
                     done.state = "skipped"
                     try await BackupStore.shared.save(done, scope: id, key: key)
                     skipped += 1
+                case .success(.replaced):
+                    try await BackupStore.shared.save(done, scope: id, key: key)
+                    replaced += 1
                 case .success(.committed):
                     try await BackupStore.shared.save(done, scope: id, key: key)
                     completed += 1
@@ -518,12 +524,12 @@ public final class PhotoBackupEngine {
             lastSync = Date()
             defaults.set(lastSync, forKey: "sync." + id)
         }
-        if completed > 0 {
+        if completed + replaced > 0 {
             config.lastRunAt = Date()
-            if options.notificationsEnabled { sendCompletionNotification(uploaded: completed) }
+            if options.notificationsEnabled { sendCompletionNotification(uploaded: completed + replaced) }
         }
         statusText = preview ? "只读预检 · 已匹配 \(found) · 待备份 \(pending)" :
-            "已匹配 \(found) · 已提交 \(completed) · 跳过 \(skipped)"
+            "本机记录 \(local) · 云端复用 \(found - local) · 新增 \(completed) · 更新 \(replaced) · 跳过 \(skipped)"
         if remaining > 0 { statusText += " · 待扫描 \(remaining)" }
         if unresolved > 0 { statusText += " · 待核验 \(unresolved)" }
         if let lastError { statusText += "\n" + lastError }

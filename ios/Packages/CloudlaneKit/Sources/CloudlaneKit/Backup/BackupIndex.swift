@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import SQLite3
 
-struct CloudAsset: Decodable {
+struct CloudAsset: Codable {
     let nodeId: String
     let assetId, platform, sha256, videoSha256: String?
     let size: Int64
@@ -11,10 +11,39 @@ struct CloudAsset: Decodable {
     let livePhoto, livePhotoComplete: Bool
 }
 
-struct SnapshotPage: Decodable {
+struct SnapshotPage: Codable {
+    let revision: String?
+    let unchanged: Bool?
     let snapshotVersion: Int
     let items: [CloudAsset]
     let nextNodeId, nextSourceId: String?
+}
+
+extension SnapshotPage {
+    func archive() throws -> Data {
+        let body = try JSONEncoder().encode(self)
+        return Data(SHA256.hash(data: body)) + body
+    }
+
+    static func restore(_ data: Data) -> Self? {
+        let body = data.dropFirst(32)
+        guard data.prefix(32).elementsEqual(SHA256.hash(data: body)) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: body)
+    }
+
+    func resolve(_ cached: Self?) throws -> Self {
+        guard snapshotVersion == 2, revision?.count == 64, let unchanged,
+              (nextNodeId == nil) == (nextSourceId == nil) else {
+            throw CloudlaneError.networkError("备份服务版本或分页信息异常")
+        }
+        if !unchanged { return self }
+        guard let cached, cached.snapshotVersion == 2, cached.unchanged == false,
+              cached.revision == revision, cached.nextNodeId == nextNodeId,
+              cached.nextSourceId == nextSourceId else {
+            throw CloudlaneError.networkError("备份缓存不匹配，已停止上传")
+        }
+        return cached
+    }
 }
 
 struct BackupIndex {
@@ -73,17 +102,31 @@ struct BackupIndex {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func fetch(space: String, parent: String) async throws -> Self {
+    static func fetch(space: String, parent: String, scope: String) async throws -> Self {
         var result = Self()
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("backup-" + digest(scope), isDirectory: true)
+        if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         var node = "0", source = "0"
+        var used = Set<String>()
         repeat {
             try Task.checkCancellation()
-            let page: SnapshotPage = try await APIClient.shared.get("/v1/media/backup/snapshot",
+            let key = node + "-" + source
+            used.insert(key)
+            let url = folder?.appendingPathComponent(key)
+            let cached = url.flatMap { try? Data(contentsOf: $0) }.flatMap(SnapshotPage.restore)
+            let delta: SnapshotPage = try await APIClient.shared.get("/v1/media/backup/changes",
                 options: APIRequestOptions(query: ["spaceId": space, "parentId": parent, "limit": "2000",
-                    "afterNodeId": node, "afterSourceId": source], timeout: 60))
-            guard page.snapshotVersion == 1 else { throw CloudlaneError.networkError("请先更新备份服务") }
+                    "afterNodeId": node, "afterSourceId": source, "revision": cached?.revision], timeout: 60))
+            let page = try delta.resolve(cached)
+            if delta.unchanged == false, let url { try? page.archive().write(to: url, options: .atomic) }
             for row in page.items { result.add(row) }
-            guard let next = page.nextNodeId else { return result }
+            guard let next = page.nextNodeId else {
+                if let folder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                    for item in files where !used.contains(item.lastPathComponent) { try? FileManager.default.removeItem(at: item) }
+                }
+                return result
+            }
             guard let sub = page.nextSourceId, let n = Int64(next), let s = Int64(sub),
                   (n, s) > (Int64(node) ?? 0, Int64(source) ?? 0), !page.items.isEmpty else {
                 throw CloudlaneError.networkError("云端备份记录分页异常，已停止上传")
@@ -102,11 +145,14 @@ actor BackupStore {
         var node: String?
         var version: String?
         var digest: String?
+        var outcome: String?
+        var protocolVersion: Int?
     }
     struct Entry: Codable {
         var state = "pending"
         var tracks: [String: Track] = [:]
         var policy: String?
+        var ticket: String?
         var retryAt: Date?
         var failures = 0
     }

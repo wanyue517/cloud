@@ -140,6 +140,11 @@ struct PhotoBackupSettingsView: View {
                     } label: {
                         MoonSettingLink(title: "备份目标目录", value: engine.config.targetSpaceId.isEmpty ? "未选择" : engine.config.targetFolderName)
                     }
+                    NavigationLink {
+                        BackupDuplicatesView(space: engine.config.targetSpaceId, parent: engine.config.targetParentId)
+                    } label: {
+                        MoonSettingLink(title: "重复文件检测", value: "仅查看")
+                    }.buttonStyle(.plain).disabled(engine.config.targetSpaceId.isEmpty)
                     Toggle("仅 Wi-Fi 下备份", isOn: $engine.config.wifiOnly)
                     Toggle("仅充电时备份", isOn: $engine.config.chargingOnly)
                     Toggle("同时备份视频", isOn: $engine.config.includeVideos)
@@ -862,5 +867,59 @@ private struct BackupSummaryCard: View {
             Text(String(value)).font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
             Text(title).font(.footnote)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct BackupDuplicatesView: View {
+    struct Group: Decodable, Sendable {
+        struct File: Decodable, Identifiable, Sendable {
+            let nodeId, filename: String
+            var id: String { nodeId }
+        }
+        let kind: String
+        let files: [File]
+    }
+    let space: String
+    let parent: String
+    @State private var groups: [Group]?
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let groups {
+                    Text(groups.isEmpty ? "未发现重复文件" : "发现 \(groups.count) 组重复文件")
+                        .font(.headline)
+                    Text("仅核对当前目录，不会删除文件。实况照片需原图和视频都相同。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    ForEach(groups.indices, id: \.self) { index in
+                        let group = groups[index]
+                        let kind = group.kind == "LIVE" ? "实况照片" : (group.kind == "VIDEO" ? "视频" : "照片")
+                        MoonSettingsGroup("\(kind) · \(group.files.count) 份") {
+                            ForEach(group.files) { file in
+                                Text(file.filename).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                } else if let error {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("重新检测") { Task { await load() } }
+                } else {
+                    ProgressView("正在核对云端文件")
+                }
+            }.padding(16)
+        }
+        .background(MoonlightPageBackground())
+        .moonHeader("重复文件检测", back: true)
+        .task { await load() }
+    }
+
+    private func load() async {
+        error = nil
+        do {
+            let result: [Group] = try await APIClient.shared.get("/v1/media/backup/duplicates",
+                options: APIRequestOptions(query: ["spaceId": space, "parentId": parent], timeout: 120))
+            groups = result
+        } catch { self.error = error.localizedDescription }
     }
 }

@@ -122,6 +122,7 @@ public final class TransferEngine {
         public let sha256: String
         public let backupConflict: String?
         public let completedFileId: String?
+        var outcome: String? = nil
     }
 
     public nonisolated static func uploadPartsForPipeline(
@@ -130,7 +131,7 @@ public final class TransferEngine {
         parentId: String,
         displayName: String,
         backupConflict: String?,
-        wifiOnly: Bool, requestId: String, digest: String,
+        wifiOnly: Bool, requestId: String, digest: String, protocolVersion: Int,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> PipelineUploadReceipt {
         let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
@@ -147,7 +148,7 @@ public final class TransferEngine {
             size: size,
             mimeType: mime,
             expectedSha256: sha256,
-            backupConflict: backupConflict, requestId: requestId
+            backupConflict: backupConflict, requestId: requestId, backupProtocol: String(protocolVersion)
         )
 
         // 秒传或跳过直接完成，无需进传输与收尾池
@@ -156,7 +157,7 @@ public final class TransferEngine {
         }
         if session.status == "COMPLETED" || session.status == "SKIPPED" {
             onProgress?(1.0, "已完成")
-            return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: session.fileId ?? "")
+            return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: session.fileId ?? "", outcome: session.backupOutcome)
         }
 
         if session.status == "PROCESSING" || session.status == "QUEUED" {
@@ -235,8 +236,8 @@ public final class TransferEngine {
         return PipelineUploadReceipt(uploadId: session.id, sha256: sha256, backupConflict: backupConflict, completedFileId: nil)
     }
 
-    public nonisolated static func finalizePipelineReceipt(_ receipt: PipelineUploadReceipt) async throws -> String {
-        if let completed = receipt.completedFileId { return completed }
+    public nonisolated static func finalizePipelineReceipt(_ receipt: PipelineUploadReceipt) async throws -> (String, String?) {
+        if let completed = receipt.completedFileId { return (completed, receipt.outcome) }
         var session = try await DriveAPI.finalizeUpload(
             uploadId: receipt.uploadId,
             expectedSha256: receipt.sha256,
@@ -256,7 +257,7 @@ public final class TransferEngine {
             throw CloudlaneError.networkError("未收到云端文件编号")
         }
         if session.status == "COMPLETED" || session.status == "SKIPPED" {
-            return session.fileId ?? ""
+            return (session.fileId ?? "", session.backupOutcome)
         }
         throw CloudlaneError.networkError(session.completionError ?? session.errorMessage ?? "上传失败")
     }

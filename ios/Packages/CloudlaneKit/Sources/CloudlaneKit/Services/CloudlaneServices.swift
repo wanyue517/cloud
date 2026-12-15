@@ -412,13 +412,13 @@ public enum DriveAPI {
         size: Int64,
         mimeType: String,
         expectedSha256: String? = nil,
-        backupConflict: String? = nil, requestId: String? = nil
+        backupConflict: String? = nil, requestId: String? = nil, backupProtocol: String? = nil
     ) async throws -> UploadSession {
         struct Payload: Encodable { let spaceId: String; let parentId: String; let name: String; let size: Int64; let mimeType: String; let expectedSha256: String? }
         return try await APIClient.shared.post(
             "/v1/uploads",
             body: Payload(spaceId: spaceId, parentId: parentId, name: name, size: size, mimeType: mimeType, expectedSha256: expectedSha256),
-            options: APIRequestOptions(query: ["backupConflict": backupConflict, "requestId": requestId], privateSpaceId: spaceId)
+            options: APIRequestOptions(query: ["backupConflict": backupConflict, "requestId": requestId, "backupProtocol": backupProtocol], privateSpaceId: spaceId)
         )
     }
 

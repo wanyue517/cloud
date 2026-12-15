@@ -2,6 +2,29 @@ import XCTest
 @testable import CloudlaneKit
 
 final class BackupRecoveryTests: XCTestCase {
+    func testPageCacheIntegrityAndRevision() throws {
+        let version = String(repeating: "a", count: 64)
+        let page = SnapshotPage(revision: version, unchanged: false, snapshotVersion: 2,
+                                items: [row()], nextNodeId: nil, nextSourceId: nil)
+        var data = try page.archive()
+        let delta = SnapshotPage(revision: version, unchanged: true, snapshotVersion: 2,
+                                 items: [], nextNodeId: nil, nextSourceId: nil)
+        XCTAssertEqual(try delta.resolve(SnapshotPage.restore(data)).items.first?.nodeId, "123")
+        data[0] ^= 1
+        XCTAssertNil(SnapshotPage.restore(data))
+        XCTAssertThrowsError(try delta.resolve(nil))
+        let stale = SnapshotPage(revision: video, unchanged: false, snapshotVersion: 2,
+                                 items: [row()], nextNodeId: nil, nextSourceId: nil)
+        XCTAssertThrowsError(try delta.resolve(stale))
+        XCTAssertTrue(try SnapshotPage(revision: video, unchanged: false, snapshotVersion: 2,
+                                       items: [], nextNodeId: nil, nextSourceId: nil).resolve(page).items.isEmpty)
+    }
+
+    func testReuseOutcome() throws {
+        let json = #"{"id":"1","status":"COMPLETED","fileId":"2","backupOutcome":"REUSED"}"#
+        let result = try JSONDecoder().decode(UploadSession.self, from: Data(json.utf8))
+        XCTAssertEqual(result.backupOutcome,"REUSED")
+    }
     private let still = String(repeating: "a", count: 64)
     private let video = String(repeating: "b", count: 64)
 
