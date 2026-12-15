@@ -123,8 +123,8 @@ test('PC upload conflict compare dialog, apply-to-all, retry-all, and server sta
   assert.match(conflictSrc, /为所有.*同名冲突项目执行此决定/)
 
   const taskCenterSrc = readWeb('components/drive/TaskCenterPanel.vue')
-  assert.match(taskCenterSrc, /QUEUED:\s*'等待合并'/)
-  assert.match(taskCenterSrc, /PROCESSING:\s*'合并校验中'/)
+  assert.match(taskCenterSrc, /QUEUED:\s*'等待处理'/)
+  assert.match(taskCenterSrc, /PROCESSING:\s*'正在完成处理'/)
   assert.match(taskCenterSrc, /FAILED:\s*'处理失败'/)
   assert.match(taskCenterSrc, /一键全部重试/)
   assert.match(taskCenterSrc, /UploadConflictDialog/)
