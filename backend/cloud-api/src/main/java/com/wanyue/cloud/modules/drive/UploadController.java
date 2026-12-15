@@ -24,7 +24,10 @@ public class UploadController {
         return R.ok(uploads.fallback(DriveController.user(a),id));
     }
     @GetMapping public R<java.util.List<java.util.Map<String, Object>>> list(Authentication a) { return R.ok(uploads.listByUser(DriveController.user(a))); }
-    @PostMapping public R<Upload> create(Authentication a,@Valid @RequestBody UploadInput input,@RequestParam(required=false) String requestId,@RequestParam(required=false) String backupConflict) throws IOException { return R.ok(uploads.create(DriveController.user(a),input,requestId,backupConflict)); }
+    @PostMapping public R<Upload> create(Authentication a,@Valid @RequestBody UploadInput input,@RequestParam(required=false) String requestId,@RequestParam(required=false) String backupConflict,
+            @RequestParam(defaultValue="1") int backupProtocol) throws IOException {
+        return R.ok(uploads.create(DriveController.user(a),input,requestId,backupConflict,backupProtocol));
+    }
     @GetMapping("/{id}") public R<Upload> status(Authentication a,@PathVariable long id) throws IOException { return R.ok(uploads.status(DriveController.user(a),id,false)); }
     @GetMapping("/{id}/presign") public R<java.util.Map<String, Object>> presign(Authentication a,@PathVariable long id,@RequestParam(defaultValue="900") int expiresSeconds) throws IOException {
         direct.info(DriveController.user(a),id);

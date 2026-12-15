@@ -32,6 +32,43 @@ class InstantUploadAndTimelineTest {
     @Autowired JwtTokenProvider jwt;
     @Autowired UploadService uploads;
     @Autowired DriveService drive;
+    @Autowired com.wanyue.cloud.modules.drive.preview.MediaSourceMetadataService sources;
+
+    @Test
+    void backupV2ReusesRenamesWithoutChangingLegacyCopies() throws Exception {
+        byte[] bytes = "original-photo".getBytes(StandardCharsets.UTF_8);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        var node = drive.upload(aliceId,aliceSpaceId,0,"a.jpg","image/jpeg",new java.io.ByteArrayInputStream(bytes),bytes.length,null,null,hash);
+        var input = new DriveModels.UploadInput(aliceSpaceId,0,"b.jpg",bytes.length,"image/jpeg",hash);
+        String request = java.util.UUID.randomUUID().toString();
+        var hit = uploads.create(aliceId,input,request,"KEEP_BOTH",2);
+        org.junit.jupiter.api.Assertions.assertEquals("REUSED",hit.backupOutcome());
+        org.junit.jupiter.api.Assertions.assertEquals(node.id(),hit.fileId());
+        org.junit.jupiter.api.Assertions.assertEquals(hit.id(),uploads.create(aliceId,input,request,"KEEP_BOTH",2).id());
+        var page = sources.changes(aliceId,aliceSpaceId,0,0,0,50,null);
+        org.junit.jupiter.api.Assertions.assertTrue(sources.changes(aliceId,aliceSpaceId,0,0,0,50,page.revision()).items().isEmpty());
+        var proof = new com.wanyue.cloud.modules.drive.preview.MediaSourceMetadataService.Proof(
+                aliceSpaceId,0,"IMAGE",hash,bytes.length,null,null,"device",hash,123L,"b.jpg",null);
+        org.junit.jupiter.api.Assertions.assertEquals(node.id(),sources.reconcile(aliceId,proof).nodeId());
+        sources.reconcile(aliceId,proof);
+        var changed = sources.changes(aliceId,aliceSpaceId,0,0,0,50,page.revision());
+        org.junit.jupiter.api.Assertions.assertFalse(changed.unchanged());
+        org.junit.jupiter.api.Assertions.assertEquals(1L,changed.items().stream().filter(i -> hash.equals(i.assetId())).count());
+        org.junit.jupiter.api.Assertions.assertTrue(sources.duplicates(aliceId,aliceSpaceId,0).isEmpty());
+        uploads.create(aliceId,input,java.util.UUID.randomUUID().toString(),"KEEP_BOTH");
+        org.junit.jupiter.api.Assertions.assertEquals(2,sources.duplicates(aliceId,aliceSpaceId,0).get(0).files().size());
+    }
+
+    @Test
+    void liveReservationSerializesSamePairOnly() {
+        var proof = new com.wanyue.cloud.modules.drive.preview.MediaSourceMetadataService.Proof(
+                aliceSpaceId,0,"LIVE","a".repeat(64),10,"b".repeat(64),15L,"phone","c".repeat(64),123L,"a.jpg",java.util.UUID.randomUUID().toString());
+        org.junit.jupiter.api.Assertions.assertEquals("RESERVED",sources.reconcile(aliceId,proof).outcome());
+        org.junit.jupiter.api.Assertions.assertEquals("RESERVED",sources.reconcile(aliceId,proof).outcome());
+        var other = new com.wanyue.cloud.modules.drive.preview.MediaSourceMetadataService.Proof(
+                aliceSpaceId,0,"LIVE","a".repeat(64),10,"b".repeat(64),15L,"phone2","d".repeat(64),123L,"b.jpg",java.util.UUID.randomUUID().toString());
+        org.junit.jupiter.api.Assertions.assertEquals("BUSY",sources.reconcile(aliceId,other).outcome());
+    }
 
     long aliceId;
     long bobId;

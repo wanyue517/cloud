@@ -58,7 +58,15 @@ public class UploadService {
 
     @Transactional(rollbackFor = Exception.class)
     public Upload create(long user, UploadInput input, String requestId, String backupConflict) throws IOException {
+        return create(user,input,requestId,backupConflict,1);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Upload create(long user, UploadInput input, String requestId, String backupConflict, int protocol) throws IOException {
         validateBackupConflict(backupConflict);
+        if (protocol != 1 && (protocol != 2 || backupConflict == null || requestId == null
+                || input.expectedSha256() == null || !input.expectedSha256().matches("[0-9a-fA-F]{64}")))
+            throw BizException.conflict("备份协议参数无效");
         drive.access(user, input.spaceId(), false, true);
         DriveService.validName(input.name());
         drive.ancestors(input.spaceId(), input.parentId());
@@ -72,12 +80,15 @@ public class UploadService {
             var existing = db.queryForList("SELECT * FROM upload_session WHERE user_id=? AND request_id=? FOR UPDATE", user, requestId);
             if (!existing.isEmpty()) {
                 var row = existing.get(0);
+                if (number(row,"backup_protocol") != protocol || protocol == 2 &&
+                        (!backupConflict.equals(row.get("backup_conflict")) || !input.expectedSha256().equalsIgnoreCase((String)row.get("completion_sha256"))))
+                    throw BizException.conflict("备份请求内容已变化");
                 if (number(row, "space_id") != input.spaceId() || number(row, "parent_id") != input.parentId()
                         || !input.name().equals(row.get("name")) || (number(row, "size_bytes") != input.size()
                         && !("LIVE".equals(backupConflict) && "LIVE".equals(row.get("backup_conflict")) && row.get("file_id") != null)))
                     throw BizException.conflict("上传请求标识与文件不匹配");
                 if (DirectUploadService.enabled(row.get("backup_skipped"))) {
-                    return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), (int) number(row, "chunk_count"), List.of(), List.of(), "SKIPPED", null, false);
+                    return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), (int) number(row, "chunk_count"), List.of(), List.of(), "SKIPPED", null, false,null,"PROXY",protocol==2 ? "SKIPPED" : null);
                 }
                 // A successful upload may have expired while the phone was offline or
                 // before it durably recorded the response. Keep the replay idempotent.
@@ -86,7 +97,7 @@ public class UploadService {
                     drive.getNode(input.spaceId(), ((Number) row.get("file_id")).longValue(), false);
                     int parts = (int) number(row, "chunk_count");
                     return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), parts,
-                            java.util.stream.IntStream.range(0, parts).boxed().toList(), List.of(), "COMPLETED", row.get("file_id").toString(), false);
+                            java.util.stream.IntStream.range(0, parts).boxed().toList(), List.of(), "COMPLETED", row.get("file_id").toString(), false,null,"PROXY",protocol==2 ? "REUSED" : null);
                 }
                 if (Set.of("CANCELLED", "EXPIRED").contains(row.get("status"))) throw BizException.notFound("上传任务已取消或过期");
                 return status(user, number(row, "id"), true);
@@ -100,7 +111,7 @@ public class UploadService {
         drive.resolveNodeAccess(user, input.spaceId(), input.parentId(), true, true);
         // A confirmed duplicate or explicit skip does not consume a transfer slot.
         DriveService.BackupChoice choice = backupConflict == null ? null :
-                drive.backupChoice(user, input.spaceId(), input.parentId(), input.name(), input.size(), input.expectedSha256(), backupConflict);
+                drive.backupChoice(user, input.spaceId(), input.parentId(), input.name(), input.size(), input.expectedSha256(), backupConflict, protocol==2);
         if (choice != null && (choice.skip() || choice.existingId() != null)) {
             long id = IdWorker.getId();
             int chunkSize = policy.uploadChunkSizeBytes();
@@ -110,6 +121,7 @@ public class UploadService {
                     + "VALUES (?,?,?,?,?,?,?,?,?,?,'COMPLETED',?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR),?,?,?, ?,UTC_TIMESTAMP(3))",
                     id,user,input.spaceId(),profileId,input.parentId(),input.name(),input.size(),chunkSize,count,DriveService.safeMime(input.name()),
                     choice.existingId(),policy.uploadSessionTtlHours(),requestId,backupConflict,choice.skip(),input.expectedSha256());
+            if (protocol==2) db.update("UPDATE upload_session SET backup_protocol=2,backup_outcome=? WHERE id=?",choice.skip()?"SKIPPED":"REUSED",id);
             return status(user, id, false);
         }
         drive.checkQuota(user, input.size());
@@ -139,9 +151,10 @@ public class UploadService {
                         id, user, input.spaceId(), profileId, input.parentId(), input.name(), input.size(), chunkSize, count,
                         DriveService.safeMime(input.name()), Long.parseLong(instantNode.id()), ttlHours);
                 if (requestId != null || backupConflict != null) db.update("UPDATE upload_session SET request_id=?,backup_conflict=?,completion_sha256=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, backupConflict, input.expectedSha256(), id);
+                if (protocol==2) db.update("UPDATE upload_session SET backup_protocol=2,backup_outcome='CREATED' WHERE id=?",id);
                 List<Integer> allParts = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) allParts.add(i);
-                return new Upload(String.valueOf(id), chunkSize, count, allParts, List.of(), "COMPLETED", instantNode.id(), true);
+                return new Upload(String.valueOf(id), chunkSize, count, allParts, List.of(), "COMPLETED", instantNode.id(), true,null,"PROXY",protocol==2 ? "CREATED" : null);
             }
         }
 
@@ -150,6 +163,7 @@ public class UploadService {
                         + "VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? HOUR))",
                 id, user, input.spaceId(), profileId, input.parentId(), input.name(), input.size(), chunkSize, count,
                 DriveService.safeMime(input.name()), ttlHours);
+        if (protocol==2) db.update("UPDATE upload_session SET backup_protocol=2 WHERE id=?",id);
         db.update("UPDATE upload_session SET upload_mode=?,direct_concurrency=?,direct_url_ttl=?,direct_fallback=? WHERE id=?",
                 isDirect ? "DIRECT" : "PROXY", number(uploadConfig, "direct_concurrency"), number(uploadConfig, "direct_url_ttl"), uploadConfig.get("direct_fallback"), id);
         if (requestId != null || backupConflict != null) db.update("UPDATE upload_session SET request_id=?,backup_conflict=?,completion_sha256=?,last_activity_at=UTC_TIMESTAMP(3) WHERE id=?", requestId, backupConflict, input.expectedSha256(), id);
@@ -187,7 +201,7 @@ public class UploadService {
         }
         return new Upload(String.valueOf(id), chunkSize, count, received, missing,
                 DirectUploadService.enabled(s.get("backup_skipped")) ? "SKIPPED" : (String) s.get("status"), s.get("file_id") == null ? null : s.get("file_id").toString(), false,
-                (String) s.get("completion_error"), (String) s.get("upload_mode"));
+                (String) s.get("completion_error"), (String) s.get("upload_mode"), (String)s.get("backup_outcome"));
     }
 
     private Path part(long id, int index) {
@@ -203,6 +217,9 @@ public class UploadService {
     public Upload requestCompletion(long user, long id, String expectedSha256, String backupConflict) throws IOException {
         validateBackupConflict(backupConflict);
         var s = session(user, id, true);
+        if (number(s,"backup_protocol")==2 && (backupConflict != null && !backupConflict.equals(s.get("backup_conflict"))
+                || expectedSha256 != null && !expectedSha256.equalsIgnoreCase((String)s.get("completion_sha256"))))
+            throw BizException.conflict("备份会话内容不一致");
         String state = (String) s.get("status");
         if (Set.of("COMPLETED", "QUEUED", "PROCESSING").contains(state)) return status(user, id, false);
         if (!Set.of("UPLOADING", "FAILED").contains(state)) throw BizException.conflict("上传已取消");
@@ -249,7 +266,7 @@ public class UploadService {
         long space = number(s, "space_id"), parent = number(s, "parent_id");
         String conflict = (String) s.get("backup_conflict");
         DriveService.BackupChoice choice = conflict == null ? null :
-                drive.backupChoice(user, space, parent, name, prepared.blob().size(), prepared.blob().sha256(), conflict);
+                drive.backupChoice(user, space, parent, name, prepared.blob().size(), prepared.blob().sha256(), conflict, number(s,"backup_protocol")==2);
         Long fileId;
         boolean skipped = choice != null && choice.skip();
         if (choice != null && (skipped || choice.existingId() != null)) {
@@ -266,8 +283,10 @@ public class UploadService {
                     (String) s.get("mime_type"), choice == null ? null : choice.replaceId(), choice == null ? null : choice.revision(), prepared);
             fileId = Long.parseLong(node.id());
         }
-        db.update("UPDATE upload_session SET status='COMPLETED',file_id=?,backup_skipped=?,completion_private_token=NULL,expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR) WHERE id=?",
-                fileId, skipped, policy.uploadSessionTtlHours(), id);
+        String outcome = number(s,"backup_protocol")!=2 ? null : skipped ? "SKIPPED" :
+                choice.existingId()!=null ? "REUSED" : choice.replaceId()!=null ? "REPLACED" : "CREATED";
+        db.update("UPDATE upload_session SET status='COMPLETED',file_id=?,backup_skipped=?,backup_outcome=?,completion_private_token=NULL,expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? HOUR) WHERE id=?",
+                fileId, skipped, outcome, policy.uploadSessionTtlHours(), id);
     }
 
     public boolean cleanupCompletion(long id, int count) { return cleanup(id, count); }

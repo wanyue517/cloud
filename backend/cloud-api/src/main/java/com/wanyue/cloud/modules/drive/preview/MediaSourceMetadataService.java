@@ -17,6 +17,93 @@ public class MediaSourceMetadataService {
     private final DriveService drive;
     private final JsonMapper json = new JsonMapper();
     public MediaSourceMetadataService(JdbcTemplate db, DriveService drive) { this.db = db; this.drive = drive; }
+    private String digest(Object value) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(json.writeValueAsBytes(value)));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    public record Delta(int snapshotVersion, String revision, boolean unchanged,
+                        List<BackupSnapshotItem> items, String nextNodeId, String nextSourceId) {}
+
+    @Transactional(readOnly=true)
+    public Delta changes(long user,long space,long parent,long node,long source,int limit,String known) {
+        var page = backupSnapshot(user,space,parent,node,source,limit);
+        String revision = digest(List.of(2,user,space,parent,node,source,limit,page));
+        boolean same = revision.equals(known);
+        return new Delta(2,revision,same,same ? List.of() : page.items(),page.nextNodeId(),page.nextSourceId());
+    }
+
+    public record Duplicate(String nodeId,String filename) {}
+    public record Group(String kind,List<Duplicate> files) {}
+
+    @Transactional(readOnly=true)
+    public List<Group> duplicates(long user,long space,long parent) {
+        var groups = new java.util.LinkedHashMap<String,java.util.Map<String,Duplicate>>();
+        long node=0, source=0;
+        while (true) {
+            var page = backupSnapshot(user,space,parent,node,source,2000);
+            for (var row : page.items()) {
+                if (row.mediaType()==null || row.sha256()==null || row.sha256().length()!=64 || row.size()<=0) continue;
+                String kind = row.livePhoto() ? "LIVE" : row.mediaType();
+                if (row.livePhoto() && (!row.livePhotoComplete() || row.videoSha256()==null
+                        || row.videoSha256().length()!=64 || row.videoSize()==null || row.videoSize()<=0)) continue;
+                String key = kind+":"+row.size()+":"+row.sha256().toLowerCase(java.util.Locale.ROOT)
+                        +":"+row.videoSize()+":"+String.valueOf(row.videoSha256()).toLowerCase(java.util.Locale.ROOT);
+                groups.computeIfAbsent(key,k -> new java.util.LinkedHashMap<>())
+                        .putIfAbsent(row.nodeId(),new Duplicate(row.nodeId(),row.filename()));
+            }
+            if (page.nextNodeId()==null) break;
+            node=Long.parseLong(page.nextNodeId());
+            source=Long.parseLong(page.nextSourceId());
+        }
+        return groups.entrySet().stream().filter(e -> e.getValue().size()>1)
+                .map(e -> new Group(e.getKey().split(":",2)[0],List.copyOf(e.getValue().values()))).toList();
+    }
+
+    public record Proof(@Positive long spaceId,@PositiveOrZero long parentId,
+            @NotNull @Pattern(regexp="IMAGE|VIDEO|LIVE") String kind,
+            @NotNull @Pattern(regexp="[0-9a-f]{64}") String sha256,@Positive long size,
+            @Pattern(regexp="[0-9a-f]{64}") String videoSha256,@Positive Long videoSize,
+            @NotNull @Pattern(regexp="[a-zA-Z0-9_-]{1,64}") String deviceId,
+            @NotNull @Pattern(regexp="[0-9a-f]{64}") String assetId,
+            @Min(-2208988800000L) @Max(7258118400000L) Long modifiedAtMs,
+            @Size(max=255) String originalFilename,@Pattern(regexp="[0-9a-fA-F-]{36}") String ticket) {}
+    public record Decision(String outcome,String nodeId) {}
+
+    @Transactional
+    public Decision reconcile(long user,Proof p) {
+        boolean live = "LIVE".equals(p.kind());
+        if (live && (p.videoSha256()==null || p.videoSize()==null || p.ticket()==null))
+            throw BizException.conflict("缺少实况视频信息");
+        drive.lockBackupDirectory(user,p.spaceId(),p.parentId());
+        var hit = drive.matchBackup(p.spaceId(),p.parentId(),p.sha256(),p.size(),p.kind(),p.videoSha256(),p.videoSize());
+        if (hit!=null) {
+            drive.resolveNodeAccess(user,p.spaceId(),hit.node(),true,true);
+            db.update("""
+                    INSERT INTO media_asset_source(version_id,user_id,platform,device_id,asset_id,
+                        original_filename,modified_at,media_subtype,updated_at)
+                    VALUES (?,?,'IOS',?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id=id
+                    """,hit.version(),user,p.deviceId(),p.assetId(),p.originalFilename(),utc(p.modifiedAtMs()),
+                    "IMAGE".equals(p.kind()) ? "PHOTO" : p.kind());
+            return new Decision("REUSED",Long.toString(hit.node()));
+        }
+        if (!live) return new Decision("MISSING",null);
+        String key = digest(List.of(p.sha256(),p.size(),p.videoSha256(),p.videoSize()));
+        var active = db.queryForList("""
+                SELECT ticket,user_id FROM photo_backup_live_claim WHERE space_id=? AND parent_id=?
+                  AND pair_key=UNHEX(?) AND expires_at>UTC_TIMESTAMP(3) FOR UPDATE
+                """,p.spaceId(),p.parentId(),key);
+        if (!active.isEmpty() && (!p.ticket().equals(active.get(0).get("ticket"))
+                || ((Number)active.get(0).get("user_id")).longValue()!=user)) return new Decision("BUSY",null);
+        db.update("""
+                INSERT INTO photo_backup_live_claim(space_id,parent_id,pair_key,user_id,ticket,expires_at)
+                VALUES (?,?,UNHEX(?),?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 2 HOUR))
+                ON DUPLICATE KEY UPDATE user_id=VALUES(user_id),ticket=VALUES(ticket),expires_at=VALUES(expires_at)
+                """,p.spaceId(),p.parentId(),key,user,p.ticket());
+        return new Decision("RESERVED",null);
+    }
 
     public record Album(@NotBlank @Size(max=128) String id, @NotBlank @Size(max=255) String title) {}
     public record SourceInput(@Positive long spaceId, @Positive long nodeId, @Positive Long versionId,

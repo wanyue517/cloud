@@ -301,7 +301,63 @@ public class DriveService {
     /** Directory-local decisions are serialized with normal writers by the space/parent access lock.
      * Never infer equality from a filename, size, or an unverified client hash alone.
      */
-    public BackupChoice backupChoice(long user, long space, long parentId, String originalName, long size, String sha256, String conflict) {
+    public void lockBackupDirectory(long user, long space, long parentId) {
+        access(user, space, true, true);
+        if (parentId < 0 || db.queryForList("SELECT id FROM space WHERE id=? AND kind IN ('PERSONAL','SHARED') AND deleted=0 AND status='ACTIVE' FOR UPDATE", space).isEmpty()
+                || parentId > 0 && isProtectedMedia(space, parentId))
+            throw BizException.notFound("备份目录不可用");
+        parent(space, parentId);
+        ancestors(space, parentId);
+    }
+
+    public record BackupMatch(long node, long version, String name, String mime) {}
+
+    // 必须在目录锁内读取当前版本。普通文件不能复用实况的静图或其隐藏资源。
+    public BackupMatch matchBackup(long space, long parent, String sha, long size, String kind,
+                                   String videoSha, Long videoSize) {
+        boolean live = "LIVE".equals(kind);
+        String filter = live ? """
+                JOIN live_photo_pair lp ON lp.photo_version_id=v.id
+                JOIN file_node vn ON vn.id=lp.video_node_id AND vn.space_id=n.space_id
+                  AND vn.deleted_at IS NULL AND vn.live_photo_owner_id=n.id
+                JOIN file_version vv ON vv.id=lp.video_version_id AND vv.file_id=vn.id
+                JOIN blob_object vb ON vb.id=vv.blob_id AND vb.sha256=? AND vb.size_bytes=?
+                LEFT JOIN file_node pn ON pn.id=lp.poster_node_id AND pn.space_id=n.space_id
+                  AND pn.deleted_at IS NULL AND pn.live_photo_owner_id=n.id
+                LEFT JOIN file_version pv ON pv.id=lp.poster_version_id AND pv.file_id=pn.id
+                LEFT JOIN blob_object pb ON pb.id=pv.blob_id
+                WHERE (lp.poster_node_id IS NULL OR pb.id IS NOT NULL)
+                """ : """
+                LEFT JOIN live_photo_pair lp ON lp.photo_version_id=v.id
+                LEFT JOIN media_asset_source ms ON ms.version_id=v.id AND ms.media_subtype='LIVE'
+                WHERE lp.photo_version_id IS NULL AND ms.id IS NULL
+                """;
+        var rows = db.query("""
+                SELECT n.id,v.id,n.name,v.mime_type FROM blob_object b
+                JOIN file_version v ON v.blob_id=b.id
+                JOIN file_node n ON n.current_version_id=v.id AND n.id=v.file_id
+                """ + filter + """
+                  AND n.space_id=? AND n.parent_id=? AND b.sha256=? AND b.size_bytes=?
+                  AND n.node_type='FILE' AND n.hidden=FALSE AND n.deleted_at IS NULL AND n.live_photo_owner_id IS NULL
+                ORDER BY n.id FOR UPDATE
+                """, (rs,i) -> new BackupMatch(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4)),
+                live ? new Object[]{videoSha,videoSize,space,parent,sha,size} : new Object[]{space,parent,sha,size});
+        for (var row : rows) {
+            String type = com.wanyue.cloud.modules.drive.preview.MediaTimelineService.detectMediaType(row.name(),row.mime());
+            if ((live ? "IMAGE" : kind).equals(type) && !isProtectedMedia(space,row.node())) return row;
+        }
+        return null;
+    }
+
+    public BackupChoice backupChoice(long user, long space, long parentId, String originalName, long size, String sha256, String conflict, boolean byContent) {
+        if (byContent) {
+            lockBackupDirectory(user,space,parentId);
+            String kind = com.wanyue.cloud.modules.drive.preview.MediaTimelineService.detectMediaType(originalName,safeMime(originalName));
+            if (kind != null && !"LIVE".equals(conflict)) {
+                var hit = matchBackup(space,parentId,sha256,size,kind,null,null);
+                if (hit != null) return new BackupChoice(hit.name(),hit.node(),null,null,false);
+            }
+        }
         resolveNodeAccess(user, space, parentId, true, true);
         parent(space, parentId);
         validName(originalName);
@@ -318,7 +374,8 @@ public class DriveService {
             long node = ((Number) row.get("id")).longValue();
             boolean independent = "FILE".equals(row.get("node_type")) && !DirectUploadService.enabled(row.get("hidden"))
                     && row.get("live_photo_owner_id") == null && !isProtectedMedia(space, node)
-                    && db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=?", row.get("current_version_id")).isEmpty();
+                    && db.queryForList("SELECT photo_version_id FROM live_photo_pair WHERE photo_version_id=? FOR UPDATE", row.get("current_version_id")).isEmpty()
+                    && (!byContent || db.queryForList("SELECT id FROM media_asset_source WHERE version_id=? AND media_subtype='LIVE' FOR UPDATE",row.get("current_version_id")).isEmpty());
             if (independent) {
                 resolveNodeAccess(user, space, node, true, false);
                 if (!"LIVE".equals(conflict) && sha256 != null && row.get("sha256") != null
