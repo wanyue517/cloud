@@ -77,6 +77,7 @@ public final class PhotoBackupEngine {
     public private(set) var isOnline = false
 
 
+    public var inBackground = true
     public private(set) var found = 0
     public private(set) var pending = 0
     public private(set) var unresolved = 0
@@ -107,6 +108,10 @@ public final class PhotoBackupEngine {
             stopBackup()
             changingAccount = true
             owner = account
+            pending = 0
+            unresolved = 0
+            found = 0
+            statusText = "未启动"
             let data = CloudlaneConfig.sharedDefaults.data(forKey: configKey)
             config = data.flatMap { try? JSONDecoder().decode(PhotoBackupConfig.self, from: $0) } ?? PhotoBackupConfig()
             changingAccount = false
@@ -231,6 +236,7 @@ public final class PhotoBackupEngine {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupProcessingTaskId, using: nil) { task in
             guard let processing = task as? BGProcessingTask else { return }
             Task { @MainActor in
+                self.bootstrapIfNeeded()
                 guard self.config.enabled, !self.isRunning else { task.setTaskCompleted(success: false); return }
                 self.scheduleNextBackgroundRun()
                 processing.expirationHandler = {
@@ -243,6 +249,7 @@ public final class PhotoBackupEngine {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupRefreshTaskId, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else { return }
             Task { @MainActor in
+                self.bootstrapIfNeeded()
                 guard self.config.enabled, !self.isRunning else { task.setTaskCompleted(success: false); return }
                 self.scheduleNextBackgroundRun()
                 refresh.expirationHandler = {
@@ -297,7 +304,12 @@ public final class PhotoBackupEngine {
 
     public func startManualBackup() {
         guard !isRunning else { return }
-        Task { _ = await runBackupPass(maxBatch: .max) }
+        let id = scope
+        let settings = config
+        Task {
+            guard id == scope, config == settings else { return }
+            _ = await runBackupPass(maxBatch: .max)
+        }
     }
     public func stopBackup() {
         rescan = false
@@ -495,7 +507,7 @@ public final class PhotoBackupEngine {
 
     // MARK: - Selected Album Fetching (Honors order: NEWEST / OLDEST)
 
-    private static func buildBaseFetchOptions(_ config: PhotoBackupConfig) -> PHFetchOptions {
+    private nonisolated static func buildBaseFetchOptions(_ config: PhotoBackupConfig) -> PHFetchOptions {
         let options = PHFetchOptions()
         options.includeHiddenAssets = false
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: config.order == "OLDEST")]
@@ -508,7 +520,7 @@ public final class PhotoBackupEngine {
     }
 
     private nonisolated static func fetchSelectedAssets(_ config: PhotoBackupConfig) async -> [PHAsset] {
-        let options = await buildBaseFetchOptions(config)
+        let options = buildBaseFetchOptions(config)
         if config.selectedAlbumIds.isEmpty || config.selectedAlbumIds.contains("Camera") {
             let fetched = PHAsset.fetchAssets(with: options)
             var list: [PHAsset] = []

@@ -104,7 +104,7 @@ struct FolderPickerSheet: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle(title)
+            .moonHeader(title, back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -81,7 +81,7 @@ struct DocumentScannerToolView: View {
                 }
             }
         }
-        .navigationTitle("文档扫描转 PDF")
+        .moonHeader("文档扫描转 PDF", back: true)
         .sheet(isPresented: $showCamera) {
             VisionDocumentCameraRepresentable { images in
                 scannedImages = images

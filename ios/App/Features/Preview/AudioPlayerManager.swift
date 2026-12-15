@@ -237,7 +237,7 @@ struct FloatingAudioMiniBar: View {
             .sheet(isPresented: $showFullPlayer) {
                 NavigationStack {
                     AudioFullPlayerView(node: node)
-                        .navigationTitle(node.hidden ? "私密音频" : node.name)
+                        .moonHeader(node.hidden ? "私密音频" : node.name, back: false)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("收起") { showFullPlayer = false } } }
                 }

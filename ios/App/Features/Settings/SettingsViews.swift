@@ -1,6 +1,7 @@
 import CloudlaneKit
 import PhotosUI
 import SwiftUI
+import Photos
 
 struct SettingsHomeView: View {
     @State private var showLogoutConfirm = false
@@ -31,8 +32,8 @@ struct SettingsHomeView: View {
                 }
             }
         }
-        .navigationTitle("设置")
-        .confirmationDialog("确定退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+        .moonHeader("设置", back: true)
+        .moonPrompt("确定退出当前账号？", isPresented: $showLogoutConfirm) {
             Button("退出登录", role: .destructive) {
                 Task { await AuthAPI.logout() }
             }
@@ -71,17 +72,19 @@ struct PhotoBackupSettingsView: View {
         @Bindable var engine = PhotoBackupEngine.shared
         let cond = engine.checkBackupConditions()
 
-        Form {
-            Section {
-                Toggle("开启相册自动备份", isOn: $engine.config.enabled)
-                HStack {
-                    Text(engine.isRunning ? engine.statusText : (engine.statusText == "未启动" ? cond.reason : engine.statusText))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("已备份 \(engine.backedUpCount) 项" + (engine.skippedCount > 0 ? " · 跳过 \(engine.skippedCount)" : ""))
-                        .font(.caption.weight(.medium))
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                BackupSummaryCard(engine: engine, fallback: cond.reason)
+                MoonSettingsGroup("自动备份") {
+                    Toggle("开启相册自动备份", isOn: Binding(get: { engine.config.enabled }, set: { value in
+                        if value {
+                            Task {
+                                let permission = await engine.requestPermissionAndLoadAlbums()
+                                if permission == .authorized || permission == .limited { engine.config.enabled = true }
+                                else { ToastCenter.shared.show("请在系统设置中允许访问照片", isError: true) }
+                            }
+                        } else { engine.config.enabled = false }
+                    })).disabled(engine.config.targetSpaceId.isEmpty || engine.isPreview)
                 if engine.isRunning && engine.batchTotal > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -115,88 +118,98 @@ struct PhotoBackupSettingsView: View {
                     }
                     .padding(.top, 4)
                 }
-            } header: {
-                Text("自动备份")
             }
 
-            Section("备份目标与条件") {
-                Button {
-                    showFolderPicker = true
-                } label: {
-                    LabeledContent("备份目标目录", value: engine.config.targetSpaceId.isEmpty ? "未选择" : engine.config.targetFolderName)
-                }
-                Toggle("仅 Wi-Fi 下备份", isOn: $engine.config.wifiOnly)
-                Toggle("仅充电时备份", isOn: $engine.config.chargingOnly)
-                Toggle("同时备份视频", isOn: $engine.config.includeVideos)
-                Toggle("备份相册地点信息", isOn: $engine.config.includeLocation)
-                Toggle("后台备份完成通知", isOn: Binding(
-                    get: { engine.config.notificationsEnabled },
-                    set: { enabled in
-                        if enabled {
-                            Task {
-                                let granted = await engine.requestNotificationPermission()
-                                engine.config.notificationsEnabled = granted
-                                if !granted { ToastCenter.shared.show("请在系统设置中开启通知权限", isError: true) }
+                MoonSettingsGroup("备份目标与条件") {
+                    Button {
+                        showFolderPicker = true
+                    } label: {
+                        MoonSettingLink(title: "备份目标目录", value: engine.config.targetSpaceId.isEmpty ? "未选择" : engine.config.targetFolderName)
+                    }
+                    Toggle("仅 Wi-Fi 下备份", isOn: $engine.config.wifiOnly)
+                    Toggle("仅充电时备份", isOn: $engine.config.chargingOnly)
+                    Toggle("同时备份视频", isOn: $engine.config.includeVideos)
+                    Toggle("备份相册地点信息", isOn: $engine.config.includeLocation)
+                    Toggle("后台备份完成通知", isOn: Binding(
+                        get: { engine.config.notificationsEnabled },
+                        set: { enabled in
+                            if enabled {
+                                Task {
+                                    let granted = await engine.requestNotificationPermission()
+                                    engine.config.notificationsEnabled = granted
+                                    if !granted { ToastCenter.shared.show("请在系统设置中开启通知权限", isError: true) }
+                                }
+                            } else {
+                                engine.config.notificationsEnabled = false
                             }
-                        } else {
-                            engine.config.notificationsEnabled = false
                         }
-                    }
-                ))
-            }
+                    ))
+                }
 
-            Section("策略与相册范围") {
-                Button {
-                    showPolicySheet = true
-                } label: {
-                    LabeledContent("备份策略", value: "\(conflictLabel) · \(orderLabel)")
-                }
-                Button {
-                    Task {
-                        _ = await engine.requestPermissionAndLoadAlbums()
-                        showAlbumsSheet = true
+                MoonSettingsGroup("策略与相册范围") {
+                    Button {
+                        showPolicySheet = true
+                    } label: {
+                        MoonSettingLink(title: "备份策略", value: "\(conflictLabel) · \(orderLabel)")
                     }
-                } label: {
-                    LabeledContent("需要备份的相册", value: albumsLabel)
-                }
-                if let last = engine.config.lastRunAt {
-                    LabeledContent("上次备份", value: last.formatted(date: .abbreviated, time: .shortened))
-                }
-            }
-
-            Section {
-                Button(engine.isRunning ? "暂停备份" : "立即扫描并备份") {
-                    if engine.isRunning {
-                        engine.stopBackup()
-                    } else {
+                    Button {
                         Task {
                             _ = await engine.requestPermissionAndLoadAlbums()
-                            engine.startManualBackup()
+                            showAlbumsSheet = true
+                        }
+                    } label: {
+                        MoonSettingLink(title: "需要备份的相册", value: albumsLabel)
+                    }
+                    if let last = engine.config.lastRunAt {
+                        LabeledContent("上次备份", value: last.formatted(date: .abbreviated, time: .shortened))
+                    }
+                }
+
+                VStack(spacing: 12) {
+                    Button(engine.isRunning ? "暂停备份" : "立即扫描并备份") {
+                        if engine.isRunning {
+                            engine.stopBackup()
+                        } else {
+                            Task {
+                                _ = await engine.requestPermissionAndLoadAlbums()
+                                engine.startManualBackup()
+                            }
                         }
                     }
-                }
-                .fontWeight(.semibold)
+                    .buttonStyle(MoonPrimaryButton())
+                    .disabled(engine.config.targetSpaceId.isEmpty)
 
-                Button("同步增量记录 · 只读预检") {
-                    Task {
-                        _ = await engine.requestPermissionAndLoadAlbums()
-                        await engine.syncCloudBaselineOnly()
+                    Button("同步增量记录 · 只读预检") {
+                        Task {
+                            _ = await engine.requestPermissionAndLoadAlbums()
+                            await engine.syncCloudBaselineOnly()
+                        }
                     }
-                }
-                .disabled(engine.isRunning)
-
-                Button("重置已备份记录", role: .destructive) {
-                    showResetConfirm = true
-                }
-                .disabled(engine.isRunning)
-            }
+                    .font(.subheadline)
+                    .disabled(engine.isRunning || engine.config.targetSpaceId.isEmpty)
+                    if let date = engine.lastSync {
+                        Text("上次同步 " + date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button("重置本机记录", role: .destructive) {
+                        showResetConfirm = true
+                    }
+                    .font(.footnote)
+                    .disabled(engine.isRunning)
+                }.frame(maxWidth: .infinity)
+            }.padding(16)
         }
-        .navigationTitle("照片备份")
+        .background(MoonlightPageBackground())
+        .moonHeader("照片备份", back: true)
         .sheet(isPresented: $showFolderPicker) {
             FolderPickerSheet(title: "选择备份目录", confirmLabel: "设为备份目录") { spaceId, parentId, folderName in
-                engine.config.targetSpaceId = spaceId
-                engine.config.targetParentId = parentId
-                engine.config.targetFolderName = folderName
+                var target = engine.config
+                target.targetSpaceId = spaceId
+                target.targetParentId = parentId.isEmpty ? "0" : parentId
+                target.targetFolderName = folderName
+                target.enabled = false
+                target.lastRunAt = nil
+                engine.config = target
             }
         }
         .sheet(isPresented: $showPolicySheet) {
@@ -205,7 +218,7 @@ struct PhotoBackupSettingsView: View {
         .sheet(isPresented: $showAlbumsSheet) {
             PhotoBackupAlbumsSheet()
         }
-        .confirmationDialog("清空已备份记录后，下次扫描将重新检查相册中的照片，确定重置？", isPresented: $showResetConfirm, titleVisibility: .visible) {
+        .moonPrompt("重置本机记录？云端照片和未完成任务将保留。", isPresented: $showResetConfirm) {
             Button("确认重置", role: .destructive) { engine.resetLedger() }
             Button("取消", role: .cancel) {}
         }
@@ -239,7 +252,7 @@ private struct PhotoBackupPolicySheet: View {
                     .pickerStyle(.inline)
                 }
             }
-            .navigationTitle("备份策略")
+            .moonHeader("备份策略", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
@@ -282,7 +295,7 @@ private struct PhotoBackupAlbumsSheet: View {
                     }
                 }
             }
-            .navigationTitle("需要备份的相册")
+            .moonHeader("需要备份的相册", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
@@ -379,14 +392,14 @@ struct SecuritySettingsView: View {
                 }
             }
         }
-        .navigationTitle("账户与安全")
+        .moonHeader("账户与安全", back: true)
         .sheet(isPresented: $showChangeLoginPwd) { ChangeLoginPasswordSheet() }
         .sheet(isPresented: $showVaultPwdSheet) {
             VaultPasswordManageSheet(configured: vaultStatus?.configured == true) {
                 Task { vaultStatus = try? await DriveAPI.vaultPasswordStatus() }
             }
         }
-        .alert("开启面容解锁私密空间", isPresented: $showEnrollBiometricSheet) {
+        .moonPrompt("开启面容解锁私密空间", isPresented: $showEnrollBiometricSheet) {
             SecureField("请输入当前私密空间密码", text: $enrollPassword)
             Button("取消", role: .cancel) { enrollPassword = "" }
             Button("确认开启") {
@@ -403,10 +416,10 @@ struct SecuritySettingsView: View {
                 }
             }
         }
-        .confirmationDialog("确定强制下线该设备？", isPresented: Binding(
+        .moonPrompt("确定强制下线该设备？", isPresented: Binding(
             get: { revokingSession != nil },
             set: { if !$0 { revokingSession = nil } }
-        ), titleVisibility: .visible) {
+        )) {
             Button("下线设备", role: .destructive) {
                 guard let target = revokingSession else { return }
                 revokingSession = nil
@@ -448,7 +461,7 @@ private struct ChangeLoginPasswordSheet: View {
                 }
                 .disabled(saving || current.isEmpty || next.count < 8 || next != confirm)
             }
-            .navigationTitle("修改登录密码")
+            .moonHeader("修改登录密码", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
@@ -491,7 +504,7 @@ private struct VaultPasswordManageSheet: View {
                 }
                 .disabled(saving || (configured && current.isEmpty) || next.count < 6 || next != confirm)
             }
-            .navigationTitle(configured ? "修改私密密码" : "设置私密密码")
+            .moonHeader(configured ? "修改私密密码" : "设置私密密码", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
@@ -549,8 +562,8 @@ struct CacheSettingsView: View {
                 }
             }
         }
-        .navigationTitle("存储与缓存")
-        .confirmationDialog("确定清空全部离线文件？", isPresented: $showClearOfflineConfirm, titleVisibility: .visible) {
+        .moonHeader("存储与缓存", back: true)
+        .moonPrompt("确定清空全部离线文件？", isPresented: $showClearOfflineConfirm) {
             Button("确认清空", role: .destructive) {
                 OfflineCacheStore.shared.clearAllOfflineFiles()
                 SpotlightIndexer.clearAll()
@@ -610,7 +623,7 @@ struct ProfileEditView: View {
                 .disabled(saving || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .navigationTitle("个人资料")
+        .moonHeader("个人资料", back: true)
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
             Task { await uploadSelectedAvatar(item) }
@@ -716,7 +729,7 @@ struct FilePreferencesView: View {
                 }
             }
         }
-        .navigationTitle("文件偏好")
+        .moonHeader("文件偏好", back: true)
         .task {
             if let policy = try? await AccountAPI.versionPolicy() {
                 maxVersions = policy.maxVersions
@@ -744,7 +757,7 @@ struct NetworkSettingsView: View {
                 Toggle("蜂窝网络使用省流缩略图", isOn: $dataSaverThumbs)
             }
         }
-        .navigationTitle("网络与流量")
+        .moonHeader("网络与流量", back: true)
     }
 }
 
@@ -800,6 +813,43 @@ struct AppearanceSettingsView: View {
                 .padding(.vertical, 6)
             }
         }
-        .navigationTitle("主题与外观")
+        .moonHeader("主题与外观", back: true)
+    }
+}
+
+
+private struct BackupSummaryCard: View {
+    let engine: PhotoBackupEngine
+    let fallback: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Image(systemName: engine.isPreview ? "magnifyingglass" : "icloud")
+                Text(engine.isPreview ? "只读预检" : "相册备份").font(.headline)
+                Spacer()
+                if engine.isRunning { ProgressView().tint(.white) }
+            }
+            HStack {
+                metric("已记录", engine.backedUpCount)
+                metric("待备份", engine.pending)
+                metric("待核验", engine.unresolved)
+                metric("已跳过", engine.skippedCount)
+            }
+            Text(engine.statusText == "未启动" ? fallback : engine.statusText)
+                .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited {
+                Label("仅核验已获授权的照片", systemImage: "lock").font(.footnote)
+            }
+        }
+        .padding(20).foregroundStyle(.white)
+        .background(LinearGradient(colors: [MoonlightTheme.primaryDeep, Color(hex: 0x5367BF)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 20))
+    }
+    private func metric(_ title: String, _ value: Int) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(String(value)).font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+            Text(title).font(.footnote)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

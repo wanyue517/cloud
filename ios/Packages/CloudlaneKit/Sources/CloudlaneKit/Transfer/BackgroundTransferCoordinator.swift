@@ -7,9 +7,9 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
     public static let shared = BackgroundTransferCoordinator()
 
     private let lock = NSLock()
-    private var continuations: [Int: CheckedContinuation<Void, Error>] = [:]
-    private var progressHandlers: [Int: @Sendable (Int64, Int64) -> Void] = [:]
-    private var tempFiles: [Int: URL] = [:]
+    private var continuations: [ObjectIdentifier: CheckedContinuation<Void, Error>] = [:]
+    private var progressHandlers: [ObjectIdentifier: @Sendable (Int64, Int64) -> Void] = [:]
+    private var tempFiles: [ObjectIdentifier: URL] = [:]
     private var backgroundCompletionHandler: (() -> Void)?
 
     /// 前台高速流式会话（不经 nsurlsessiond 限速，跑满上行带宽）
@@ -33,6 +33,13 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 
+    // 两个会话的 taskIdentifier 可以相同。会话初始化也由同一把锁保护。
+    private func sessionForUpload(background: Bool) -> URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return background ? backgroundSession : foregroundFastSession
+    }
+
     private override init() {
         super.init()
     }
@@ -40,8 +47,8 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
     public func registerBackgroundCompletionHandler(_ handler: @escaping () -> Void, for identifier: String) {
         lock.lock()
         backgroundCompletionHandler = handler
-        lock.unlock()
         _ = backgroundSession
+        lock.unlock()
     }
 
     /// 从磁盘分片文件流式 PUT 上传（前台走高速直连，后台走系统托管，实时回调字节进度）
@@ -57,19 +64,20 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
         var request = URLRequest(url: url, timeoutInterval: 180)
         request.httpMethod = method
         request.allowsExpensiveNetworkAccess = !wifiOnly
+        request.allowsCellularAccess = !wifiOnly
         headers?.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
 
-        let session = useBackgroundSession ? backgroundSession : foregroundFastSession
+        let session = sessionForUpload(background: useBackgroundSession)
         let task = session.uploadTask(with: request, fromFile: fileURL)
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
-                continuations[task.taskIdentifier] = continuation
+                continuations[ObjectIdentifier(task)] = continuation
                 if let onProgress {
-                    progressHandlers[task.taskIdentifier] = onProgress
+                    progressHandlers[ObjectIdentifier(task)] = onProgress
                 }
-                tempFiles[task.taskIdentifier] = fileURL
+                tempFiles[ObjectIdentifier(task)] = fileURL
                 lock.unlock()
                 task.resume()
             }
@@ -88,16 +96,16 @@ public final class BackgroundTransferCoordinator: NSObject, URLSessionTaskDelega
         totalBytesExpectedToSend: Int64
     ) {
         lock.lock()
-        let handler = progressHandlers[task.taskIdentifier]
+        let handler = progressHandlers[ObjectIdentifier(task)]
         lock.unlock()
         handler?(totalBytesSent, totalBytesExpectedToSend)
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
-        let continuation = continuations.removeValue(forKey: task.taskIdentifier)
-        progressHandlers.removeValue(forKey: task.taskIdentifier)
-        let tempFile = tempFiles.removeValue(forKey: task.taskIdentifier)
+        let continuation = continuations.removeValue(forKey: ObjectIdentifier(task))
+        progressHandlers.removeValue(forKey: ObjectIdentifier(task))
+        let tempFile = tempFiles.removeValue(forKey: ObjectIdentifier(task))
         lock.unlock()
 
         if let tempFile {

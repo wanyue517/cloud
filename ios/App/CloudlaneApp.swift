@@ -44,6 +44,7 @@ struct CloudlaneApp: App {
                 PhotoBackupEngine.shared.triggerAutoBackupIfEnabled()
             }
             .onChange(of: scenePhase) { _, phase in
+                PhotoBackupEngine.shared.inBackground = phase != .active
                 switch phase {
                 case .active:
                     showPrivacyBlur = false
@@ -64,6 +65,7 @@ struct CloudlaneApp: App {
                 }
             }
             .task {
+                PhotoBackupEngine.shared.inBackground = scenePhase != .active
                 PhotoBackupEngine.shared.bootstrapIfNeeded()
             }
             .onContinueUserActivity(CSSearchableItemActionType) { _ in }

@@ -44,7 +44,7 @@ struct UnifiedPreviewSheet: View {
                     SingleNodePreviewBody(node: activeNode, onMutated: onMutated)
                 }
             }
-            .navigationTitle(activeNode.name)
+            .moonHeader(activeNode.name, back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -760,7 +760,7 @@ struct ArchivePreviewView: View {
             if let url = extractedURL {
                 NavigationStack {
                     QuickLookEditableView(url: url, onEdited: { _ in })
-                        .navigationTitle(url.lastPathComponent)
+                        .moonHeader(url.lastPathComponent, back: false)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { extractedURL = nil } } }
                 }

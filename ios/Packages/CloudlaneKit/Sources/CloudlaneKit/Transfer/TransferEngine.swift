@@ -197,7 +197,8 @@ public final class TransferEngine {
                         method: presigned.method ?? "PUT",
                         headers: presigned.headers,
                         fileURL: sliceURL,
-                        wifiOnly: wifiOnly
+                        wifiOnly: wifiOnly,
+                        useBackgroundSession: await PhotoBackupEngine.shared.inBackground
                     ) { sent, expected in
                         let partFrac = expected > 0 ? min(1.0, Double(sent) / Double(expected)) : 0
                         let overall = 0.15 + 0.78 * ((Double(index) + partFrac) / Double(partCount))

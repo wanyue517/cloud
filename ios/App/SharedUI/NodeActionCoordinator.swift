@@ -28,8 +28,7 @@ final class NodeActionCoordinator {
         renameText = node.name
     }
 
-    func commitRename() async {
-        guard let node = renamingNode else { return }
+    func commitRename(_ node: DriveNode) async {
         let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != node.name else {
             renamingNode = nil
@@ -179,13 +178,13 @@ struct NodeActionSheetsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert("重命名", isPresented: Binding(
+            .moonPrompt("重命名", isPresented: Binding(
                 get: { coordinator.renamingNode != nil },
                 set: { if !$0 { coordinator.renamingNode = nil } }
             )) {
                 TextField("新名称", text: $coordinator.renameText)
                 Button("取消", role: .cancel) { coordinator.renamingNode = nil }
-                Button("确定") { Task { await coordinator.commitRename() } }
+                Button("确定") { if let node = coordinator.renamingNode { Task { await coordinator.commitRename(node) } } }
             }
             .sheet(item: $coordinator.transferNode) { _ in
                 FolderPickerSheet(
@@ -221,10 +220,10 @@ struct NodeActionSheetsModifier: ViewModifier {
                     Task { await coordinator.replaceFile(target, with: url) }
                 }
             }
-            .confirmationDialog("确定移入回收站？", isPresented: Binding(
+            .moonPrompt("确定移入回收站？", isPresented: Binding(
                 get: { coordinator.confirmingTrashNode != nil },
                 set: { if !$0 { coordinator.confirmingTrashNode = nil } }
-            ), titleVisibility: .visible) {
+            )) {
                 Button("移入回收站", role: .destructive) {
                     if let node = coordinator.confirmingTrashNode {
                         coordinator.confirmingTrashNode = nil
@@ -233,10 +232,10 @@ struct NodeActionSheetsModifier: ViewModifier {
                 }
                 Button("取消", role: .cancel) { coordinator.confirmingTrashNode = nil }
             }
-            .confirmationDialog("彻底删除后无法恢复，确定删除？", isPresented: Binding(
+            .moonPrompt("彻底删除后无法恢复，确定删除？", isPresented: Binding(
                 get: { coordinator.confirmingPurgeNode != nil },
                 set: { if !$0 { coordinator.confirmingPurgeNode = nil } }
-            ), titleVisibility: .visible) {
+            )) {
                 Button("彻底删除", role: .destructive) {
                     if let node = coordinator.confirmingPurgeNode {
                         coordinator.confirmingPurgeNode = nil
@@ -284,7 +283,7 @@ struct FolderShareMemberSheet: View {
                 }
                 .disabled(loading || target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .navigationTitle("共享给成员")
+            .moonHeader("共享给成员", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
@@ -351,7 +350,7 @@ struct CreateShareLinkSheet: View {
                     }
                 }
             }
-            .navigationTitle("创建公开分享")
+            .moonHeader("创建公开分享", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -431,7 +430,7 @@ struct FileVersionsSheet: View {
                     }
                 }
             }
-            .navigationTitle("历史版本")
+            .moonHeader("历史版本", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -473,7 +472,7 @@ struct NodeDetailSheet: View {
                     LabeledContent("置顶", value: node.pinned ? "是" : "否")
                 }
             }
-            .navigationTitle("文件详情")
+            .moonHeader("文件详情", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }

@@ -126,7 +126,7 @@ struct PhotosTimelineView: View {
                 }
             }
         }
-        .navigationTitle(isSelecting ? "已选 \(selectedIds.count) 项" : "云端相册")
+        .moonHeader(isSelecting ? "已选 \(selectedIds.count) 项" : "云端相册", back: true)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !items.isEmpty {
@@ -145,20 +145,20 @@ struct PhotosTimelineView: View {
                             .font(.caption.weight(.medium))
                     }
 
-                    Menu {
-                        Picker("筛选", selection: $filter) {
-                            Text("全部").tag("ALL")
-                            Text("照片").tag("IMAGE")
-                            Text("视频").tag("VIDEO")
+                    MoonMenu {
+                        ForEach(["ALL", "IMAGE", "VIDEO"], id: \.self) { kind in
+                            Button(kind == "ALL" ? "全部" : (kind == "IMAGE" ? "照片" : "视频")) {
+                                filter = kind
+                                Task { await reload() }
+                            }
                         }
-                        .onChange(of: filter) { _, _ in Task { await reload() } }
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease.circle")
                     }
                 }
             }
         }
-        .confirmationDialog("确定将选中的 \(selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm, titleVisibility: .visible) {
+        .moonPrompt("确定将选中的 \(selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm) {
             Button("移入回收站", role: .destructive) { Task { await deleteSelected() } }
             Button("取消", role: .cancel) {}
         }

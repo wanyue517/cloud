@@ -93,6 +93,11 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
     },
   }
   const source = fs.readFileSync(path.resolve(__dirname, '../src/native/live-photo.ts'), 'utf8')
+  const backup = { exports: {} }
+  const backupSource = fs.readFileSync(path.resolve(__dirname, '../src/native/photo-backup.ts'), 'utf8')
+  vm.runInNewContext(ts.transpileModule(backupSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
+    module: backup, exports: backup.exports,
+  })
   const journal = { exports: {} }
   const store = new Map()
   const localStorage = {
@@ -111,6 +116,7 @@ function fixture({ failureAt = 0, approve = true, native = true, readFailure = f
       if (name === '@capacitor/core') return { Capacitor: { isNativePlatform: () => native, getPlatform: () => 'ios', isPluginAvailable: () => native, convertFileSrc: value => value }, registerPlugin: () => bridge }
       if (name === '@capacitor/filesystem') return { Directory: { Cache: 'CACHE' }, Filesystem }
       if (name === '@/api/drive') return api
+      if (name === './photo-backup') return backup.exports
       if (name === './backup-journal') return journal.exports
       throw new Error(`Unexpected dependency ${name}`)
     },

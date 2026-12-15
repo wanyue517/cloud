@@ -60,7 +60,7 @@ struct QRScanLoginView: View {
                 }
             }
         }
-        .navigationTitle("扫一扫登录")
+        .moonHeader("扫一扫登录", back: true)
         .navigationBarTitleDisplayMode(.inline)
     }
 

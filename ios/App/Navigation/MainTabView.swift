@@ -52,7 +52,7 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $showTransfers) {
             NavigationStack {
-                TransferCenterView()
+                TransferCenterView(presentedAsSheet: true)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { showTransfers = false }
@@ -434,7 +434,7 @@ struct FilesTabRootView: View {
                         }
                     }
                 }
-                .navigationTitle("切换空间")
+                .moonHeader("切换空间", back: false)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { showSwitcher = false } }
@@ -444,7 +444,7 @@ struct FilesTabRootView: View {
                 }
             }
             .presentationDetents([.medium])
-            .alert("新建个人空间", isPresented: $showCreateSpace) {
+            .moonPrompt("新建个人空间", isPresented: $showCreateSpace) {
                 TextField("空间名称", text: $newSpaceName)
                 Button("取消", role: .cancel) { newSpaceName = "" }
                 Button("创建") {
@@ -563,7 +563,7 @@ struct PrivateVaultGateView: View {
                                                                 .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                                                         }
                                                         Spacer()
-                                                        Menu {
+                                                        MoonMenu {
                                                             Button { Task { await actions.toggleHidden(node) } } label: { Label("取消隐藏", systemImage: "eye") }
                                                             Button { actions.beginRename(node) } label: { Label("重命名", systemImage: "pencil") }
                                                             Button { actions.beginMove(node) } label: { Label("移动到...", systemImage: "folder") }
@@ -590,7 +590,7 @@ struct PrivateVaultGateView: View {
                     }
                 }
             }
-            .navigationTitle("私密空间")
+            .moonHeader("私密空间", back: true)
             .navigationDestination(item: $openSpace) { space in
                 FileBrowserView(source: .directory(spaceId: space.id, parentId: "0", title: space.name))
             }
@@ -601,7 +601,7 @@ struct PrivateVaultGateView: View {
                 UnifiedPreviewSheet(node: node, onMutated: { Task { await loadOverview() } })
             }
             .nodeActionSheets(coordinator: actions)
-            .alert("新建私密空间", isPresented: $showCreatePrivateSpace) {
+            .moonPrompt("新建私密空间", isPresented: $showCreatePrivateSpace) {
                 TextField("私密空间名称", text: $newPrivateSpaceName)
                 Button("取消", role: .cancel) { newPrivateSpaceName = "" }
                 Button("创建") {
@@ -724,8 +724,8 @@ struct PrivateVaultGateView: View {
                     }
                 }
             }
-            .navigationTitle("私密空间")
-            .alert("重置私密空间密码", isPresented: $showResetSheet) {
+            .moonHeader("私密空间", back: true)
+            .moonPrompt("重置私密空间密码", isPresented: $showResetSheet) {
                 SecureField("账号登录密码", text: $resetLoginPwd)
                 SecureField("新的私密密码（至少 6 位）", text: $resetNewVaultPwd)
                 Button("取消", role: .cancel) { resetLoginPwd = ""; resetNewVaultPwd = "" }
@@ -1021,7 +1021,7 @@ struct MeHubView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .confirmationDialog("确定要退出当前账号吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+        .moonPrompt("确定要退出当前账号吗？", isPresented: $showLogoutConfirm) {
             Button("退出登录", role: .destructive) { Task { await AuthAPI.logout() } }
             Button("取消", role: .cancel) {}
         }

@@ -340,9 +340,8 @@ struct FileBrowserView: View {
                 }
             }
         }
-        .navigationBarBackButtonHidden(embeddedSpaceTitle == nil && vm.isSelecting)
-        .navigationTitle(embeddedSpaceTitle == nil ? (vm.isSelecting ? "已选 \(vm.selectedIds.count) 项" : vm.source.title) : "")
-        .confirmationDialog("确定清空回收站？所有项目将无法恢复。", isPresented: $showEmptyTrashConfirm, titleVisibility: .visible) {
+        .moonHeader(embeddedSpaceTitle == nil ? (vm.isSelecting ? "已选 \(vm.selectedIds.count) 项" : vm.source.title) : "", back: embeddedSpaceTitle == nil && !vm.isSelecting)
+        .moonPrompt("确定清空回收站？所有项目将无法恢复。", isPresented: $showEmptyTrashConfirm) {
             Button("清空回收站", role: .destructive) {
                 if case .trash(let spaceId) = vm.source {
                     Task {
@@ -354,11 +353,11 @@ struct FileBrowserView: View {
             }
             Button("取消", role: .cancel) {}
         }
-        .confirmationDialog("确定将选中的 \(vm.selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm, titleVisibility: .visible) {
+        .moonPrompt("确定将选中的 \(vm.selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm) {
             Button("移入回收站", role: .destructive) { Task { await executeBatchDelete() } }
             Button("取消", role: .cancel) {}
         }
-        .alert("解锁隐藏项", isPresented: $showUnlockHiddenAlert) {
+        .moonPrompt("解锁隐藏项", isPresented: $showUnlockHiddenAlert) {
             SecureField("请输入私密空间密码", text: $unlockHiddenPassword)
             Button("取消", role: .cancel) { unlockHiddenPassword = "" }
             Button("解锁") {
@@ -399,7 +398,7 @@ struct FileBrowserView: View {
             }
         }
         .nodeActionSheets(coordinator: actions)
-        .alert("新建文件夹", isPresented: $showCreateFolder) {
+        .moonPrompt("新建文件夹", isPresented: $showCreateFolder) {
             TextField("文件夹名称", text: $newFolderName)
             Button("取消", role: .cancel) { newFolderName = "" }
             Button("创建") { Task { await createFolder() } }
@@ -546,11 +545,13 @@ struct FileBrowserView: View {
 
             // 排序 / 隐藏项 / 视图切换条（1:1 复刻 m-files-toolbar）
             HStack(spacing: 10) {
-                Menu {
-                    Picker("排序方式", selection: $vm.sortBy) {
-                        ForEach(FileSortOption.allCases, id: \.self) { opt in Text(opt.label).tag(opt) }
+                MoonMenu {
+                    ForEach(FileSortOption.allCases, id: \.self) { option in
+                        Button(option.label) {
+                            vm.sortBy = option
+                            Task { await vm.reload() }
+                        }
                     }
-                    .onChange(of: vm.sortBy) { _, _ in Task { await vm.reload() } }
                     Button(vm.sortDesc ? "改为升序" : "改为降序") {
                         vm.sortDesc.toggle()
                         Task { await vm.reload() }
@@ -666,7 +667,7 @@ struct FileBrowserView: View {
                                 }
                                 Spacer()
                                 if !vm.isSelecting {
-                                    Menu { nodeMenu(for: node) } label: {
+                                    MoonMenu { nodeMenu(for: node) } label: {
                                         Image(systemName: "ellipsis")
                                             .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                                             .frame(width: 36, height: 36)
@@ -677,7 +678,7 @@ struct FileBrowserView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .contextMenu { nodeMenu(for: node) }
+                    .moonHold { nodeMenu(for: node) }
                     .onAppear { Task { await vm.loadMoreIfNeeded(currentItem: node) } }
                 }
 
@@ -723,7 +724,7 @@ struct FileBrowserView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .contextMenu { nodeMenu(for: node) }
+                    .moonHold { nodeMenu(for: node) }
                     .onAppear { Task { await vm.loadMoreIfNeeded(currentItem: node) } }
                 }
             }

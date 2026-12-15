@@ -170,10 +170,10 @@ struct SharedCenterView: View {
         .sheet(item: $inspectingLink) { link in
             RecoverShareLinkSheet(link: link)
         }
-        .confirmationDialog("确定撤销对该成员的共享权限？", isPresented: Binding(
+        .moonPrompt("确定撤销对该成员的共享权限？", isPresented: Binding(
             get: { revokingShare != nil },
             set: { if !$0 { revokingShare = nil } }
-        ), titleVisibility: .visible) {
+        )) {
             Button("确认撤销", role: .destructive) {
                 guard let target = revokingShare else { return }
                 revokingShare = nil
@@ -185,10 +185,10 @@ struct SharedCenterView: View {
             }
             Button("取消", role: .cancel) { revokingShare = nil }
         }
-        .confirmationDialog("停用后该公开链接将立即失效，确定停用？", isPresented: Binding(
+        .moonPrompt("停用后该公开链接将立即失效，确定停用？", isPresented: Binding(
             get: { disablingLink != nil },
             set: { if !$0 { disablingLink = nil } }
-        ), titleVisibility: .visible) {
+        )) {
             Button("停用链接", role: .destructive) {
                 guard let target = disablingLink else { return }
                 disablingLink = nil
@@ -293,7 +293,7 @@ private struct RecoverShareLinkSheet: View {
                 }
             }
             .padding()
-            .navigationTitle(link.nodeName)
+            .moonHeader(link.nodeName, back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .task {
@@ -372,7 +372,7 @@ struct MessagesInboxView: View {
                 .refreshable { await reload() }
             }
         }
-        .navigationTitle("消息中心")
+        .moonHeader("消息中心", back: true)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if messages.contains(where: { !$0.read }) {

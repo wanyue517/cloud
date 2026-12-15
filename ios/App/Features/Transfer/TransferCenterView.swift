@@ -3,6 +3,7 @@ import SwiftUI
 
 /// B2-5：传输任务中心（本机队列 + 云端上传会话记录 + 全部暂停/重试/清理）
 struct TransferCenterView: View {
+    var presentedAsSheet = false
     enum Tab: String, CaseIterable {
         case local = "本机传输"
         case server = "云端记录"
@@ -30,11 +31,11 @@ struct TransferCenterView: View {
                 }
             }
         }
-        .navigationTitle("传输任务")
+        .moonHeader("传输任务", back: !presentedAsSheet)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if tab == .local {
-                    Menu {
+                    MoonMenu {
                         Button("全部暂停") { TransferEngine.shared.pauseAll() }
                         Button("全部重试") { TransferEngine.shared.retryAllFailedOrPaused() }
                         Divider()
