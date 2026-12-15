@@ -8,7 +8,9 @@ let vault: Session | undefined
 
 const SYNC_CHANNEL = 'cloudlane-private-session'
 const SYNC_STORAGE_KEY = 'cloudlane.private.lock.sync'
-const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(SYNC_CHANNEL) : null
+const bc = typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
+  ? new window.BroadcastChannel(SYNC_CHANNEL)
+  : null
 
 function broadcastLock(scope?: string) {
   try { bc?.postMessage({ type: 'lock', scope: scope ?? null }) } catch { /* ignore */ }
