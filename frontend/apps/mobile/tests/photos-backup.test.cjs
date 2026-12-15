@@ -194,3 +194,43 @@ test('backup ordering defaults to newest and retry scheduling distinguishes syst
     assert.deepEqual(scheduler.loadBackupFailures('other'), {})
   } finally { if (old === undefined) delete globalThis.localStorage; else globalThis.localStorage = old }
 })
+
+
+test('cloud ledger bootstrap distinguishes missing, partial, corrupt and confirmed empty records', async () => {
+  const api = await import(pathToFileURL(path.join(mobileRoot, 'src/native/photo-backup.ts')).href)
+  const previous = globalThis.localStorage
+  const map = new Map()
+  globalThis.localStorage = {getItem: k => map.get(k) ?? null,setItem: (k,v) => map.set(k,v),removeItem: k => map.delete(k)}
+  try {
+    const scope = 'restore-test'
+    assert.equal(api.backupLedgerReady(scope), false)
+    api.markBackedUpFingerprints(['native-completion'],scope)
+    assert.equal(api.backupLedgerReady(scope), false)
+    api.commitBackupSnapshot(['cloud-record'],scope)
+    assert.equal(api.backupLedgerReady(scope), true)
+    assert.deepEqual([...api.loadBackedUpLedger(scope)],['native-completion','cloud-record'])
+    api.clearBackedUpLedger(scope)
+    assert.equal(api.backupLedgerReady(scope), false)
+    map.set('cloudlane.mobile.photoBackupLedger.v2:' + scope,'{broken')
+    assert.equal(api.backupLedgerReady(scope), false)
+    map.set('cloudlane.mobile.photoBackupLedger.v2:' + scope,'["valid",42]')
+    assert.equal(api.backupLedgerReady(scope), false)
+    api.clearBackedUpLedger(scope)
+    api.commitBackupSnapshot([],scope)
+    assert.equal(api.backupLedgerReady(scope), true)
+  } finally { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous }
+})
+test('snapshot match tolerates device changes but not content/asset type or incomplete live pairs', async () => {
+  const api = await import(pathToFileURL(path.join(mobileRoot, 'src/native/photo-backup.ts')).href)
+  const asset = {id:'local',key:'local::1',assetHash:'hash',modifiedAtMs:1000,mediaType:'IMAGE',livePhoto:false}
+  const row = {assetId:'hash',platform:'IOS',modifiedAtMs:1001,mediaType:'IMAGE',livePhoto:false,sha256:'abc',size:20}
+  assert.equal(api.matchesBackupIdentity(asset,row),true)
+  assert.equal(api.matchesBackupIdentity(asset,{...row,modifiedAtMs:2000}),false)
+  assert.equal(api.matchesBackupContent(asset,row,'abc',20),true)
+  assert.equal(api.matchesBackupContent(asset,row,'different',20),false)
+  const live = {...asset,livePhoto:true}
+  const pair = {...row,livePhoto:true,livePhotoComplete:true,videoSha256:'def',videoSize:30}
+  assert.equal(api.matchesBackupIdentity(live,{...pair,livePhotoComplete:false}),false)
+  assert.equal(api.matchesBackupContent(live,pair,'abc',20,'def',30),true)
+  assert.equal(api.matchesBackupContent(live,pair,'abc',20,'other',30),false)
+})

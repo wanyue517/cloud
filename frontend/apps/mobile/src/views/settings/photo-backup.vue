@@ -3,7 +3,7 @@ import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { backupSettings, prepareMobileAccount, updateBackupSettings } from '@/stores/account-settings'
 import { Network } from '@capacitor/network'
-import { backupRun, resetBackupScan, restartPhotoBackup, runPhotoBackup, stopPhotoBackup, syncNativeBackupSettings } from '@/native/photo-backup-runner'
+import { backupRun, resetBackupScan, restartPhotoBackup, runPhotoBackup, stopPhotoBackup, syncNativeBackupSettings, synchronizePhotoBackup } from '@/native/photo-backup-runner'
 import { readBackupStatus, listBackupAlbums, type BackupAlbum, requestBackupPermission, requestBackupNotifications, setBackupNotifications, supportsNativeLivePhoto } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
@@ -15,6 +15,7 @@ import FolderPickerSheet from '@/components/drive/FolderPickerSheet.vue'
 import { networkStatus } from '@/lib/network'
 import {
   backupLedgerScope,
+  backupLedgerSyncedAt,
   buildMediaFingerprint,
   clearBackedUpLedger,
   completedBackupCount,
@@ -172,6 +173,7 @@ function handleFolderPicked(payload: { targetSpaceId: string; targetParentId: st
 
 function triggerManualBackupPick() {
   if (!scope.value) { showToast('请先登录'); return }
+  if (backupRun.syncing || backupRun.syncPending) { showToast('请先完成增量记录同步'); return }
   if (!config.value.targetSpaceId) {
     showToast('请先选择备份目标目录')
     folderPickerOpen.value = true
@@ -214,22 +216,31 @@ async function handleBackupFilesSelected(event: Event) {
   }
 }
 
+async function handleSyncLedger() {
+  try {
+    const count = await synchronizePhotoBackup()
+    showToast(count === null ? '将在当前备份项结束后同步' : count ? `已恢复 ${count} 项备份记录` : '增量记录已同步')
+    refreshLedger()
+  } catch { showToast('增量记录同步失败，请稍后重试') }
+}
+
 async function handleResetLedger() {
   try {
     await showConfirmDialog({
       title: '重置增量备份记录',
-      message: '清空本地已备份及跳过记录后，下次扫描将重新比对云端内容。旧版无哈希的文件可能需要按同名策略处理。',
+      message: '清空本地记录后，下次扫描会先从云端恢复增量记录，不会删除云端文件。无法确认的历史照片仍按现有备份策略处理。',
       confirmButtonText: '确认重置',
       confirmButtonColor: 'var(--destructive)',
     })
   } catch {
     return
   }
-  if (!scope.value || backupRun.running) { showToast('请在备份停止后重置'); return }
+  if (!scope.value || backupRun.running || backupRun.syncing || backupRun.syncPending) { showToast('请在备份停止后重置'); return }
   clearBackedUpLedger(ledgerScope.value)
   refreshLedger()
   resetBackupScan()
-  showToast('已重置本地增量记录')
+  void syncNativeBackupSettings(false)
+  showToast('已重置本地增量记录，下次扫描将自动恢复')
 }
 </script>
 
@@ -394,7 +405,7 @@ async function handleResetLedger() {
 
       <!-- 立即增量备份操作 -->
       <div class="space-y-2.5">
-        <IosButton v-if="autoSupported" block :loading="backupRun.running" :disabled="!config.enabled" @click="runPhotoBackup">立即扫描并备份</IosButton>
+        <IosButton v-if="autoSupported" block  :loading="backupRun.running" :disabled="!config.enabled || backupRun.syncing || backupRun.syncPending" @click="runPhotoBackup">立即扫描并备份</IosButton>
         <input
           ref="fileInputRef"
           type="file"
@@ -409,6 +420,7 @@ async function handleResetLedger() {
           type="primary"
           :loading="backingUp"
           class="!h-11"
+          :disabled="backupRun.syncing || backupRun.syncPending"
           @click="triggerManualBackupPick"
         >
           <span class="inline-flex items-center gap-1.5">
@@ -417,12 +429,18 @@ async function handleResetLedger() {
           </span>
         </IosButton>
 
-        <IosButton block round plain type="default" class="!h-10" @click="handleResetLedger">
-          <span class="inline-flex items-center gap-1.5 text-xs">
-            <Trash2 :size="14" />
-            <span>重置本地增量指纹记录</span>
-          </span>
-        </IosButton>
+        <div class="flex flex-wrap items-center justify-center gap-x-5 gap-y-1 pt-2 text-xs text-muted-foreground">
+          <button v-if="autoSupported" type="button" class="inline-flex min-h-9 items-center gap-1 disabled:opacity-50" :disabled="!config.targetSpaceId || backupRun.syncing || backupRun.syncPending" @click="handleSyncLedger">
+            <RefreshCw :size="13" :class="{ 'animate-spin': backupRun.syncing }" />
+            {{ backupRun.syncing ? '正在同步增量记录' : backupRun.syncPending ? '等待同步' : '同步增量记录' }}
+          </button>
+          <button type="button" class="inline-flex min-h-9 items-center gap-1 disabled:opacity-50" :disabled="backupRun.running || backupRun.syncing || backupRun.syncPending" @click="handleResetLedger">
+            <Trash2 :size="13" /> 重置本地记录
+          </button>
+        </div>
+        <p v-if="backupRun.revision >= 0 && backupLedgerSyncedAt(ledgerScope)" class="text-center text-xs text-muted-foreground">
+          上次同步：{{ formatDateTime(backupLedgerSyncedAt(ledgerScope) || '') }}
+        </p>
       </div>
     </div>
 

@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { mobileDriveApi, uploadFileDirect, type DriveNode, type UploadSession } from '@/api/drive'
 import { backupTrack, openBackupJournal, stableBackupIdentity, writeBackupJournal, type BackupTrack } from './backup-journal'
-import type { BackupConflict, BackupOrder } from './photo-backup'
+import { matchesBackupContent, type BackupConflict, type BackupOrder, type BackupScanIdentity, type BackupSnapshotItem } from './photo-backup'
 import type { UploadBackupConflict } from '@/api/drive'
 
 import type { NativeMediaMetadata } from './media-metadata'
@@ -10,7 +10,7 @@ import type { NativeMediaMetadata } from './media-metadata'
 interface Resource { path: string; name: string; mimeType: string }
 interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
 type MediaSelection = ((Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }) & { metadata?: NativeMediaMetadata }
-export interface BackupAsset { id: string; key: string; time?: number | null }
+export type BackupAsset = BackupScanIdentity
 export interface BackupCursor { id: string; time: number | null }
 export interface BackupAlbum { id: string; title: string; count: number; legacy?: string }
 export interface BackupPage { items: BackupAsset[]; more: boolean; cursorVersion: number }
@@ -42,6 +42,7 @@ interface LivePhotoBridge {
   }): Promise<void>
   backupDrainCompleted(): Promise<{
     ledgerScope: string
+    configScope?: string
     completedKeys: string[]
     skippedKeys: string[]
     uploadedCount: number
@@ -51,7 +52,7 @@ interface LivePhotoBridge {
   backupClearConfig(): Promise<void>
   backupStatus(): Promise<{ authorized: boolean; charging: boolean }>
   backupAlbums(): Promise<{ albums: BackupAlbum[]; limited: boolean }>
-  backupList(options: { albums: string[]; order: BackupOrder; cursor?: BackupCursor; pendingKeys?: string[]; limit: number }): Promise<BackupPage>
+  backupList(options: { albums: string[]; order: BackupOrder; cursor?: BackupCursor; pendingKeys?: string[]; includeIdentity?: boolean; limit: number }): Promise<BackupPage>
   backupExport(options: { id: string; key: string; includeLocation: boolean }): Promise<MediaSelection>
   pick(): Promise<Selection>
   pickMedia(): Promise<{ items: MediaSelection[]; errors: string[] }>
@@ -84,7 +85,19 @@ async function resourceFile(resource: Resource, name: string, maxBytes = 64 * 10
 
 /** Ordinary videos can be much larger than live tracks: keep only one upload chunk in memory. */
 async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal, resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean; conflict: UploadBackupConflict }): Promise<string> {
-  if (resume?.track.fileId) return resume.track.fileId
+  if (resume?.track.fileId) {
+    // Only journal recovery needs this check, never the normal incremental scan.
+    // Preserve an already committed resource and never recreate it on an ambiguous error.
+    // Live components may already be hidden by a completed binding. Let the
+    // existing immutable pair/source APIs validate them instead of using the
+    // ordinary-file versions endpoint (which may require vault access).
+    if (resume.conflict !== 'LIVE') {
+      const versions = await mobileDriveApi.versions(spaceId, resume.track.fileId, true)
+      signal?.throwIfAborted()
+      if (!versions.length) throw new Error('已上传资源的版本不存在，请检查云端文件')
+    }
+    return resume.track.fileId
+  }
   const { size } = await Filesystem.stat({ path: resource.path })
   if (size <= 0 || size > 10 * 1024 ** 3) throw new Error('原件为空或超过上传大小限制')
   const readPart = async (start: number, end: number) => {
@@ -98,7 +111,6 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
   }
   let session: UploadSession | undefined
   const track = resume?.track
-  if (track?.fileId) return track.fileId
   if (track && resume) {
     const { sha256 } = await bridge.backupDigest({ path: resource.path })
     signal?.throwIfAborted()
@@ -139,9 +151,9 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       }
     }
     if (session && ['CANCELLED', 'EXPIRED'].includes(session.status)) {
+      // Replay the original durable request ID first: an expired session may already own a committed file.
       session = undefined
       track.uploadId = undefined
-      track.requestId = crypto.randomUUID()
       resume.save()
     }
   }
@@ -314,10 +326,27 @@ export async function saveNativeLivePhotoFromParts(load: () => Promise<{ photo: 
 export function requestBackupPermission() { return bridge.backupPermission() }
 export function readBackupStatus() { return bridge.backupStatus() }
 export function listBackupAlbums() { return bridge.backupAlbums() }
-export async function listBackupAssets(albums: string[], order: BackupOrder, cursor?: BackupCursor, pendingKeys?: string[]) {
-  const page = await bridge.backupList({ albums, order, cursor, pendingKeys, limit: 500 })
+export async function listBackupAssets(albums: string[], order: BackupOrder, cursor?: BackupCursor, pendingKeys?: string[], includeIdentity = false) {
+  const page = await bridge.backupList({ albums, order, cursor, pendingKeys, includeIdentity, limit: 500 })
   if (page.cursorVersion !== 1) throw new Error('请更新 App 以支持新版相册备份排序')
   return page
+}
+// Only unresolved legacy candidates are exported and hashed locally; no upload or per-asset API request.
+export async function verifyBackupSnapshotCandidate(asset: BackupAsset, candidates: BackupSnapshotItem[], signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted()
+  const item = await bridge.backupExport({ id: asset.id, key: asset.key, includeLocation: false })
+  try {
+    signal.throwIfAborted()
+    const resource = item.kind === 'live' ? item.photo : item.file
+    const [{ sha256 }, { size }] = await Promise.all([bridge.backupDigest({ path: resource.path }), Filesystem.stat({ path: resource.path })])
+    signal.throwIfAborted()
+    if (item.kind !== 'live') return candidates.some(row => matchesBackupContent(asset, row, sha256, size))
+    const video = await Promise.all([bridge.backupDigest({ path: item.video.path }), Filesystem.stat({ path: item.video.path })])
+    signal.throwIfAborted()
+    return candidates.some(row => matchesBackupContent(asset, row, sha256, size, video[0].sha256, video[1].size))
+  } finally {
+    await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})
+  }
 }
 export function requestBackupNotifications() { return bridge.backupNotificationPermission() }
 export function setBackupNotifications(enabled: boolean) { return bridge.backupSetNotifications({ enabled }) }

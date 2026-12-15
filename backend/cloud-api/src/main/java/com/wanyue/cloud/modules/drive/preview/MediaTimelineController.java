@@ -25,6 +25,17 @@ public class MediaTimelineController {
         return R.ok();
     }
 
+    @GetMapping("/backup/snapshot")
+    public R<MediaSourceMetadataService.BackupSnapshotPage> backupSnapshot(
+            Authentication auth, @RequestParam long spaceId,
+            @RequestParam(defaultValue = "0") long parentId,
+            @RequestParam(defaultValue = "0") long afterNodeId,
+            @RequestParam(defaultValue = "0") long afterSourceId,
+            @RequestParam(defaultValue = "2000") int limit) {
+        return R.ok(sources.backupSnapshot(((UserIdPrincipal) auth.getPrincipal()).userId(),
+                spaceId, parentId, afterNodeId, afterSourceId, limit));
+    }
+
     @GetMapping("/timeline")
     public R<MediaTimelineService.TimelinePage> timeline(
             Authentication auth,

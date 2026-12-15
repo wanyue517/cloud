@@ -398,6 +398,7 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
         let cursorTime = (cursor?["time"] as? NSNumber)?.doubleValue
         let pending = call.getArray("pendingKeys", String.self).map { Set($0) }
         let limit = max(1, min(500, call.getInt("limit") ?? 100))
+        let includeIdentity = call.getBool("includeIdentity") ?? false
         DispatchQueue.global(qos: .utility).async {
             var found: [String: PHAsset] = [:]
             let options = self.backupOptions()
@@ -435,7 +436,20 @@ public final class LivePhotoPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewCon
             }.sorted { precedes(date($0), $0.localIdentifier, date($1), $1.localIdentifier) }
             let page: [[String: Any]] = sorted.prefix(limit).map { asset in
                 let time: Any = date(asset).map { $0 as Any } ?? NSNull()
-                return ["id": asset.localIdentifier, "key": self.backupKey(asset), "time": time]
+                var row: [String: Any] = ["id": asset.localIdentifier, "key": self.backupKey(asset), "time": time]
+                if includeIdentity {
+                    row["assetHash"] = SHA256.hash(data: Data(asset.localIdentifier.utf8)).map { String(format: "%02x", $0) }.joined()
+                    if let modified = asset.modificationDate { row["modifiedAtMs"] = Int64(modified.timeIntervalSince1970 * 1000) }
+                    row["width"] = asset.pixelWidth
+                    row["height"] = asset.pixelHeight
+                    row["mediaType"] = asset.mediaType == .video ? "VIDEO" : "IMAGE"
+                    row["livePhoto"] = asset.mediaSubtypes.contains(.photoLive)
+                    let resource = PHAssetResource.assetResources(for: asset).first(where: { asset.mediaType == .video
+                        ? ($0.type == .video || $0.type == .fullSizeVideo)
+                        : ($0.type == .photo || $0.type == .fullSizePhoto) })
+                    if let resource = resource { row["originalFilename"] = resource.originalFilename }
+                }
+                return row
             }
             call.resolve(["items": page, "more": page.count < sorted.count, "cursorVersion": 1])
         }
@@ -1166,6 +1180,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
             let refreshed = UserDefaults.standard.bool(forKey: Self.tokenRefreshedKey)
             var result: [String: Any] = [
                 "ledgerScope": store?.ledgerScope ?? "",
+                "configScope": loadConfig()?.ledgerScope ?? "",
                 "completedKeys": store?.completedKeys ?? [],
                 "skippedKeys": store?.skippedKeys ?? [],
                 "uploadedCount": store?.uploadedCount ?? 0
@@ -1355,12 +1370,18 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
     }
 
     private func startNextAsset(config: NativeBackupConfig, uploadedInRun: Int) {
+        // Re-check the current configuration before allocating another asset. A
+        // Vue ledger restore pauses new native work, without cancelling in-flight parts.
+        guard let latest = loadConfig(), latest.ledgerScope == config.ledgerScope, canRun(latest) else {
+            finishBGTask(success: true)
+            return
+        }
         guard !isDispatching, !isAppActive, consecutiveFailures < 3 else {
             if uploadedInRun > 0 { notifyCompleted(config: config, count: uploadedInRun) }
             finishBGTask(success: true)
             return
         }
-        guard let asset = findNextUnbackedAsset(config: config) else {
+        guard let asset = findNextUnbackedAsset(config: latest) else {
             if uploadedInRun > 0 { notifyCompleted(config: config, count: uploadedInRun) }
             finishBGTask(success: true)
             return
@@ -1370,7 +1391,7 @@ final class NativeBackgroundBackupManager: NSObject, URLSessionTaskDelegate {
         Task { [weak self] in
             guard let self = self else { return }
             do {
-                try await self.exportAndSchedule(asset: asset, key: key, config: config, uploadedInRun: uploadedInRun)
+                try await self.exportAndSchedule(asset: asset, key: key, config: latest, uploadedInRun: uploadedInRun)
             } catch {
                 self.workQueue.async {
                     self.isDispatching = false

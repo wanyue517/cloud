@@ -487,6 +487,8 @@ export const mobileDriveApi = {
   // Super-admin read-only stats
   adminStats: () => request.get<Record<string, unknown>>('/v1/admin/stats', undefined, { silent: true }),
 
+  backupSnapshot: (params: { spaceId: string; parentId: string; afterNodeId?: string; afterSourceId?: string; limit?: number }, signal?: AbortSignal) =>
+    request.get<import('@/native/photo-backup').BackupSnapshotPage>('/v1/media/backup/snapshot', params, { signal, silent: true, timeout: 60_000 }),
   saveMediaSource: (payload: import('@/native/media-metadata').MediaSourceInput, signal?: AbortSignal) =>
     request.post<void>('/v1/media/source', payload, { signal, silent: true }),
 

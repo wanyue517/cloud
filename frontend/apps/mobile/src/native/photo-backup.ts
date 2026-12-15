@@ -78,6 +78,84 @@ export function backupLedgerScope(accountScope: string, spaceId: string, parentI
   return JSON.stringify([accountScope, spaceId, parentId || '0'])
 }
 
+const ledgerStorageKey = (scope: string) => scope ? `${LEDGER_KEY}.v2:${scope}` : LEDGER_KEY
+const syncStorageKey = (scope: string) => ledgerStorageKey(scope) + '.sync'
+
+export function backupLedgerReady(scope: string): boolean {
+  try {
+    const raw = globalThis.localStorage?.getItem(ledgerStorageKey(scope))
+    if (raw == null || globalThis.localStorage?.getItem(syncStorageKey(scope)) === 'pending') return false
+    const value = JSON.parse(raw)
+    return Array.isArray(value) && value.every(key => typeof key === 'string')
+  } catch { return false }
+}
+export function backupLedgerSyncedAt(scope: string): string | null {
+  try {
+    const value = globalThis.localStorage?.getItem(syncStorageKey(scope))
+    return value && value !== 'pending' ? value : null
+  } catch { return null }
+}
+export function commitBackupSnapshot(keys: string[], scope: string): number {
+  const count = markBackedUpFingerprints(keys, scope)
+  globalThis.localStorage?.setItem(syncStorageKey(scope), new Date().toISOString())
+  return count
+}
+
+export interface BackupSnapshotItem {
+  nodeId: string
+  sourceId: string
+  assetId: string | null
+  platform: string | null
+  originalFilename: string | null
+  filename: string
+  size: number
+  sha256: string | null
+  modifiedAtMs: number | null
+  takenAtMs: number | null
+  width: number | null
+  height: number | null
+  mediaType: 'IMAGE' | 'VIDEO'
+  livePhoto: boolean
+  livePhotoComplete: boolean
+  videoSha256: string | null
+  videoSize: number | null
+}
+export interface BackupSnapshotPage {
+  snapshotVersion: number
+  items: BackupSnapshotItem[]
+  nextNodeId: string | null
+  nextSourceId: string | null
+}
+export interface BackupScanIdentity {
+  id: string
+  key: string
+  assetHash?: string
+  modifiedAtMs?: number
+  originalFilename?: string
+  time?: number | null
+  width?: number
+  height?: number
+  mediaType?: 'IMAGE' | 'VIDEO'
+  livePhoto?: boolean
+}
+export function compatibleBackupKind(asset: BackupScanIdentity, row: BackupSnapshotItem): boolean {
+  return asset.mediaType === row.mediaType && asset.livePhoto === row.livePhoto &&
+    (!row.livePhoto || row.livePhotoComplete)
+}
+export function matchesBackupIdentity(asset: BackupScanIdentity, row: BackupSnapshotItem): boolean {
+  return compatibleBackupKind(asset, row) && row.platform === 'IOS' &&
+    !!asset.assetHash && (row.assetId === asset.assetHash || row.assetId === asset.id) &&
+    asset.modifiedAtMs != null && row.modifiedAtMs != null &&
+    Math.abs(asset.modifiedAtMs - row.modifiedAtMs) <= 1
+}
+export function backupCandidateName(name?: string | null): string {
+  return (name || '').normalize('NFC').toLowerCase()
+}
+export function matchesBackupContent(asset: BackupScanIdentity, row: BackupSnapshotItem, sha: string, size: number, videoSha?: string, videoSize?: number): boolean {
+  if (!compatibleBackupKind(asset, row) || !row.sha256 || row.sha256.toLowerCase() !== sha.toLowerCase() || row.size !== size) return false
+  return !row.livePhoto || (!!row.videoSha256 && !!videoSha && row.videoSha256.toLowerCase() === videoSha.toLowerCase() && row.videoSize === videoSize)
+}
+
 export function loadBackedUpLedger(scope = ''): Set<string> {
   try {
     const raw = globalThis.localStorage?.getItem(scope ? `${LEDGER_KEY}.v2:${scope}` : LEDGER_KEY)
@@ -99,6 +177,8 @@ export function skippedBackupCount(ledger: Set<string>): number {
 
 export function markBackedUpFingerprints(keys: string[], scope = ''): number {
   const set = loadBackedUpLedger(scope)
+  // A completion arriving before bootstrap must not turn a partial ledger into a valid snapshot.
+  if (!backupLedgerReady(scope)) globalThis.localStorage?.setItem(syncStorageKey(scope), 'pending')
   for (const k of keys) {
     if (!k) continue
     if (k.startsWith('skip:') && set.has(k.slice(5))) continue
@@ -116,7 +196,8 @@ export function markBackedUpFingerprints(keys: string[], scope = ''): number {
 
 export function clearBackedUpLedger(scope = ''): void {
   try {
-    globalThis.localStorage?.removeItem(scope ? `${LEDGER_KEY}.v2:${scope}` : LEDGER_KEY)
+    globalThis.localStorage?.removeItem(ledgerStorageKey(scope))
+    globalThis.localStorage?.removeItem(syncStorageKey(scope))
   } catch {
     // ignore
   }

@@ -57,6 +57,71 @@ public class MediaSourceMetadataService {
                 input.latitude(), input.longitude(), input.altitude(), input.favorite(), input.mediaSubtype(), input.nativeFlags(),
                 json.writeValueAsString(input.albums() == null ? List.of() : input.albums()));
     }
+    public record BackupSnapshotItem(String nodeId, String sourceId, String assetId, String platform,
+            String originalFilename, String filename, long size, String sha256, Long modifiedAtMs,
+            Long takenAtMs, Integer width, Integer height, String mediaType, boolean livePhoto,
+            boolean livePhotoComplete, String videoSha256, Long videoSize) {}
+    public record BackupSnapshotPage(int snapshotVersion, List<BackupSnapshotItem> items,
+            String nextNodeId, String nextSourceId) {}
+
+    // Read-only, destination-local snapshot. Return every source identity, not just the latest device.
+    @Transactional(readOnly = true)
+    public BackupSnapshotPage backupSnapshot(long user, long space, long parent, long afterNode, long afterSource, int limit) {
+        if (space <= 0 || parent < 0 || afterNode < 0 || afterSource < 0) throw BizException.conflict("备份目录或游标无效");
+        if (db.queryForList("SELECT id FROM space WHERE id=? AND kind IN ('PERSONAL','SHARED') AND deleted=0 AND status='ACTIVE'", space).isEmpty())
+            throw BizException.notFound("备份空间不存在");
+        drive.access(user, space, false, true);
+        if (parent > 0) {
+            if (drive.isProtectedMedia(space, parent) || !"FOLDER".equals(drive.getNode(space, parent, false).nodeType()))
+                throw BizException.notFound("备份目录不可用");
+            drive.ancestors(space, parent);
+            drive.resolveNodeAccess(user, space, parent, true, false);
+        }
+        int size = Math.max(1, Math.min(2000, limit));
+        var rows = db.query("""
+                SELECT n.id node_id, COALESCE(src.id,0) source_id, src.asset_id,src.platform,src.original_filename,
+                       n.name,b.size_bytes,b.sha256,src.modified_at,COALESCE(src.taken_at,m.taken_at) taken_at,
+                       COALESCE(src.width,m.width) width,COALESCE(src.height,m.height) height,v.mime_type,
+                       (lp.photo_version_id IS NOT NULL OR COALESCE(src.media_subtype,'')='LIVE') is_live,
+                       (lp.photo_version_id IS NOT NULL AND vb.id IS NOT NULL
+                          AND (lp.poster_node_id IS NULL OR pb.id IS NOT NULL)) live_complete,
+                       vb.sha256 video_sha256,vb.size_bytes video_size
+                FROM file_node n
+                JOIN file_version v ON v.id=n.current_version_id AND v.file_id=n.id
+                JOIN blob_object b ON b.id=v.blob_id
+                LEFT JOIN media_asset_source src ON src.version_id=v.id AND src.user_id=?
+                LEFT JOIN media_metadata m ON m.version_id=v.id
+                LEFT JOIN live_photo_pair lp ON lp.photo_version_id=v.id
+                LEFT JOIN file_node vn ON vn.id=lp.video_node_id AND vn.space_id=n.space_id AND vn.deleted_at IS NULL AND vn.live_photo_owner_id=n.id
+                LEFT JOIN file_version vv ON vv.id=lp.video_version_id AND vv.file_id=vn.id
+                LEFT JOIN blob_object vb ON vb.id=vv.blob_id
+                LEFT JOIN file_node pn ON pn.id=lp.poster_node_id AND pn.space_id=n.space_id AND pn.deleted_at IS NULL AND pn.live_photo_owner_id=n.id
+                LEFT JOIN file_version pv ON pv.id=lp.poster_version_id AND pv.file_id=pn.id
+                LEFT JOIN blob_object pb ON pb.id=pv.blob_id
+                WHERE n.space_id=? AND n.parent_id=? AND n.node_type='FILE' AND n.deleted_at IS NULL
+                  AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM file_node_closure c JOIN file_node a ON a.id=c.ancestor_id AND a.space_id=c.space_id
+                    WHERE c.space_id=n.space_id AND c.descendant_id=n.id AND (a.hidden=TRUE OR a.deleted_at IS NOT NULL))
+                  AND (v.mime_type LIKE 'image/%' OR v.mime_type LIKE 'video/%'
+                    OR LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','png','webp','gif','bmp','heic','heif','avif','mp4','mov','mkv','webm','avi','m4v','3gp'))
+                  AND (n.id>? OR (n.id=? AND COALESCE(src.id,0)>?))
+                ORDER BY n.id,COALESCE(src.id,0) LIMIT ?
+                """, (rs, index) -> new BackupSnapshotItem(rs.getString("node_id"),rs.getString("source_id"),
+                rs.getString("asset_id"),rs.getString("platform"),rs.getString("original_filename"),rs.getString("name"),
+                rs.getLong("size_bytes"),rs.getString("sha256"),epochMs(rs.getObject("modified_at",LocalDateTime.class)),
+                epochMs(rs.getObject("taken_at",LocalDateTime.class)),rs.getObject("width",Integer.class),rs.getObject("height",Integer.class),
+                MediaTimelineService.detectMediaType(rs.getString("name"),rs.getString("mime_type")),
+                rs.getBoolean("is_live"),rs.getBoolean("live_complete"),rs.getString("video_sha256"),rs.getObject("video_size",Long.class)),
+                user,space,parent,afterNode,afterNode,afterSource,size+1);
+        boolean more = rows.size() > size;
+        var page = List.copyOf(rows.subList(0, Math.min(size, rows.size())));
+        var last = more ? page.get(page.size()-1) : null;
+        return new BackupSnapshotPage(1,page,last == null ? null : last.nodeId(),last == null ? null : last.sourceId());
+    }
+    private static Long epochMs(LocalDateTime time) {
+        return time == null ? null : time.toInstant(ZoneOffset.UTC).toEpochMilli();
+    }
+
     private static LocalDateTime utc(Long ms) {
         return ms == null ? null : LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneOffset.UTC);
     }
