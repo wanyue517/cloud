@@ -2,6 +2,17 @@ import { drive, type DriveNode } from '@/api/drive'
 import { resolvePreviewKind } from '@repo/drive-core/preview-registry'
 import { saveBlob } from '@/utils/request'
 
+function triggerNativeBrowserDownload(url: string, filename: string) {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.rel = 'noopener noreferrer'
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
 export async function downloadNode(node: DriveNode, versionId?: string): Promise<void> {
   const version = versionId ?? node.currentVersionId ?? undefined
   const stem = node.name.replace(/\.[^.]+$/, '')
@@ -20,6 +31,18 @@ export async function downloadNode(node: DriveNode, versionId?: string): Promise
         saveBlob(await drive.livePhotoOriginals(node, version), `${stem}.zip`)
       }
       return
+    }
+  }
+  if (typeof drive.downloadUrl === 'function' && typeof document !== 'undefined') {
+    try {
+      // 优先通过 R2 预签名直链或流式票据直连浏览器原生下载器（零内存占用、零服务器出站带宽）
+      const info = await drive.downloadUrl(node, version)
+      if (info?.url) {
+        triggerNativeBrowserDownload(info.url, info.filename || node.name)
+        return
+      }
+    } catch {
+      // 兼容旧版后端回退到 Blob 下载
     }
   }
   saveBlob(await drive.content(node, version), node.name)

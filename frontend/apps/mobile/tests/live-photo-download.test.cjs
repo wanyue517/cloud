@@ -24,6 +24,7 @@ function fixture({ app = 'mobile', native = false, android = false, live = true,
       if (name === '@/api/drive') return { drive: api, mobileDriveApi: api }
       if (name === '@repo/drive-core/preview-registry') return { resolvePreviewKind: () => 'image' }
       if (name === '@/native/live-photo') return { supportsNativeLivePhoto: () => native, saveNativeLivePhoto: async (node, version) => { calls.push(['native-save', version]) } }
+      if (name === '@/stores/downloads') return { isNativeDownloadQueueEnabled: () => false, enqueueNativeDownload: async () => {} }
       if (name === './file-actions' || name === '@/utils/request') return {
         triggerBlobDownload: (blob, name) => calls.push(['download', name]), saveBlob: (blob, name) => calls.push(['download', name]),
       }

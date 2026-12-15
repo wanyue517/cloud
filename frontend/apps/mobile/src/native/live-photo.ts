@@ -8,8 +8,24 @@ import type { UploadBackupConflict } from '@/api/drive'
 import type { NativeMediaMetadata } from './media-metadata'
 
 interface Resource { path: string; name: string; mimeType: string }
-interface Selection { sessionId: string; photo: Resource; video: Resource; poster: Resource }
-type MediaSelection = ((Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }) & { metadata?: NativeMediaMetadata }
+interface Selection { sessionId: string; name?: string; photo: Resource; video: Resource; poster: Resource }
+export type MediaSelection = ((Selection & { kind: 'live' }) | { kind: 'file'; sessionId: string; file: Resource }) & { metadata?: NativeMediaMetadata }
+export interface PickedAssetRef {
+  kind: 'asset'
+  assetId: string
+  mediaKind: 'live' | 'file'
+  name: string
+  mimeType: string
+  size: number
+}
+export type PickedMediaEntry = PickedAssetRef | MediaSelection
+export interface LivePhotoPartialState {
+  stem?: string
+  nodeId?: string
+  versionId?: string
+  videoId?: string
+  posterId?: string
+}
 export type BackupAsset = BackupScanIdentity
 export interface BackupCursor { id: string; time: number | null }
 export interface BackupAlbum { id: string; title: string; count: number; legacy?: string }
@@ -21,6 +37,31 @@ interface LivePhotoBridge {
   backupSetNotifications(options: { enabled: boolean }): Promise<void>
   backupBegin(options: { notificationsEnabled: boolean }): Promise<void>
   backupEnd(options: { state: string }): Promise<void>
+  uploadLeaseBegin(): Promise<void>
+  uploadLeaseEnd(): Promise<void>
+  manualUploadStageBegin(options: {
+    id: string
+    spaceId: string
+    parentId: string
+    name: string
+    mimeType: string
+    size: number
+    serverOrigin: string
+    isPrivate: boolean
+    sha256?: string
+  }): Promise<void>
+  manualUploadStageAppend(options: { id: string; data: string }): Promise<void>
+  manualUploadStageCommit(options: { id: string; privateToken?: string }): Promise<{ items: NativeManualUploadItem[] }>
+  manualUploadList(): Promise<{ items: NativeManualUploadItem[] }>
+  manualUploadPause(options: { id: string }): Promise<void>
+  manualUploadResume(options: { id: string; privateToken?: string; conflictPolicy?: string }): Promise<void>
+  manualUploadRetryAll(options: { privateToken?: string; conflictPolicy?: string; onlyConflicts?: boolean }): Promise<{ retried: number }>
+  manualUploadPauseAll(): Promise<void>
+  manualUploadCancel(options: { id: string }): Promise<void>
+  manualUploadClearFinished(): Promise<void>
+  manualUploadClearAll(): Promise<void>
+  manualUploadLockPrivate(): Promise<void>
+  manualUploadPreview(options: { id: string }): Promise<{ dataUrl: string }>
   backupCancelTransfers(): Promise<void>
   backupPutPart(options: { path: string; url: string; key: string; start: number; end: number; wifiOnly: boolean }): Promise<void>
   backupSyncConfig(options: {
@@ -45,7 +86,9 @@ interface LivePhotoBridge {
     configScope?: string
     completedKeys: string[]
     skippedKeys: string[]
+    inFlightKeys?: string[]
     uploadedCount: number
+    lastDiagnostic?: string
     accessToken?: string
     refreshToken?: string
   }>
@@ -55,9 +98,18 @@ interface LivePhotoBridge {
   backupList(options: { albums: string[]; order: BackupOrder; cursor?: BackupCursor; pendingKeys?: string[]; includeIdentity?: boolean; limit: number }): Promise<BackupPage>
   backupExport(options: { id: string; key: string; includeLocation: boolean }): Promise<MediaSelection>
   pick(): Promise<Selection>
-  pickMedia(): Promise<{ items: MediaSelection[]; errors: string[] }>
+  pickMedia(): Promise<{ items: PickedMediaEntry[]; errors: string[] }>
+  exportPickedAsset(options: { assetId: string }): Promise<MediaSelection>
   save(options: { sessionId: string; photoName: string; videoName: string }): Promise<void>
   cleanup(options: { sessionId: string }): Promise<void>
+  tempCacheStats(): Promise<{ bytes: number; count: number }>
+  clearTempCaches(): Promise<void>
+  otherCacheStats(): Promise<{ bytes: number; count: number }>
+  clearOtherCaches(): Promise<void>
+  addListener?(
+    eventName: 'pickMediaProgress',
+    listenerFunc: (event: { current: number; total: number }) => void,
+  ): Promise<{ remove: () => Promise<void> }>
 }
 const bridge = registerPlugin<LivePhotoBridge>('LivePhoto')
 export function supportsNativeLivePhoto(): boolean {
@@ -84,7 +136,15 @@ async function resourceFile(resource: Resource, name: string, maxBytes = 64 * 10
 }
 
 /** Ordinary videos can be much larger than live tracks: keep only one upload chunk in memory. */
-async function uploadResource(resource: Resource, spaceId: string, parentId: string, progress: (value: number) => void, signal?: AbortSignal, resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean; conflict: UploadBackupConflict }): Promise<string> {
+async function uploadResource(
+  resource: Resource,
+  spaceId: string,
+  parentId: string,
+  progress: (value: number) => void,
+  signal?: AbortSignal,
+  resume?: { track: BackupTrack; save: () => void; wifiOnly: boolean; conflict: UploadBackupConflict },
+  sessionResume?: { uploadSessionId?: string; onSessionId: (sid: string | undefined) => void },
+): Promise<string> {
   if (resume?.track.fileId) {
     // Only journal recovery needs this check, never the normal incremental scan.
     // Preserve an already committed resource and never recreate it on an ambiguous error.
@@ -157,6 +217,18 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       resume.save()
     }
   }
+  if (!track && sessionResume?.uploadSessionId) {
+    try {
+      session = await mobileDriveApi.getUploadSession(sessionResume.uploadSessionId, signal)
+      if (['CANCELLED', 'EXPIRED'].includes(session.status)) {
+        session = undefined
+        sessionResume.onSessionId(undefined)
+      }
+    } catch (error) {
+      if (signal?.aborted || ![404, 410].includes((error as { httpStatus?: number }).httpStatus ?? 0)) throw error
+      sessionResume.onSessionId(undefined)
+    }
+  }
   signal?.throwIfAborted()
   if (!session) {
     const payload = { spaceId, parentId, name: resource.name, size, mimeType: resource.mimeType, expectedSha256: track?.digest }
@@ -168,13 +240,24 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
       session = await mobileDriveApi.createUploadSession(payload, signal, track.requestId, resume.conflict)
     }
     if (track && resume) { track.uploadId = session.id; resume.save() }
+    else if (sessionResume) { sessionResume.onSessionId(session.id) }
   }
   if (session.status === 'SKIPPED' && resume && resume.conflict !== 'LIVE') return ''
   let fileId = session.fileId || ''
   if (session.status !== 'COMPLETED') {
-    if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, resume ? async (url, index, start, end, partSignal) => {
+    const useNativeRangePut = supportsNativeLivePhoto()
+    if (!['QUEUED', 'PROCESSING'].includes(session.status)) session = await mobileDriveApi.uploadDirect(session, { size, slice: () => { throw new Error('原生文件必须按块读取') } }, progress, signal, readPart, useNativeRangePut ? async (url, index, start, end, partSignal) => {
       partSignal.throwIfAborted()
-      await bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume.wifiOnly })
+      const putPromise = bridge.backupPutPart({ path: resource.path, url, key: `${session!.id}-${index}`, start, end, wifiOnly: resume ? resume.wifiOnly : false })
+      await new Promise<void>((resolve, reject) => {
+        if (partSignal.aborted) { reject(partSignal.reason ?? new Error('备份已暂停')); return }
+        const onAbort = () => reject(partSignal.reason ?? new Error('备份已暂停'))
+        partSignal.addEventListener('abort', onAbort, { once: true })
+        putPromise.then(
+          () => { partSignal.removeEventListener('abort', onAbort); resolve() },
+          (err) => { partSignal.removeEventListener('abort', onAbort); reject(err) },
+        )
+      })
       partSignal.throwIfAborted()
     } : undefined)
     const received = new Set(session.received ?? [])
@@ -191,6 +274,7 @@ async function uploadResource(resource: Resource, spaceId: string, parentId: str
   if (!fileId && resume && resume.conflict !== 'LIVE') return ''
   if (!fileId) throw new Error('服务端未返回已完成文件')
   if (track && resume) { track.fileId = fileId; resume.save() }
+  else if (sessionResume) { sessionResume.onSessionId(undefined) }
   progress(100)
   return fileId
 }
@@ -249,39 +333,243 @@ async function uploadSelection(selection: Selection, spaceId: string, parentId: 
   }
 }
 
+export async function pickNativeMediaItems(
+  onProgress?: (current: number, total: number) => void,
+): Promise<{ items: PickedMediaEntry[]; errors: string[]; totalBytes: number }> {
+  if (!supportsNativeLivePhoto()) throw new Error('当前设备不支持原生相册选择')
+  let progressHandle: { remove: () => Promise<void> } | null = null
+  try {
+    if (onProgress && typeof bridge.addListener === 'function') {
+      progressHandle = await bridge.addListener('pickMediaProgress', (evt) => {
+        if (evt && evt.total > 0) onProgress(evt.current, evt.total)
+      }).catch(() => null)
+    }
+    const selection = await bridge.pickMedia()
+    const items = selection.items ?? []
+    const errors = [...(selection.errors ?? [])]
+    let totalBytes = 0
+    for (const item of items) {
+      if (item.kind === 'asset') {
+        totalBytes += Math.max(0, Number(item.size) || 0)
+      } else {
+        const resources = item.kind === 'live' ? [item.photo, item.video, item.poster] : [item.file]
+        for (const res of resources) {
+          try { totalBytes += (await Filesystem.stat({ path: res.path })).size } catch { /* ignore */ }
+        }
+      }
+    }
+    return { items, errors, totalBytes }
+  } finally {
+    await progressHandle?.remove().catch(() => {})
+  }
+}
+
+export async function exportNativePickedAsset(assetId: string): Promise<MediaSelection> {
+  return bridge.exportPickedAsset({ assetId })
+}
+
+export async function cleanupNativeSession(sessionId: string): Promise<void> {
+  await bridge.cleanup({ sessionId }).catch(() => {})
+}
+
+export async function readNativeTempCacheStats(): Promise<{ bytes: number; count: number }> {
+  if (!supportsNativeLivePhoto()) return { bytes: 0, count: 0 }
+  try {
+    const res = await bridge.tempCacheStats()
+    return {
+      bytes: Math.max(0, Number(res?.bytes) || 0),
+      count: Math.max(0, Number(res?.count) || 0),
+    }
+  } catch {
+    return { bytes: 0, count: 0 }
+  }
+}
+
+export async function clearNativeTempCaches(): Promise<void> {
+  if (!supportsNativeLivePhoto()) return
+  await bridge.clearTempCaches().catch(() => {})
+}
+
+export async function readNativeOtherCacheStats(): Promise<{ bytes: number; count: number }> {
+  if (!supportsNativeLivePhoto()) return { bytes: 0, count: 0 }
+  try {
+    const res = await bridge.otherCacheStats()
+    return {
+      bytes: Math.max(0, Number(res?.bytes) || 0),
+      count: Math.max(0, Number(res?.count) || 0),
+    }
+  } catch {
+    return { bytes: 0, count: 0 }
+  }
+}
+
+export async function clearNativeOtherCaches(): Promise<void> {
+  if (!supportsNativeLivePhoto()) return
+  await bridge.clearOtherCaches().catch(() => {})
+}
+
+export async function cleanupPartialLiveNodes(spaceId: string, partial: LivePhotoPartialState): Promise<void> {
+  const ids = [partial.posterId, partial.videoId, partial.nodeId].filter((id): id is string => Boolean(id))
+  for (const id of ids) {
+    try {
+      await mobileDriveApi.trashNode({ id, spaceId, revision: 0 })
+    } catch {
+      // Best-effort cleanup of unpaired components
+    }
+  }
+  partial.nodeId = undefined
+  partial.versionId = undefined
+  partial.videoId = undefined
+  partial.posterId = undefined
+}
+
+async function savePickedMediaSource(
+  selection: MediaSelection,
+  resourcePath: string,
+  spaceId: string,
+  nodeId: string,
+  versionId?: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!selection.metadata || !nodeId) return
+  try {
+    const { sha256 } = await bridge.backupDigest({ path: resourcePath })
+    if (!sha256) return
+    signal?.throwIfAborted()
+    const { latitude: _lat, longitude: _lon, altitude: _alt, ...rest } = selection.metadata
+    await mobileDriveApi.saveMediaSource({ ...rest, spaceId, nodeId, versionId, sha256 }, signal)
+  } catch {
+    // Best-effort source metadata upload; never fail the primary manual upload.
+  }
+}
+
+export async function uploadNativeMediaItem(
+  selection: MediaSelection,
+  spaceId: string,
+  parentId: string,
+  onProgress: (percent: number, stage: string) => void,
+  signal?: AbortSignal,
+  partialLive?: LivePhotoPartialState,
+  sessionResume?: { uploadSessionId?: string; onSessionId: (sid: string | undefined) => void },
+): Promise<void> {
+  signal?.throwIfAborted()
+  if (selection.kind === 'live') {
+    const partial = partialLive ?? {}
+    const stem =
+      partial.stem ||
+      (selection.name ? selection.name.replace(/\.[^.]+$/, '') : `Live-${new Date().toISOString().replace(/[:.]/g, '-')}-${selection.sessionId.slice(0, 8)}`)
+    partial.stem = stem
+    const photoExt = selection.photo.name.split('.').pop() || 'heic'
+    if (!partial.nodeId) {
+      onProgress(5, '准备照片原件…')
+      const photo = await resourceFile(selection.photo, `${stem}.${photoExt}`)
+      signal?.throwIfAborted()
+      partial.nodeId = await uploadFileDirect(
+        spaceId,
+        parentId,
+        photo,
+        (value) => onProgress(5 + Math.round(value * 0.4), `上传照片原件 ${value}%`),
+        signal,
+      )
+    }
+    if (!partial.versionId) {
+      const versions = await mobileDriveApi.versions(spaceId, partial.nodeId)
+      const version = versions[0]?.id
+      if (!version) throw new Error('照片版本不存在')
+      partial.versionId = version
+    }
+    if (!partial.videoId) {
+      signal?.throwIfAborted()
+      onProgress(46, '准备实况视频…')
+      const video = await resourceFile(selection.video, `${stem}.MOV`)
+      signal?.throwIfAborted()
+      partial.videoId = await uploadFileDirect(
+        spaceId,
+        parentId,
+        video,
+        (value) => onProgress(46 + Math.round(value * 0.34), `上传实况视频 ${value}%`),
+        signal,
+      )
+    }
+    if (!partial.posterId) {
+      signal?.throwIfAborted()
+      onProgress(81, '准备实况预览图…')
+      const poster = await resourceFile(selection.poster, `${stem}.preview.jpg`)
+      signal?.throwIfAborted()
+      partial.posterId = await uploadFileDirect(
+        spaceId,
+        parentId,
+        poster,
+        (value) => onProgress(81 + Math.round(value * 0.12), `上传实况预览图 ${value}%`),
+        signal,
+      )
+    }
+    signal?.throwIfAborted()
+    onProgress(95, '正在绑定实况照片…')
+    await savePickedMediaSource(selection, selection.photo.path, spaceId, partial.nodeId, partial.versionId, signal)
+    await mobileDriveApi.pairLivePhoto(spaceId, partial.nodeId, partial.versionId, partial.videoId, partial.posterId)
+    onProgress(100, '实况上传完成')
+    return
+  }
+
+  const fileId = await uploadResource(
+    selection.file,
+    spaceId,
+    parentId,
+    (value) => onProgress(value, `正在上传 ${value}%`),
+    signal,
+    undefined,
+    sessionResume,
+  )
+  await savePickedMediaSource(selection, selection.file.path, spaceId, fileId, undefined, signal)
+  onProgress(100, '上传完成')
+}
+
 /** The native picker preserves Live Photo tracks before classifying ordinary images/videos. */
-export async function uploadNativeMedia(spaceId: string, parentId: string,
-  progress: (message: string) => void, confirm: (bytes: number) => Promise<boolean>) {
+export async function uploadNativeMedia(
+  spaceId: string,
+  parentId: string,
+  progress: (message: string) => void,
+  confirm: (bytes: number) => Promise<boolean>,
+  onItemUploaded?: (info: { uploaded: number; total: number }) => void,
+) {
   if (!supportsNativeLivePhoto()) throw new Error('当前设备不支持原生相册选择')
   if (uploadInProgress) throw new Error('已有照片正在上传，请稍候')
   uploadInProgress = true
-  const items: MediaSelection[] = []
+  const items: PickedMediaEntry[] = []
   try {
-    const selection = await bridge.pickMedia()
-    items.push(...selection.items)
-    const errors = [...selection.errors]
-    let total = 0
-    for (const item of items) {
-      const resources = item.kind === 'live' ? [item.photo, item.video, item.poster] : [item.file]
-      for (const resource of resources) total += (await Filesystem.stat({ path: resource.path })).size
-    }
-    if (!await confirm(total)) return { uploaded: 0, errors, cancelled: true }
+    const picked = await pickNativeMediaItems((current, total) => {
+      progress(`正在准备相册原件 ${current}/${total}…`)
+    })
+    items.push(...picked.items)
+    const errors = [...picked.errors]
+    if (!await confirm(picked.totalBytes)) return { uploaded: 0, errors, cancelled: true }
     let uploaded = 0
-    for (const [index, item] of items.entries()) {
+    for (const [index, entry] of items.entries()) {
       const report = (message: string) => progress(`${index + 1}/${items.length} · ${message}`)
+      let exported: MediaSelection | null = null
       try {
-        if (item.kind === 'live') {
-          await uploadSelection(item, spaceId, parentId, report, async () => true)
+        if (entry.kind === 'asset') {
+          report('正在准备原件…')
+          exported = await exportNativePickedAsset(entry.assetId)
         } else {
-          await uploadResource(item.file, spaceId, parentId, value => report(`正在上传 ${value}%`))
+          exported = entry
         }
+        await uploadNativeMediaItem(exported, spaceId, parentId, (_pct, stage) => report(stage))
         uploaded++
+        onItemUploaded?.({ uploaded, total: items.length })
       } catch (error) { errors.push(error instanceof Error ? error.message : '上传失败') }
-      finally { await bridge.cleanup({ sessionId: item.sessionId }).catch(() => {}) }
+      finally {
+        if (exported) await cleanupNativeSession(exported.sessionId)
+      }
     }
     return { uploaded, errors, cancelled: false }
   } finally {
-    await Promise.all(items.map(item => bridge.cleanup({ sessionId: item.sessionId }).catch(() => {})))
+    await Promise.all(
+      items
+        .filter((item): item is MediaSelection => item.kind !== 'asset')
+        .map(item => cleanupNativeSession(item.sessionId)),
+    )
     uploadInProgress = false
   }
 }
@@ -362,7 +650,141 @@ export function drainNativeBackupCompletions() {
 export function clearNativeBackupConfig() {
   return bridge.backupClearConfig()
 }
-export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, parentId: string, signal: AbortSignal, scope: string, wifiOnly: boolean, conflict: BackupConflict = 'KEEP_BOTH', includeLocation = false): Promise<'backed-up' | 'skipped'> {
+export function beginNativeUploadLease() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.uploadLeaseBegin()
+}
+export interface NativeManualUploadItem {
+  id: string
+  spaceId: string
+  parentId: string
+  name: string
+  mimeType: string
+  size: number
+  isPrivate: boolean
+  status: 'queued' | 'uploading' | 'paused' | 'completed' | 'error' | 'cancelled'
+  percent: number
+  message: string
+  error: string
+  attempts: number
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  const step = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step))
+  }
+  return btoa(binary)
+}
+
+export async function stageNativeManualUpload(options: {
+  spaceId: string
+  parentId: string
+  file: File
+  name: string
+  isPrivate: boolean
+  serverOrigin: string
+  privateToken?: string
+  sha256?: string
+}): Promise<NativeManualUploadItem[]> {
+  const id = `native-${typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
+  try {
+    await bridge.manualUploadStageBegin({
+      id,
+      spaceId: options.spaceId,
+      parentId: options.parentId,
+      name: options.name,
+      mimeType: options.file.type || 'application/octet-stream',
+      size: options.file.size,
+      serverOrigin: options.serverOrigin,
+      isPrivate: options.isPrivate,
+      sha256: options.sha256,
+    })
+    const CHUNK_BYTES = 4 * 1024 * 1024
+    for (let offset = 0; offset < options.file.size; offset += CHUNK_BYTES) {
+      const slice = options.file.slice(offset, Math.min(options.file.size, offset + CHUNK_BYTES))
+      const buf = await slice.arrayBuffer()
+      await bridge.manualUploadStageAppend({ id, data: arrayBufferToBase64(buf) })
+    }
+    const { items } = await bridge.manualUploadStageCommit({ id, privateToken: options.privateToken })
+    return items ?? []
+  } catch (err) {
+    await bridge.manualUploadCancel({ id }).catch(() => {})
+    throw err
+  }
+}
+
+export async function listNativeManualUploads(): Promise<NativeManualUploadItem[]> {
+  if (!supportsNativeLivePhoto()) return []
+  const { items } = await bridge.manualUploadList()
+  return items ?? []
+}
+export function pauseNativeManualUpload(id: string) {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadPause({ id })
+}
+export function pauseAllNativeManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadPauseAll()
+}
+export function resumeNativeManualUpload(id: string, privateToken?: string, conflictPolicy?: 'KEEP_BOTH' | 'REPLACE') {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadResume({ id, privateToken, conflictPolicy })
+}
+export async function retryAllNativeManualUploads(privateToken?: string, conflictPolicy?: 'KEEP_BOTH' | 'REPLACE', onlyConflicts = false): Promise<number> {
+  if (!supportsNativeLivePhoto()) return 0
+  const res = await bridge.manualUploadRetryAll({ privateToken, conflictPolicy, onlyConflicts })
+  return res?.retried ?? 0
+}
+export async function previewNativeManualUpload(id: string): Promise<string> {
+  if (!supportsNativeLivePhoto()) return ''
+  try {
+    const res = await bridge.manualUploadPreview({ id })
+    return res?.dataUrl ?? ''
+  } catch {
+    return ''
+  }
+}
+export function cancelNativeManualUpload(id: string) {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadCancel({ id })
+}
+export function clearFinishedNativeManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadClearFinished()
+}
+export function clearAllNativeManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadClearAll()
+}
+export function lockNativePrivateManualUploads() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.manualUploadLockPrivate()
+}
+
+export function endNativeUploadLease() {
+  if (!supportsNativeLivePhoto()) return Promise.resolve()
+  return bridge.uploadLeaseEnd()
+}
+export interface BackupAssetProgress {
+  name: string
+  percent: number
+  phase: 'preparing' | 'hashing' | 'uploading' | 'processing'
+}
+
+export async function uploadBackupAsset(
+  asset: BackupAsset,
+  spaceId: string,
+  parentId: string,
+  signal: AbortSignal,
+  scope: string,
+  wifiOnly: boolean,
+  conflict: BackupConflict = 'KEEP_BOTH',
+  includeLocation = false,
+  onProgress?: (info: BackupAssetProgress) => void,
+): Promise<'backed-up' | 'skipped'> {
   if (uploadInProgress) throw new Error('已有原生媒体正在上传')
   uploadInProgress = true
   let item: MediaSelection | undefined
@@ -370,15 +792,33 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
     signal.throwIfAborted()
     item = await bridge.backupExport({ id: asset.id, key: asset.key, includeLocation })
     signal.throwIfAborted()
+    const displayName = item.kind === 'live' ? item.photo.name : item.file.name
+    onProgress?.({ name: displayName, percent: 0, phase: 'hashing' })
     const stable = item.kind === 'live' ? await stableBackupIdentity(scope, asset.key, 'stem') : undefined
     const journal = openBackupJournal(scope, asset.key, stable?.stem)
     const save = () => writeBackupJournal(scope, asset.key, journal)
-    const upload = async (resource: Resource, role: string) => {
+    let highestPercent = 0
+    const upload = async (resource: Resource, role: string, rangeStart = 0, rangeEnd = 100) => {
       // Live resources are an immutable group, never skip/replace individual tracks.
       const identity = role === 'file' ? undefined : await stableBackupIdentity(scope, asset.key, role)
       const track = backupTrack(journal, role, identity?.requestId)
       save()
-      return uploadResource(resource, spaceId, parentId, () => {}, signal, { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' })
+      const fileId = await uploadResource(
+        resource,
+        spaceId,
+        parentId,
+        (pct: number) => {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)))
+          const mapped = Math.min(99, Math.round(rangeStart + (clamped / 100) * (rangeEnd - rangeStart)))
+          highestPercent = Math.max(highestPercent, mapped)
+          onProgress?.({ name: displayName, percent: highestPercent, phase: 'uploading' })
+        },
+        signal,
+        { track, save, wifiOnly, conflict: role === 'file' ? conflict : 'LIVE' },
+      )
+      highestPercent = Math.max(highestPercent, Math.min(99, rangeEnd))
+      onProgress?.({ name: displayName, percent: highestPercent, phase: 'uploading' })
+      return fileId
     }
     const saveSource = async (nodeId: string, role: string, versionId?: string) => {
       if (!item?.metadata) return
@@ -390,20 +830,22 @@ export async function uploadBackupAsset(asset: BackupAsset, spaceId: string, par
       await mobileDriveApi.saveMediaSource({ ...rest, ...(includeLocation ? { latitude, longitude, altitude } : {}), spaceId, nodeId, versionId, sha256 }, signal)
     }
     if (item.kind === 'live') {
-      const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo')
+      const photo = await upload({ ...item.photo, name: `${journal.stem}.${item.photo.name.split('.').pop()}` }, 'photo', 0, 45)
       const version = journal.photoVersionId || (await mobileDriveApi.versions(spaceId, photo))[0]?.id
       if (!version) throw new Error('照片版本不存在')
       journal.photoVersionId = version
       save()
-      const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video')
-      const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster')
+      const video = await upload({ ...item.video, name: `${journal.stem}.MOV` }, 'video', 45, 90)
+      const poster = await upload({ ...item.poster, name: `${journal.stem}.preview.jpg` }, 'poster', 90, 98)
       signal.throwIfAborted()
+      onProgress?.({ name: displayName, percent: 99, phase: 'processing' })
       // Save on the exact still-photo version, never on the poster or paired MOV.
       await saveSource(photo, 'photo', version)
       await mobileDriveApi.pairLivePhoto(spaceId, photo, version, video, poster)
     } else {
-      const id = await upload(item.file, 'file')
+      const id = await upload(item.file, 'file', 0, 99)
       if (!id) return 'skipped'
+      onProgress?.({ name: displayName, percent: 99, phase: 'processing' })
       await saveSource(id, 'file')
     }
     return 'backed-up'

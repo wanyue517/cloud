@@ -10,7 +10,7 @@ RUN mvn -B -pl ${MODULE} -am -DskipTests package
 FROM eclipse-temurin:17-jre
 ARG MODULE=cloud-api
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libheif-examples \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/data && chown -R 10001:10001 /app
 COPY --from=build /build/${MODULE}/target/${MODULE}-0.0.1-SNAPSHOT.jar app.jar

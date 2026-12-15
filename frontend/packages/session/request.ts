@@ -314,9 +314,10 @@ export const request = {
             },
         })
     },
-    /** 获取二进制内容，不自动触发浏览器下载 */
+    /** 获取二进制内容，不自动触发浏览器下载（默认取消 20s 超时限制以支持大文件下载） */
     download(url: string, params?: unknown, options: RequestOptions = {}) {
         return send<Blob>({
+            timeout: 0,
             ...options, url, params: params ?? options.params,
             method: 'GET', responseType: 'blob',
         })

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import IosSwitch from '@/components/ios/IosSwitch.vue'
 import { showToast } from '@/lib/feedback'
-import { Copy, Dices, Link2, QrCode } from '@lucide/vue'
+import { CheckCheck, Copy, Dices, Link2, QrCode } from '@lucide/vue'
 import QRCode from 'qrcode'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatDateTime } from '@repo/drive-core/format'
@@ -31,7 +31,7 @@ const emit = defineEmits<{
 const expireDays = ref<number | undefined>(7)
 const password = ref('')
 const allowDownload = ref(true)
-const maxDownloadsInput = ref('')
+const maxDownloadsInput = ref<string | number>('')
 const submitting = ref(false)
 const createdLink = ref<CreatedShareLink | null>(null)
 const createdPassword = ref('')
@@ -98,11 +98,20 @@ async function copyText(text: string, successMsg: string) {
 
 async function handleCreate() {
   if (!props.node || blockedReason.value || submitting.value) return
-  const trimmedPwd = password.value.trim()
-  const maxDl = maxDownloadsInput.value.trim() ? Number(maxDownloadsInput.value.trim()) : undefined
-  if (maxDl !== undefined && (!Number.isInteger(maxDl) || maxDl <= 0)) {
-    showToast('下载次数上限须为正整数')
-    return
+  const trimmedPwd = String(password.value ?? '').trim()
+  const rawMax = allowDownload.value ? String(maxDownloadsInput.value ?? '').trim() : ''
+  let maxDl: number | undefined
+  if (rawMax !== '') {
+    if (!/^\d+$/.test(rawMax)) {
+      showToast('下载次数上限须为 1–100000 的正整数')
+      return
+    }
+    const parsed = Number(rawMax)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100000) {
+      showToast('下载次数上限须为 1–100000 的正整数')
+      return
+    }
+    maxDl = parsed
   }
 
   submitting.value = true
@@ -111,7 +120,7 @@ async function handleCreate() {
       password: trimmedPwd || undefined,
       expireDays: expireDays.value,
       allowDownload: allowDownload.value,
-      maxDownloads: maxDl,
+      maxDownloads: allowDownload.value ? maxDl : undefined,
     })
     createdLink.value = res
     createdPassword.value = trimmedPwd
@@ -151,6 +160,10 @@ function copyWechatCode() {
 
     <!-- 创建成功卡片：口令 + 二维码海报 -->
     <div v-else-if="createdLink" class="space-y-4 pb-2">
+      <div class="text-center pt-2 pb-1">
+        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-3 py-1 text-xs"><CheckCheck :size="14" /> 链接已生成</span>
+        <h3 class="text-xl font-semibold tracking-tight mt-4">把这一份美好分享出去</h3>
+      </div>
       <div class="rounded-2xl border border-border bg-muted/40 p-4 flex flex-col items-center gap-3 text-center">
         <div
           v-if="qrDataUrl"
@@ -196,7 +209,7 @@ function copyWechatCode() {
     </div>
 
     <!-- 创建配置表单 -->
-    <form v-else class="space-y-4 pb-2" @submit.prevent="handleCreate">
+    <form v-else id="mobile-create-share" class="space-y-4 pb-2" @submit.prevent="handleCreate">
       <div class="space-y-1.5">
         <label class="text-xs font-medium text-muted-foreground">有效期</label>
         <div class="grid grid-cols-4 gap-2">
@@ -246,20 +259,23 @@ function copyWechatCode() {
         <IosSwitch v-model="allowDownload" size="22" />
       </div>
 
-      <div class="space-y-1.5">
+      <div v-if="allowDownload" class="space-y-1.5">
         <label class="text-xs font-medium text-muted-foreground">下载次数上限（可选）</label>
         <input
           v-model="maxDownloadsInput"
           type="number"
+          inputmode="numeric"
           min="1"
+          max="100000"
+          step="1"
           placeholder="留空表示不限次数"
           class="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none"
         />
       </div>
 
-      <IosButton block round type="primary" native-type="submit" :loading="submitting">
-        生成分享链接与二维码
-      </IosButton>
     </form>
+    <template v-if="!createdLink && !blockedReason" #footer>
+      <IosButton block round type="primary" native-type="submit" form="mobile-create-share" :loading="submitting">生成分享链接与二维码</IosButton>
+    </template>
   </BottomSheet>
 </template>

@@ -64,6 +64,12 @@ class DriveHttpTest {
         String refresh=sessions.start(user);
         var next=sessions.refresh(refresh);
         assertNotEquals(refresh,next.refreshToken());assertEquals(String.valueOf(user),jwt.verify(next.accessToken()).getSubject());
+        // Within the 15s Web multi-tab grace window, concurrent retry returns a fresh access token without re-rotating.
+        var grace=sessions.refresh(refresh);
+        assertNull(grace.refreshToken());
+        assertEquals(String.valueOf(user),jwt.verify(grace.accessToken()).getSubject());
+        // Once the 15s grace window expires, the old refresh token cannot be reused.
+        db.update("UPDATE auth_session SET last_rotated_at=DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 30 SECOND) WHERE user_id=?",user);
         assertThrows(com.wanyue.cloud.common.exception.BizException.class,()->sessions.refresh(refresh));
         sessions.logout(user);
         assertThrows(com.wanyue.cloud.common.exception.BizException.class,()->sessions.refresh(next.refreshToken()));

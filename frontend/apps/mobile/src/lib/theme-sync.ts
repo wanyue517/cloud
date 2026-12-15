@@ -1,8 +1,8 @@
 import { ref, watch } from 'vue'
 import { initTheme, theme } from '@repo/ui/theme'
 
-const LIGHT_THEME_COLOR = '#f2f2f7'
-const DARK_THEME_COLOR = '#000000'
+const LIGHT_THEME_COLOR = '#f5f7fd'
+const DARK_THEME_COLOR = '#111b2e'
 
 export const isDarkTheme = ref(false)
 

@@ -56,8 +56,17 @@ import java.util.zip.ZipFile;
  */
 @Service
 public class ThumbnailService {
-    private static final Set<String> IMAGE_EXTS = Set.of("png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "heif");
-    private static final Set<String> VIDEO_EXTS = Set.of("mp4", "webm", "mov", "mkv", "avi", "m4v", "flv", "wmv", "ogv");
+    private static final Set<String> IMAGE_EXTS = Set.of(
+            "png", "jpg", "jpeg", "jpe", "gif", "bmp", "webp", "avif",
+            "heic", "heif", "hif", "heics",
+            "dng", "raw", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
+            "tif", "tiff", "jp2"
+    );
+    private static final Set<String> HEIF_IMAGE_EXTS = Set.of("heic", "heif", "hif", "heics");
+    private static final Set<String> RAW_IMAGE_EXTS = Set.of("dng", "raw", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf");
+    private static final Set<String> VIDEO_EXTS = Set.of(
+            "mp4", "webm", "mov", "qt", "mkv", "avi", "m4v", "3gp", "3g2", "mts", "m2ts", "flv", "wmv", "ogv"
+    );
     private static final Set<String> AUDIO_EXTS = Set.of("mp3", "flac", "m4a", "ogg", "opus", "aac", "wav");
     private static final Set<String> SHEET_EXTS = Set.of("xlsx", "xls", "csv");
     private static final Set<String> CODE_EXTS = Set.of(
@@ -76,6 +85,7 @@ public class ThumbnailService {
 
     private final Path thumbDir;
     private final String ffmpegBin;
+    private final String heifConvertBin;
     // Bound both working decoders and request threads waiting for generation.
     private final Semaphore generationSlots;
     private final long slotAcquireTimeoutSeconds;
@@ -95,18 +105,24 @@ public class ThumbnailService {
     public ThumbnailService(
             @Value("${cloud.storage.preview-root:data/previews}") String previewRoot,
             @Value("${cloud.preview.ffmpeg-bin:ffmpeg}") String ffmpegBin,
+            @Value("${cloud.preview.heif-convert-bin:heif-convert}") String heifConvertBin,
             @Value("${cloud.preview.thumb-concurrency:4}") int concurrency,
             @Value("${cloud.preview.thumb-wait-seconds:12}") long slotAcquireTimeoutSeconds) throws IOException {
         this.thumbDir = Path.of(previewRoot, "thumbs").toAbsolutePath().normalize();
         Files.createDirectories(this.thumbDir);
         this.ffmpegBin = ffmpegBin;
+        this.heifConvertBin = heifConvertBin;
         int boundedConcurrency = Math.max(1, Math.min(8, concurrency));
         this.generationSlots = new Semaphore(boundedConcurrency, true);
         this.slotAcquireTimeoutSeconds = Math.max(1L, slotAcquireTimeoutSeconds);
     }
 
+    public ThumbnailService(String previewRoot, String ffmpegBin, int concurrency, long slotAcquireTimeoutSeconds) throws IOException {
+        this(previewRoot, ffmpegBin, "heif-convert", concurrency, slotAcquireTimeoutSeconds);
+    }
+
     public ThumbnailService(String previewRoot, String ffmpegBin) throws IOException {
-        this(previewRoot, ffmpegBin, 4, 12);
+        this(previewRoot, ffmpegBin, "heif-convert", 4, 12);
     }
 
     private static int normalizedWidth(int requestedWidth) {
@@ -145,8 +161,13 @@ public class ThumbnailService {
             try {
                 videoWorkers.execute(() -> {
                     try {
-                        if (getOrGenerateVideo(versionId, fileName, input, width).isEmpty())
+                        if (getOrGenerateVideo(versionId, fileName, input, width).isEmpty()) {
+                            if (videoCooldown.size() > 500) {
+                                long nowNano = System.nanoTime();
+                                videoCooldown.entrySet().removeIf(e -> e.getValue() <= nowNano);
+                            }
                             videoCooldown.put(cached, System.nanoTime() + TimeUnit.SECONDS.toNanos(15));
+                        }
                     } finally { pendingVideo.remove(cached); }
                 });
             } catch (java.util.concurrent.RejectedExecutionException busy) {
@@ -273,11 +294,20 @@ public class ThumbnailService {
     }
 
     Optional<Path> generateImageThumb(Path src, Path target, int maxWidth) {
+        String ext = src.getFileName() == null ? "" : extensionOf(src.getFileName().toString());
+        if (RAW_IMAGE_EXTS.contains(ext) || isTiffOrRawContainer(src)) {
+            Optional<Path> rawPreview = generateRawPreview(src, target, maxWidth);
+            if (rawPreview.isPresent()) return rawPreview;
+        }
+        if (HEIF_IMAGE_EXTS.contains(ext) || isHeifContainer(src)) {
+            Optional<Path> heifPreview = generateHeifPreview(src, target, maxWidth);
+            if (heifPreview.isPresent()) return heifPreview;
+        }
         try (ImageInputStream input = ImageIO.createImageInputStream(src.toFile())) {
             if (input == null) return Optional.empty();
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) {
-                // ImageIO 不原生支持 webp 等格式时，回退到 FFmpeg 转换
+                // ImageIO 不原生支持 webp / heic / avif 等格式时，回退到 FFmpeg 转换
                 int orientation = jpegOrientation(src);
                 if (orientation == 1) return runFfmpegFrame(src, target, List.of(
                         ffmpegBin, "-loglevel", "error", "-y", "-i", src.toAbsolutePath().toString(),
@@ -318,6 +348,246 @@ public class ThumbnailService {
         }
     }
 
+    /**
+     * 使用 libheif 的 heif-convert 解码 iPhone HEIC/HEIF/HIF（含多瓦片网格与 10-bit HDR）。
+     * 若容器含多帧/辅助图，heif-convert 会生成 base-1.jpg 等文件，自动择优取主图并清理临时文件。
+     */
+    private Optional<Path> generateHeifPreview(Path src, Path target, int maxWidth) {
+        if (heifConvertBin == null || heifConvertBin.isBlank()) return Optional.empty();
+        Path workDir = null;
+        try {
+            workDir = Files.createTempDirectory(thumbDir, "heif-");
+            Path outBase = workDir.resolve("decoded.jpg");
+            Process proc = new ProcessBuilder(
+                    heifConvertBin, "-q", "90",
+                    src.toAbsolutePath().toString(),
+                    outBase.toAbsolutePath().toString()
+            ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            boolean finished = proc.waitFor(35, TimeUnit.SECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                return Optional.empty();
+            }
+            if (proc.exitValue() != 0) return Optional.empty();
+            Path decoded = Files.isRegularFile(outBase) && Files.size(outBase) > 0 ? outBase : null;
+            if (decoded == null) {
+                Path firstMulti = workDir.resolve("decoded-1.jpg");
+                if (Files.isRegularFile(firstMulti) && Files.size(firstMulti) > 0) {
+                    decoded = firstMulti;
+                } else {
+                    try (var stream = Files.list(workDir)) {
+                        decoded = stream
+                                .filter(p -> p.getFileName().toString().endsWith(".jpg"))
+                                .filter(p -> { try { return Files.size(p) > 0; } catch (IOException e) { return false; } })
+                                .sorted()
+                                .findFirst()
+                                .orElse(null);
+                    }
+                }
+            }
+            if (decoded == null) return Optional.empty();
+            int orientation = jpegOrientation(decoded);
+            BufferedImage img = readSampledFile(decoded, maxWidth, orientation);
+            if (img == null) return Optional.empty();
+            try {
+                BufferedImage oriented = orientJpeg(img, orientation);
+                try {
+                    return writeScaledJpeg(oriented, target, maxWidth);
+                } finally {
+                    if (oriented != img) oriented.flush();
+                }
+            } finally {
+                img.flush();
+            }
+        } catch (Exception ignored) {
+            return Optional.empty();
+        } finally {
+            if (workDir != null) {
+                try (var stream = Files.list(workDir)) {
+                    for (Path p : stream.toList()) Files.deleteIfExists(p);
+                } catch (IOException ignored) { }
+                try { Files.deleteIfExists(workDir); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    /**
+     * 从 Apple ProRAW DNG 及常见相机 RAW 文件中提取最大内嵌 JPEG 预览图（纯 Java 零外部依赖，低内存流式扫描）。
+     */
+    Optional<Path> generateRawPreview(Path src, Path target, int maxWidth) {
+        try {
+            byte[] bestJpeg = extractLargestEmbeddedJpeg(src);
+            if (bestJpeg == null || bestJpeg.length == 0) return Optional.empty();
+            Path tmp = Files.createTempFile(thumbDir, "raw-jpeg-", ".tmp.jpg");
+            try {
+                Files.write(tmp, bestJpeg);
+                int orientation = jpegOrientation(tmp);
+                if (orientation == 1) orientation = jpegOrientation(src);
+                BufferedImage img = readSampledFile(tmp, maxWidth, orientation);
+                if (img == null) return Optional.empty();
+                try {
+                    BufferedImage oriented = orientJpeg(img, orientation);
+                    try {
+                        return writeScaledJpeg(oriented, target, maxWidth);
+                    } finally {
+                        if (oriented != img) oriented.flush();
+                    }
+                } finally {
+                    img.flush();
+                }
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
+    }
+
+    private BufferedImage readSampledFile(Path imageFile, int maxWidth, int orientation) throws IOException {
+        try (ImageInputStream input = ImageIO.createImageInputStream(imageFile.toFile())) {
+            if (input == null) return null;
+            java.util.Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) return null;
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                return readSampledImage(reader, maxWidth, orientation);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    private static final int MAX_EMBEDDED_JPEG_BYTES = 24 * 1024 * 1024;
+
+    static byte[] extractLargestEmbeddedJpeg(Path src) throws IOException {
+        long fileSize = Files.size(src);
+        if (fileSize < 16 || fileSize > 256L * 1024 * 1024) return null;
+        long bestStart = -1;
+        int bestLen = 0;
+        try (var raf = new java.io.RandomAccessFile(src.toFile(), "r")) {
+            byte[] buf = new byte[64 * 1024];
+            long offset = 0;
+            while (offset < fileSize) {
+                raf.seek(offset);
+                int n = raf.read(buf);
+                if (n <= 0) break;
+                for (int i = 0; i < n - 3; i++) {
+                    if ((buf[i] & 0xff) == 0xff && (buf[i + 1] & 0xff) == 0xd8 && (buf[i + 2] & 0xff) == 0xff) {
+                        int marker = buf[i + 3] & 0xff;
+                        if (marker == 0xe0 || marker == 0xe1 || marker == 0xdb || marker == 0xc0 || marker == 0xc4 || marker == 0xfe) {
+                            long start = offset + i;
+                            int len = measureEmbeddedJpeg(raf, start, fileSize);
+                            if (len > bestLen) {
+                                bestStart = start;
+                                bestLen = len;
+                            }
+                            if (len > 0) {
+                                long nextPos = start + len;
+                                if (nextPos > offset + n) {
+                                    offset = nextPos - 3;
+                                    i = n;
+                                    break;
+                                } else {
+                                    i = (int) (nextPos - offset) - 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (n < buf.length) break;
+                offset += n - 3;
+            }
+            if (bestStart < 0 || bestLen < 1024) return null;
+            byte[] result = new byte[bestLen];
+            raf.seek(bestStart);
+            raf.readFully(result);
+            return result;
+        }
+    }
+
+    private static int measureEmbeddedJpeg(java.io.RandomAccessFile raf, long start, long fileSize) throws IOException {
+        long limit = Math.min(fileSize, start + MAX_EMBEDDED_JPEG_BYTES);
+        long pos = start + 2;
+        boolean sawSof = false;
+        boolean sawSos = false;
+        while (pos + 4 <= limit) {
+            raf.seek(pos);
+            int b0 = raf.read();
+            if (b0 != 0xff) return 0;
+            int marker = raf.read();
+            while (marker == 0xff) {
+                pos++;
+                marker = raf.read();
+            }
+            if (marker < 0) return 0;
+            if (marker == 0xd9) return (int) (pos - start + 2);
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+                pos += 2;
+                continue;
+            }
+            int lenHi = raf.read();
+            int lenLo = raf.read();
+            if (lenHi < 0 || lenLo < 0) return 0;
+            int segLen = (lenHi << 8) | lenLo;
+            if (segLen < 2) return 0;
+            if (marker == 0xc0 || marker == 0xc1 || marker == 0xc2) sawSof = true;
+            pos += 2 + segLen;
+            if (marker == 0xda) {
+                sawSos = true;
+                break;
+            }
+        }
+        if (!sawSof || !sawSos) return 0;
+        // Scan entropy-coded data until EOI (0xFF 0xD9)
+        byte[] scan = new byte[32 * 1024];
+        long cur = pos;
+        int prev = 0;
+        while (cur < limit) {
+            raf.seek(cur);
+            int toRead = (int) Math.min(scan.length, limit - cur);
+            int n = raf.read(scan, 0, toRead);
+            if (n <= 0) return 0;
+            for (int i = 0; i < n; i++) {
+                int v = scan[i] & 0xff;
+                if (prev == 0xff && v == 0xd9) {
+                    return (int) (cur + i - start + 1);
+                }
+                prev = v;
+            }
+            cur += n;
+        }
+        return 0;
+    }
+
+    private static boolean isTiffOrRawContainer(Path src) {
+        try (var in = Files.newInputStream(src)) {
+            byte[] header = in.readNBytes(12);
+            if (header.length < 4) return false;
+            boolean tiffLe = header[0] == 'I' && header[1] == 'I' && header[2] == 0x2a && header[3] == 0x00;
+            boolean tiffBe = header[0] == 'M' && header[1] == 'M' && header[2] == 0x00 && header[3] == 0x2a;
+            boolean olympus = header[0] == 'I' && header[1] == 'I' && header[2] == 0x52 && header[3] == 0x4f;
+            boolean panasonic = header[0] == 'I' && header[1] == 'I' && header[2] == 0x55 && header[3] == 0x00;
+            boolean cr3 = header.length >= 12 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p'
+                    && header[8] == 'c' && header[9] == 'r' && header[10] == 'x' && header[11] == ' ';
+            return tiffLe || tiffBe || olympus || panasonic || cr3;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isHeifContainer(Path src) {
+        try (var in = Files.newInputStream(src)) {
+            byte[] header = in.readNBytes(16);
+            if (header.length < 12) return false;
+            if (header[4] != 'f' || header[5] != 't' || header[6] != 'y' || header[7] != 'p') return false;
+            String brand = new String(header, 8, 4, StandardCharsets.US_ASCII).toLowerCase(Locale.ROOT);
+            return brand.startsWith("hei") || brand.startsWith("hev") || brand.equals("mif1") || brand.equals("msf1");
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     // ImageIO ignores EXIF orientation. Read bounded metadata without decoding pixels.
     private static final int MAX_EXIF_BYTES = 1024 * 1024;
     static int jpegOrientation(Path src) {
@@ -337,6 +607,14 @@ public class ThumbnailService {
                     scanned += length + 4;
                     if (marker == 0xe1 && hasExifPrefix(data)) return tiffOrientation(data, 6);
                 }
+            } else if (magic == 0x4949 || magic == 0x4d4d) {
+                // Raw TIFF / DNG header starts directly with II (little-endian) or MM (big-endian).
+                byte[] rest = in.readNBytes(Math.min(MAX_EXIF_BYTES, 65536));
+                byte[] tiff = new byte[rest.length + 2];
+                tiff[0] = (byte) ((magic >> 8) & 0xff);
+                tiff[1] = (byte) (magic & 0xff);
+                System.arraycopy(rest, 0, tiff, 2, rest.length);
+                return tiffOrientation(tiff, 0);
             } else if (magic == 0x8950 && in.readUnsignedShort() == 0x4e47 && in.readInt() == 0x0d0a1a0a) {
                 // PNG eXIf carries a raw TIFF header. Skip image chunks without allocating them.
                 long remaining = Files.size(src) - 8;
@@ -517,7 +795,11 @@ public class ThumbnailService {
                 double pw = Math.max(1.0, pageSize.getWidth());
                 double ph = Math.max(1.0, pageSize.getHeight());
                 double scale = maxWidth / pw;
-                int w = Math.max(1, maxWidth);
+                int maxH = Math.max(maxWidth, maxWidth * 2);
+                if (ph * scale > maxH) {
+                    scale = maxH / ph;
+                }
+                int w = Math.max(1, (int) Math.round(pw * scale));
                 int h = Math.max(1, (int) Math.round(ph * scale));
                 BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
                 Graphics2D g = img.createGraphics();
@@ -657,16 +939,17 @@ public class ThumbnailService {
             int total = 0;
             try (ZipFile zip = new ZipFile(src.toFile())) {
                 Enumeration<? extends ZipEntry> en = zip.entries();
-                while (en.hasMoreElements()) {
+                while (en.hasMoreElements() && total < 500) {
                     ZipEntry e = en.nextElement();
                     total++;
                     if (entries.size() < 12) {
                         entries.add((e.isDirectory() ? "[目录] " : "· ") + e.getName());
                     }
                 }
+                boolean hasMore = en.hasMoreElements();
+                if (entries.isEmpty()) entries.add("(空压缩包)");
+                return renderDocumentCard("ZIP · " + total + (hasMore ? "+" : "") + " 项", new Color(217, 119, 6), entries, target, maxWidth, false);
             }
-            if (entries.isEmpty()) entries.add("(空压缩包)");
-            return renderDocumentCard("ZIP · " + total + " 项", new Color(217, 119, 6), entries, target, maxWidth, false);
         } catch (Exception e) {
             return Optional.empty();
         }

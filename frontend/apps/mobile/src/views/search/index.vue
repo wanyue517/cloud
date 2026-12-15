@@ -181,7 +181,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
 </script>
 
 <template>
-  <k-page class="ios-page min-h-dvh flex flex-col bg-background text-foreground">
+  <k-page class="m-shell-fixed ios-page min-h-dvh flex flex-col bg-background text-foreground">
     <!-- 顶部搜索栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-3 py-2.5 safe-top space-y-2">
       <form class="flex items-center gap-2" @submit.prevent="executeSearch(true)">
@@ -250,7 +250,7 @@ function matchBadge(source: SearchHit['matchSource']): string {
       </div>
     </header>
 
-    <main class="flex-1 min-h-0">
+    <main class="flex-1 min-h-0" data-page-scroll>
       <!-- 搜索历史 -->
       <div v-if="!hasFilterCriteria" class="px-4 py-4 space-y-3">
         <div v-if="history.length > 0" class="space-y-2.5">

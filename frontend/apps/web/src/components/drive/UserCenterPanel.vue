@@ -6,6 +6,7 @@ import {
   Palette, Plus, RefreshCw, RotateCcw, Shield, SlidersHorizontal, Trash2, Unlock, Upload, User,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
+import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { Checkbox } from '@repo/ui/checkbox'
 import { confirm } from '@repo/ui/confirm-dialog'
 import { LucideIconByName } from '@repo/ui/icon-picker'
@@ -17,7 +18,8 @@ import { toast } from '@repo/ui/toast'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { accentColors, theme, type ColorMode, type LayoutStyle } from '@repo/ui/theme'
 import { clearPrivateSpaceToken, hasVaultToken, request, RequestError, setVaultToken } from '@/utils/request'
-import { drive, uploadFile, type DriveNode, type Space } from '@/api/drive'
+import { formatBytes } from '@repo/drive-core/format'
+import { drive, type DriveNode, type Space } from '@/api/drive'
 import { opsApi, type PrivateNodeItem, type PrivateSpaceItem } from '@/api/ops'
 
 export type SettingsSection = 'profile' | 'security' | 'appearance' | 'files' | 'private' | 'trash'
@@ -59,6 +61,7 @@ const emit = defineEmits<{
   'open-space': [spaceId: string]
   'open-folder': [spaceId: string, folderId: string]
   'preview-node': [node: DriveNode]
+  'upload-to-space': [spaceId: string, parentId: string, files: File[]]
   logout: []
 }>()
 
@@ -116,7 +119,7 @@ async function onAvatarSelected(event: Event) {
     await request.put('/v1/me', { displayName: displayName.value || props.profile.displayName, avatarUrl: uploaded.url })
     const me = await request.get<UserProfile>('/v1/me')
     emit('profile-updated', me)
-    feedback.value = '头像已上传至当前存储方案并保存'
+    feedback.value = '头像已上传并保存'
   } catch (e) {
     error.value = e instanceof Error ? e.message : '上传头像失败'
   } finally {
@@ -162,7 +165,7 @@ async function saveVersionPolicy() {
     systemMaxVersions.value = res.systemMaxVersions
     feedback.value = `个人历史版本保留上限已更新为 ${res.maxVersions} 个`
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存版本策略失败'
+    error.value = e instanceof Error ? e.message : '保存版本设置失败'
   } finally {
     versionPolicySaving.value = false
   }
@@ -174,13 +177,6 @@ const quotaPercent = computed(() => {
   if (!quota) return 0
   return Math.min(100, Math.round((used / quota) * 1000) / 10)
 })
-
-function formatBytes(bytes: number) {
-  if (!bytes) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
-}
 
 async function changePassword() {
   if (passwordSaving.value) return
@@ -203,7 +199,7 @@ async function changePassword() {
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
-    feedback.value = '登录密码已修改，其他设备会话已自动失效。'
+    feedback.value = '登录密码已修改，其他设备已自动退出登录。'
   } catch (e) {
     error.value = e instanceof Error ? e.message : '修改密码失败'
   } finally {
@@ -252,7 +248,7 @@ async function loadSessions() {
 async function revokeSession(id: string) {
   const ok = await confirm({
     title: '下线登录设备',
-    description: '确定强制下线该设备会话吗？该设备需要重新登录才能访问网盘。',
+    description: '确定要让该设备退出登录吗？退出后该设备需重新登录才能访问网盘。',
     confirmText: '确认下线',
     variant: 'destructive',
   })
@@ -263,7 +259,7 @@ async function revokeSession(id: string) {
   try {
     await request.delete(`/v1/auth/sessions/${id}`)
     sessions.value = sessions.value.filter(item => item.id !== id)
-    toast.success('已下线指定设备会话')
+    toast.success('已让该设备退出登录')
   } catch (e) {
     const msg = e instanceof Error ? e.message : '下线设备失败'
     error.value = msg
@@ -300,6 +296,7 @@ const newPrivateFolderName = ref('')
 const newPrivateFolderBusy = ref(false)
 const privateFileInput = ref<HTMLInputElement | null>(null)
 const privateUploadBusy = ref(false)
+const enabledPrivateSpaces = computed(() => privateSpaces.value.filter(s => s.privateEnabled))
 
 async function loadPrivateOverview() {
   vaultLoading.value = true
@@ -309,8 +306,11 @@ async function loadPrivateOverview() {
     privateSpaces.value = res.spaces
     privateItems.value = res.items
     vaultUnlocked.value = true
-    if (!createPrivateSpaceId.value && res.spaces.length) {
-      createPrivateSpaceId.value = res.spaces[0]!.id
+    const enabledSpaces = res.spaces.filter(s => s.privateEnabled)
+    if (!enabledSpaces.length) {
+      createPrivateSpaceId.value = ''
+    } else if (!createPrivateSpaceId.value || !enabledSpaces.some(s => s.id === createPrivateSpaceId.value)) {
+      createPrivateSpaceId.value = enabledSpaces[0]!.id
     }
   } catch (e) {
     if (e instanceof RequestError && e.httpStatus === 423) {
@@ -469,7 +469,7 @@ async function markPickerNodePrivate(node: DriveNode) {
 }
 
 async function submitCreatePrivateFolder() {
-  const targetSpace = createPrivateSpaceId.value || privateSpaces.value[0]?.id || props.spaces[0]?.id
+  const targetSpace = enabledPrivateSpaces.value.find(s => s.id === createPrivateSpaceId.value)?.id || enabledPrivateSpaces.value[0]?.id
   if (!targetSpace || !newPrivateFolderName.value.trim() || newPrivateFolderBusy.value) return
   newPrivateFolderBusy.value = true
   error.value = ''
@@ -492,29 +492,21 @@ async function onPrivateFileSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
-  const targetSpace = createPrivateSpaceId.value || privateSpaces.value[0]?.id || props.spaces[0]?.id
-  if (!targetSpace || !files.length) return
-  privateUploadBusy.value = true
+  const privateTarget =
+    enabledPrivateSpaces.value.find(s => s.id === createPrivateSpaceId.value)?.id
+    || enabledPrivateSpaces.value[0]?.id
+  if (!files.length) return
+  if (!privateTarget) {
+    const msg = '请先创建一个私密空间，再向私密空间上传文件'
+    error.value = msg
+    toast.warning(msg)
+    return
+  }
   error.value = ''
   feedback.value = ''
-  try {
-    let count = 0
-    for (const file of files) {
-      const fileId = await uploadFile(targetSpace, '0', file, () => {})
-      if (fileId) {
-        await opsApi.setHidden(targetSpace, fileId, true)
-        count++
-      }
-    }
-    toast.success(`已上传并设为私密 ${count} 个文件`)
-    await loadPrivateOverview()
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '上传私密文件失败'
-    error.value = msg
-    toast.error(msg)
-  } finally {
-    privateUploadBusy.value = false
-  }
+  // 直接通过主上传队列原子上传到私密空间，避免先传普通空间再隐藏的泄漏风险，并支持进度/暂停/取消
+  emit('upload-to-space', privateTarget, '0', files)
+  toast.success(`已开始向私密空间上传 ${files.length} 个文件，可在传输中心查看进度`)
 }
 
 // ============ 回收站（个人中心内） ============
@@ -732,7 +724,7 @@ onMounted(() => {
         <div class="settings-card-icon"><Shield :size="18" /></div>
         <div class="flex-1">
           <h2>账户与安全</h2>
-          <p>查看当前账号的所有活跃登录设备与刷新会话，发现异常可立即下线。</p>
+          <p>查看当前账号的所有已登录设备，发现异常可立即强制下线。</p>
         </div>
         <Button variant="outline" size="sm" :disabled="sessionsLoading" @click="loadSessions">
           <RefreshCw :size="14" :class="{ 'animate-spin': sessionsLoading }" /> 刷新
@@ -742,7 +734,7 @@ onMounted(() => {
       <Separator />
 
       <div v-if="sessionsLoading" class="settings-empty">正在加载活跃设备列表…</div>
-      <div v-else-if="!sessions.length" class="settings-empty">当前没有记录到其他活跃会话。</div>
+      <div v-else-if="!sessions.length" class="settings-empty">当前没有其他已登录设备。</div>
       <div v-else class="session-list">
         <div v-for="item in sessions" :key="item.id" class="session-row">
           <div class="session-icon"><Laptop :size="18" /></div>
@@ -787,7 +779,7 @@ onMounted(() => {
       <div class="settings-danger-row">
         <div>
           <strong>退出当前账号</strong>
-          <p>将立即撤销当前浏览器的登录凭证并返回登录页。</p>
+          <p>退出当前浏览器的登录状态并返回登录页。</p>
         </div>
         <Button variant="outline" class="text-destructive" @click="emit('logout')">
           <LogOut :size="15" /> 退出登录
@@ -891,7 +883,7 @@ onMounted(() => {
         <div class="settings-card-icon"><SlidersHorizontal :size="18" /></div>
         <div>
           <h2>文件工作台偏好</h2>
-          <p>调整文件列表的默认展示方式、排序规则与历史版本保留策略。</p>
+          <p>调整文件列表的默认展示方式、排序规则与历史版本保留数量。</p>
         </div>
       </header>
 
@@ -1042,20 +1034,20 @@ onMounted(() => {
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <Select
-                  v-if="privateSpaces.length"
+                  v-if="enabledPrivateSpaces.length"
                   v-model="createPrivateSpaceId"
                   class="h-8 w-36 text-xs"
                   aria-label="新增私密项所属空间"
-                  :options="privateSpaces.map(s => ({ value: s.id, label: s.name }))"
+                  :options="enabledPrivateSpaces.map(s => ({ value: s.id, label: s.name }))"
                 />
                 <Button variant="outline" size="sm" @click="openPicker">
                   <Plus :size="13" /> 从空间添加
                 </Button>
-                <Button variant="outline" size="sm" @click="newPrivateFolderName = ''; newPrivateFolderOpen = true">
+                <Button variant="outline" size="sm" :disabled="!enabledPrivateSpaces.length" @click="newPrivateFolderName = ''; newPrivateFolderOpen = true">
                   <FolderPlus :size="13" /> 新建私密文件夹
                 </Button>
                 <input ref="privateFileInput" type="file" multiple class="hidden" @change="onPrivateFileSelected" />
-                <Button size="sm" :disabled="privateUploadBusy || !privateSpaces.length" @click="privateFileInput?.click()">
+                <Button size="sm" :disabled="privateUploadBusy || !enabledPrivateSpaces.length" @click="privateFileInput?.click()">
                   <Upload :size="13" /> {{ privateUploadBusy ? '上传中…' : '上传私密文件' }}
                 </Button>
               </div>
@@ -1067,8 +1059,8 @@ onMounted(() => {
             <div v-else class="divide-y divide-border rounded-lg border border-border">
               <div v-for="item in privateItems" :key="item.id" class="flex items-center justify-between gap-3 px-4 py-2.5">
                 <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                  <img v-if="item.nodeType === 'FOLDER'" :src="folderIllustration" class="size-5 shrink-0 object-contain" alt="" />
-                  <File v-else :size="16" class="shrink-0 text-primary" />
+                  <img v-if="item.nodeType === 'FOLDER'" :src="folderIllustration" class="size-6 shrink-0 object-contain" alt="" />
+                  <CloudIllustration v-else :name="item.name" :mime-type="item.mimeType" :live-photo="item.livePhoto" class="size-6 shrink-0" />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2">
                       <span class="truncate text-sm font-medium">{{ item.name }}</span>

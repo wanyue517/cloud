@@ -6,25 +6,21 @@ import IosCell from '@/components/ios/IosCell.vue'
 import IosCellGroup from '@/components/ios/IosCellGroup.vue'
 import { showConfirmDialog } from '@/lib/feedback'
 import {
-  Activity,
   Bell,
   ChevronRight,
   CloudUpload,
   DownloadCloud,
   FileScan,
-  HardDrive,
+  Star,
   Image as ImageIcon,
   LockKeyhole,
   LogOut,
   Monitor,
   Palette,
-  QrCode,
-  Shield,
-  SlidersHorizontal,
+  ScanLine,
   Trash2,
-  UploadCloud,
-  User,
-  Wifi,
+  ArrowDownUp,
+  Settings2,
 } from '@lucide/vue'
 import { toast } from '@/lib/feedback'
 import { logout as endSession } from '@repo/session/session'
@@ -42,27 +38,25 @@ const router = useRouter()
 defineOptions({ name: 'TabMe' })
 const refreshing = ref(false)
 const profilePressed = ref(false)
-const localCacheBytes = ref(0)
 onDeactivated(() => { profilePressed.value = false })
 const loggingOut = ref(false)
 const avatarSrc = computed(() => resolveServerAssetUrl(userState.profile?.avatarUrl))
 
-async function refreshCacheBytes() {
-  const s = await mobileMediaCache.getStats()
-  localCacheBytes.value = s.totalBytes
-}
-
-void refreshCacheBytes()
+let lastProfileRefreshAt = 0
+const PROFILE_STALE_MS = 30_000
 
 onActivated(() => {
-  void fetchUserProfile(true)
-  void refreshCacheBytes()
+  const now = Date.now()
+  if (userState.profile && now - lastProfileRefreshAt < PROFILE_STALE_MS) return
+  lastProfileRefreshAt = now
+  void fetchUserProfile(Boolean(userState.profile))
 })
 
 async function onRefresh() {
   refreshing.value = true
   try {
     await fetchUserProfile(true)
+    lastProfileRefreshAt = Date.now()
   } finally {
     refreshing.value = false
   }
@@ -72,11 +66,6 @@ const quota = computed(() =>
   computeQuotaState(userState.profile?.usedBytes, userState.profile?.quotaBytes),
 )
 
-const quotaBarClass = computed(() => {
-  if (quota.value.level === 'danger') return 'bg-destructive'
-  if (quota.value.level === 'warning') return 'bg-amber-500'
-  return 'bg-primary'
-})
 
 const initials = computed(() => {
   const name = userState.profile?.displayName?.trim() || 'U'
@@ -118,20 +107,20 @@ async function handleLogout() {
 </script>
 
 <template>
-  <MobileShell title="我的" :show-back="false">
+  <MobileShell class="fixed-tab-header" title="我的" :show-back="false">
     <template #right>
       <button
         v-if="mobileCapabilities.isNative"
         type="button"
-        class="inline-flex h-10 w-10 items-center justify-center rounded-full text-foreground"
+        class="m-header-action m-icon-action m-icon-action-plain text-muted-foreground"
         aria-label="扫一扫登录 PC"
         @click="router.push('/qr-confirm')"
       >
-        <QrCode :size="23" />
+        <ScanLine :size="20" />
       </button>
     </template>
-    <PullRefresh v-model="refreshing" @refresh="onRefresh">
-      <div class="flex flex-col gap-4 px-4 py-4 pb-10">
+    <PullRefresh data-page-scroll class="tab-body-scroll" v-model="refreshing" @refresh="onRefresh">
+      <div class="flex flex-col gap-6 px-4 pt-2 pb-2">
         <LoadingSurface :loading="userState.loading && !userState.profile">
         <!-- 用户资料卡片 -->
         <button
@@ -144,7 +133,7 @@ async function handleLogout() {
           @pointerleave="profilePressed = false"
           @click="profilePressed = false; router.push('/settings/profile')"
         >
-          <div class="h-14 w-14 rounded-full bg-primary/15 text-primary flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">
+          <div class="m-profile-avatar h-14 w-14 flex items-center justify-center text-lg font-semibold overflow-hidden shrink-0">
             <img
               v-if="userState.profile?.avatarUrl"
               :src="avatarSrc"
@@ -170,155 +159,59 @@ async function handleLogout() {
           <ChevronRight :size="18" class="text-muted-foreground shrink-0" />
         </button>
 
-        <!-- 存储空间概览 -->
-        <section class="m-panel">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-medium text-foreground">存储空间</span>
-            <span class="text-muted-foreground">
-              {{ formatBytes(userState.profile?.usedBytes) }} / {{ formatBytes(userState.profile?.quotaBytes) }}
-            </span>
+        <section class="m-panel m-quota-card flex items-center justify-between gap-4 mt-4">
+          <div class="min-w-0">
+            <p class="text-xs text-muted-foreground">我的云端容量</p>
+            <p class="m-quota-value">{{ userState.profile ? formatBytes(userState.profile.usedBytes) : '—' }}</p>
+            <p class="text-xs text-muted-foreground mt-1">总容量 {{ userState.profile ? formatBytes(userState.profile.quotaBytes) : '正在读取…' }}</p>
+            <p v-if="quota.level === 'danger'" class="text-xs text-destructive mt-2">空间即将耗尽，请及时清理</p>
+            <p v-else-if="quota.level === 'warning'" class="text-xs text-amber-600 dark:text-amber-400 mt-2">空间使用率较高</p>
           </div>
-          <div class="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-muted">
-            <div
-              class="h-full rounded-full transition-[width] duration-300"
-              :class="quotaBarClass"
-              :style="{ width: `${quota.percent}%` }"
-            />
-          </div>
-          <div class="mt-1.5 flex items-center justify-between text-xs text-muted-foreground">
-            <span>已使用 {{ quota.percent }}%</span>
-            <span v-if="quota.level === 'danger'" class="text-destructive font-medium">空间即将耗尽，请及时清理</span>
-            <span v-else-if="quota.level === 'warning'" class="text-amber-600 dark:text-amber-400 font-medium">空间使用率较高</span>
-          </div>
+          <div class="m-quota-ring" :style="{'--quota-percent': quota.percent}" :aria-label="`已使用 ${quota.percent}%`"><span>{{ quota.percent }}%</span></div>
         </section>
 
         </LoadingSurface>
-        <!-- 常用功能 -->
-        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
-          <IosCell title="云端相册" label="按拍摄时间浏览照片与视频" is-link to="/photos">
-            <template #icon>
-              <ImageIcon :size="22" class="text-violet-600 dark:text-violet-400" />
-            </template>
-          </IosCell>
-          <IosCell
-            v-if="mobileCapabilities.photoAutoBackup"
-            title="相册自动增量备份"
-            label="Wi-Fi / 充电自动备份并秒传去重"
-            is-link
-            to="/settings/photo-backup"
-          >
-            <template #icon>
-              <CloudUpload :size="22" class="text-sky-600 dark:text-sky-400" />
-            </template>
-          </IosCell>
-          <IosCell
-            v-if="mobileCapabilities.offlineCache"
-            title="离线文件"
-            label="无网飞行模式下直接阅读已缓存文件"
-            is-link
-            to="/offline"
-          >
-            <template #icon>
-              <DownloadCloud :size="22" class="text-teal-600 dark:text-teal-400" />
-            </template>
-          </IosCell>
-          <IosCell
-            v-if="mobileCapabilities.documentScanner"
-            title="文档扫描转 PDF"
-            label="多页拍照增强并合成 PDF 上传"
-            is-link
-            to="/tools/doc-scan"
-          >
-            <template #icon>
-              <FileScan :size="22" class="text-orange-600 dark:text-orange-400" />
-            </template>
-          </IosCell>
-          <IosCell
-            title="传输任务中心"
-            :value="mobileUi.activeUploadCount > 0 ? `${mobileUi.activeUploadCount} 项进行中` : ''"
-            is-link
-            to="/tasks"
-          >
-            <template #icon>
-              <UploadCloud :size="22" class="text-blue-600 dark:text-blue-400" />
-            </template>
-          </IosCell>
-          <IosCell
-            title="消息中心"
-            :value="mobileUi.unreadMessageCount > 0 ? `${mobileUi.unreadMessageCount} 条未读` : ''"
-            is-link
-            to="/messages"
-          >
-            <template #icon>
-              <Bell :size="22" class="text-amber-600 dark:text-amber-400" />
-            </template>
-          </IosCell>
+        <section class="m-menu-section">
+        <h2 class="m-section-title">文件与工具</h2>
+        <IosCellGroup inset class="me-menu-group">
+          <IosCell title="相册" is-link to="/photos"><template #icon><ImageIcon :size="20" class="text-violet-500" /></template></IosCell>
+          <IosCell v-if="mobileCapabilities.photoAutoBackup" title="照片备份" is-link to="/settings/photo-backup"><template #icon><CloudUpload :size="20" class="text-teal-500" /></template></IosCell>
+          <IosCell title="传输任务" :value="mobileUi.activeUploadCount || ''" is-link to="/tasks"><template #icon><ArrowDownUp :size="20" class="text-blue-500" /></template></IosCell>
+          <IosCell title="我的收藏" is-link to="/favorites"><template #icon><Star :size="20" class="text-amber-500" /></template></IosCell>
+          <IosCell title="消息中心" :value="mobileUi.unreadMessageCount || ''" is-link to="/messages"><template #icon><Bell :size="20" class="text-indigo-500" /></template></IosCell>
           <IosCell title="私密空间" is-link to="/private">
             <template #icon>
-              <LockKeyhole :size="22" class="text-indigo-600 dark:text-indigo-400" />
+              <LockKeyhole :size="20" class="text-indigo-600 dark:text-indigo-400" />
             </template>
           </IosCell>
+          <IosCell v-if="mobileCapabilities.offlineCache" title="离线文件" is-link to="/offline"><template #icon><DownloadCloud :size="20" class="text-teal-600 dark:text-teal-400" /></template></IosCell>
+          <IosCell v-if="mobileCapabilities.documentScanner" title="文档扫描" is-link to="/tools/doc-scan"><template #icon><FileScan :size="20" class="text-orange-600 dark:text-orange-400" /></template></IosCell>
           <IosCell title="回收站" is-link to="/trash">
             <template #icon>
-              <Trash2 :size="22" class="text-slate-500 dark:text-slate-400" />
+              <Trash2 :size="20" class="text-slate-500 dark:text-slate-400" />
             </template>
           </IosCell>
         </IosCellGroup>
+        </section>
 
-        <!-- 设置分组 -->
-        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
-          <IosCell title="个人资料" is-link to="/settings/profile">
-            <template #icon>
-              <User :size="22" class="text-blue-600 dark:text-blue-400" />
-            </template>
-          </IosCell>
-          <IosCell title="账户与安全" is-link to="/settings/security">
-            <template #icon>
-              <Shield :size="22" class="text-emerald-600 dark:text-emerald-400" />
-            </template>
-          </IosCell>
-          <IosCell title="主题与外观" is-link to="/settings/appearance">
-            <template #icon>
-              <Palette :size="22" class="text-fuchsia-600 dark:text-fuchsia-400" />
-            </template>
-          </IosCell>
-          <IosCell title="文件与版本偏好" is-link to="/settings/files">
-            <template #icon>
-              <SlidersHorizontal :size="22" class="text-slate-600 dark:text-slate-400" />
-            </template>
-          </IosCell>
-          <IosCell title="网络与流量保护" is-link to="/settings/network">
-            <template #icon>
-              <Wifi :size="22" class="text-cyan-600 dark:text-cyan-400" />
-            </template>
-          </IosCell>
-          <IosCell
-            title="存储与缓存"
-            :value="localCacheBytes > 0 ? formatBytes(localCacheBytes) : '0 B'"
-            is-link
-            to="/settings/cache"
-          >
-            <template #icon>
-              <HardDrive :size="22" class="text-sky-600 dark:text-sky-400" />
-            </template>
-          </IosCell>
-          <IosCell v-if="userState.profile?.admin" title="系统管理概览" is-link to="/admin-overview">
-            <template #icon>
-              <Activity :size="22" class="text-rose-600 dark:text-rose-400" />
-            </template>
-          </IosCell>
-        </IosCellGroup>
+        <section class="m-menu-section">
+          <h2 class="m-section-title">常用设置</h2>
+          <IosCellGroup inset class="me-menu-group">
+            <IosCell title="主题与外观" is-link to="/settings/appearance"><template #icon><Palette :size="20" class="text-fuchsia-600 dark:text-fuchsia-400" /></template></IosCell>
+            <IosCell title="更多设置" label="账户安全、文件偏好、网络与缓存" is-link to="/settings"><template #icon><Settings2 :size="20" class="text-primary" /></template></IosCell>
+          </IosCellGroup>
+        </section>
 
         <!-- 切换与退出 -->
-        <IosCellGroup inset class="me-menu-group !mx-0 border border-border overflow-hidden !rounded-2xl">
+        <IosCellGroup inset class="me-menu-group">
           <IosCell title="切换到桌面版" is-link @click="switchToDesktop">
             <template #icon>
-              <Monitor :size="22" class="text-slate-600 dark:text-slate-400" />
+              <Monitor :size="20" class="text-slate-600 dark:text-slate-400" />
             </template>
           </IosCell>
           <IosCell title="退出登录" clickable @click="handleLogout">
             <template #icon>
-              <LogOut :size="22" class="text-destructive" />
+              <LogOut :size="20" class="text-destructive" />
             </template>
             <template #title>
               <span class="text-destructive font-medium">{{ loggingOut ? '正在退出…' : '退出登录' }}</span>

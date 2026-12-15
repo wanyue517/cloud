@@ -51,6 +51,14 @@ function setAccent(key: keyof typeof accentColors) {
             <span>{{ item.label }}</span>
           </button>
         </div>
+        <div class="m-appearance-preview" aria-label="主题效果预览">
+          <button type="button" class="m-theme-light" :aria-pressed="theme.mode === 'light'" @click="setMode('light')">
+            <span>月光 · 浅色</span><span class="m-theme-sample" aria-hidden="true" />
+          </button>
+          <button type="button" class="m-theme-dark" :aria-pressed="theme.mode === 'dark'" @click="setMode('dark')">
+            <span>静夜 · 深色</span><span class="m-theme-sample" aria-hidden="true" />
+          </button>
+        </div>
       </section>
 
       <!-- 强调色 -->

@@ -26,7 +26,7 @@ const emit = defineEmits<{
     type="button"
     :disabled="props.disabled"
     :aria-label="props.label"
-    class="fixed right-5 z-30 inline-flex items-center justify-center w-14 h-14 rounded-full bg-primary text-primary-foreground shadow-lg active:opacity-75 disabled:opacity-50"
+    class="m-create-fab fixed right-5 z-30 inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-primary text-primary-foreground shadow-lg active:opacity-75 disabled:opacity-50"
     :style="{
       bottom: props.aboveTabBar
         ? 'calc(5.25rem + var(--safe-bottom))'

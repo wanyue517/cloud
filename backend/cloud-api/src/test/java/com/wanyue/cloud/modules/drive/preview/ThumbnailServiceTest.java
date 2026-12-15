@@ -186,4 +186,43 @@ class ThumbnailServiceTest {
         Files.write(webp, new byte[]{'R','I','F','F'});
         assertEquals(1, ThumbnailService.jpegOrientation(webp));
     }
+
+    @Test
+    void extractsEmbeddedJpegPreviewFromRawDngContainer() throws Exception {
+        var service = new ThumbnailService(tempDir.toString(), "ffmpeg");
+        try {
+            var smallImg = new BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB);
+            var largeImg = new BufferedImage(320, 200, BufferedImage.TYPE_INT_RGB);
+            var smallOut = new java.io.ByteArrayOutputStream();
+            var largeOut = new java.io.ByteArrayOutputStream();
+            assertTrue(ImageIO.write(smallImg, "jpeg", smallOut));
+            assertTrue(ImageIO.write(largeImg, "jpeg", largeOut));
+
+            // Synthetic TIFF/DNG container with orientation=6 and two embedded JPEG previews
+            var tiff = java.nio.ByteBuffer.allocate(26).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            tiff.put((byte)'I').put((byte)'I').putShort((short)42).putInt(8);
+            tiff.putShort((short)1).putShort((short)0x112).putShort((short)3).putInt(1).putShort((short)6).putShort((short)0).putInt(0);
+
+            var dngBytes = new java.io.ByteArrayOutputStream();
+            dngBytes.write(tiff.array());
+            dngBytes.write(new byte[64]);
+            dngBytes.write(smallOut.toByteArray());
+            dngBytes.write(new byte[128]);
+            dngBytes.write(largeOut.toByteArray());
+
+            Path dng = tempDir.resolve("IMG_14PRO.DNG");
+            Files.write(dng, dngBytes.toByteArray());
+
+            assertEquals(6, ThumbnailService.jpegOrientation(dng));
+            var thumbPath = service.getOrGenerate(901L, content(dng, "IMG_14PRO.DNG", "image/x-adobe-dng"), 480).orElseThrow();
+            var decoded = ImageIO.read(thumbPath.toFile());
+            assertNotNull(decoded);
+            // Large 320x200 preview rotated 90deg by TIFF orientation=6 -> 200x320
+            assertEquals(200, decoded.getWidth());
+            assertEquals(320, decoded.getHeight());
+            decoded.flush();
+        } finally {
+            service.close();
+        }
+    }
 }

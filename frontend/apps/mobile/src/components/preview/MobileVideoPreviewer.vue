@@ -1,25 +1,25 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { kPreloader } from 'konsta/vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { cachedNodeThumbnail } from '@/lib/thumb-cache'
-import { Loader2, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/vue'
-import { isConflictError } from '@repo/drive-core/errors'
+import { AlertCircle, Film, Maximize2, Pause, Play, RefreshCw, WifiOff, X } from '@lucide/vue'
+import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { formatBytes } from '@repo/drive-core/format'
 import { createProgressReporter, formatResumePrompt, shouldPromptResume } from '@repo/drive-core/progress'
-import { hasDecodedVideoFrame, isQuickTimeVideo, needsVideoCompatibility } from '@repo/drive-core/media-playback'
+import { isQuickTimeVideo } from '@repo/drive-core/media-playback'
 import {
   attachHlsPlayback,
   supportsNativeHls,
   type VideoAssetType,
-  type VideoStreamState,
 } from '@repo/drive-core/video-streaming'
-import { mobileDriveApi, type DriveNode, type PreviewAsset, type VideoProbe } from '@/api/drive'
+import { mobileDriveApi, type DriveNode } from '@/api/drive'
 import { formatMediaTime } from '@/lib/archive-tree'
 import { getMobileThumbWidth, networkPrefs, networkStatus, shouldWarnVideoOnNetwork } from '@/lib/network'
-import { getNativePlatform } from '@/native/platform'
 import { openNativeVideoPlayer, supportsNativeVideoPlayer } from '@/native/video-player'
 
 type PlaybackPhase = 'idle' | 'loading' | 'ready' | 'playing' | 'buffering' | 'paused' | 'error'
+type ErrorKind = 'network' | 'format' | 'auth' | 'unknown'
 
 const props = withDefaults(
   defineProps<{
@@ -32,22 +32,14 @@ const props = withDefaults(
   { active: true },
 )
 
-defineEmits<{
+const emit = defineEmits<{
   'toggle-chrome': []
   download: []
 }>()
 
 const VIDEO_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const IOS_UNSUPPORTED_CONTAINERS = new Set(['matroska', 'webm', 'avi', 'flv', 'asf', 'wmv', 'ogg', 'rm'])
-const IOS_UNSUPPORTED_VIDEO_CODECS = new Set(['vp8', 'vp9', 'av1', 'theora', 'wmv1', 'wmv2', 'wmv3', 'mpeg2video', 'mpeg4', 'msmpeg4v3'])
-const IOS_UNSUPPORTED_AUDIO_CODECS = new Set(['ac3', 'eac3', 'dts', 'truehd', 'vorbis', 'opus', 'wmav2'])
 
-const preferProgressiveVideo = import.meta.env.VITE_PROGRESSIVE_VIDEO !== 'false'
 const nativePlayerAvailable = supportsNativeVideoPlayer()
-const isIosWebKit =
-  getNativePlatform() === 'ios' ||
-  (typeof navigator !== 'undefined' && /iP(hone|ad|od)/i.test(navigator.userAgent))
-
 const videoRef = ref<HTMLVideoElement | null>(null)
 const scrubTrackRef = ref<HTMLElement | null>(null)
 
@@ -56,6 +48,9 @@ const videoMounted = ref(false)
 const firstFrame = ref(false)
 const needsCellularConfirm = ref(false)
 const retrying = ref(false)
+const errorKind = ref<ErrorKind>('unknown')
+const errorTitle = ref('')
+const playbackError = ref('')
 const posterUrl = ref('')
 const controlsVisible = ref(true)
 const currentTime = ref(0)
@@ -68,28 +63,35 @@ const rateMenuOpen = ref(false)
 const gestureBadge = ref('')
 const resumePromptSec = ref<number | null>(null)
 const launchingNative = ref(false)
+const qualityMode = ref<'AUTO' | 'ORIGINAL'>('AUTO')
+const hasPreviewVariant = ref(false)
+const nativeDirectOnly = ref(false)
 
 let runSeq = 0
 let posterSeq = 0
 let posterAbort: AbortController | undefined
-let pollTimer: ReturnType<typeof setTimeout> | undefined
+let waitingTimer: ReturnType<typeof setTimeout> | undefined
+let stallTimer: ReturnType<typeof setTimeout> | undefined
+let offlineTimer: ReturnType<typeof setTimeout> | undefined
 let controlsHideTimer: ReturnType<typeof setTimeout> | undefined
 let longPressTimer: ReturnType<typeof setTimeout> | undefined
+let seekUnlockTimer: ReturnType<typeof setTimeout> | undefined
 let disposeHls: (() => void) | undefined
 let activeAsset: VideoAssetType = 'ORIGINAL'
 let activeStreamUrl = ''
-let activeStreamMode: 'DIRECT' | 'PROXY' | undefined
-let activeProxyFallbackAllowed = false
-let progressiveVideo = preferProgressiveVideo
-let midPlaybackRecovered = false
+let pendingStartPos = 0
 let savedResumePosition: number | null = null
 let resumePromptEvaluated = false
+let seekLocked = false
+let wasPlayingBeforeScrub = false
 let speedBoosting = false
 let prevRate = 1
 let pressTracking = false
 let pressStartX = 0
 let pressStartY = 0
 let suppressNextTap = false
+let lastProgressTime = 0
+let lastBufferedEdge = 0
 let progressNode = { spaceId: props.node.spaceId, id: props.node.id }
 
 const progressReporter = createProgressReporter(
@@ -100,20 +102,56 @@ const progressReporter = createProgressReporter(
 const displayedTime = computed(() => (scrubbing.value ? scrubPreviewTime.value : currentTime.value))
 const progressPercent = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (displayedTime.value / duration.value) * 100)) : 0))
 const bufferedPercent = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (bufferedEnd.value / duration.value) * 100)) : 0))
-const showSingleSpinner = computed(() => props.active && !needsCellularConfirm.value && (phase.value === 'loading' || phase.value === 'buffering'))
+const showSingleSpinner = computed(
+  () => props.active && !needsCellularConfirm.value && (launchingNative.value || phase.value === 'loading' || phase.value === 'buffering'),
+)
 const showCenterAction = computed(() => {
   if (!props.active || needsCellularConfirm.value || showSingleSpinner.value || phase.value === 'error' || phase.value === 'idle') return false
   if (phase.value === 'ready' || phase.value === 'paused') return true
   return phase.value === 'playing' && controlsVisible.value
 })
 const showBottomControls = computed(
-  () => props.active && videoMounted.value && !needsCellularConfirm.value && phase.value !== 'loading' && phase.value !== 'error' && (controlsVisible.value || phase.value === 'paused' || phase.value === 'ready'),
+  () => props.active && videoMounted.value && !needsCellularConfirm.value && phase.value !== 'error' && (controlsVisible.value || phase.value === 'paused' || phase.value === 'ready' || scrubbing.value || rateMenuOpen.value),
 )
 
+function resolveVideoMime(name: string, mimeType?: string | null): string {
+  if (activeAsset === 'VIDEO_MP4') return 'video/mp4'
+  if (activeAsset === 'VIDEO_HLS') return 'application/vnd.apple.mpegurl'
+  const clean = mimeType?.split(';')[0]?.trim().toLowerCase()
+  if (clean && clean !== 'application/octet-stream') return clean
+  const ext = name.toLowerCase().split('.').pop() ?? ''
+  if (ext === 'mov') return 'video/quicktime'
+  if (ext === 'mp4' || ext === 'm4v') return 'video/mp4'
+  if (ext === 'webm') return 'video/webm'
+  if (ext === 'mkv') return 'video/x-matroska'
+  return 'video/mp4'
+}
+
+function clearStallTimers() {
+  if (stallTimer) { clearTimeout(stallTimer); stallTimer = undefined }
+  if (offlineTimer) { clearTimeout(offlineTimer); offlineTimer = undefined }
+}
+
 function clearTimers() {
-  if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined }
+  if (waitingTimer) { clearTimeout(waitingTimer); waitingTimer = undefined }
+  clearStallTimers()
   if (controlsHideTimer) { clearTimeout(controlsHideTimer); controlsHideTimer = undefined }
+  if (seekUnlockTimer) { clearTimeout(seekUnlockTimer); seekUnlockTimer = undefined }
   clearLongPress()
+}
+
+function armStallTimeout(seq: number, timeoutMs = 20_000) {
+  if (stallTimer) clearTimeout(stallTimer)
+  stallTimer = setTimeout(() => {
+    stallTimer = undefined
+    if (seq !== runSeq || !props.active) return
+    if (phase.value !== 'loading' && phase.value !== 'buffering') return
+    if (!networkStatus.online) {
+      failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+      return
+    }
+    failPlayback('network', '视频加载超时', '当前网络较慢或存储连接不稳定，请稍后重试')
+  }, timeoutMs)
 }
 
 function clearLongPress() {
@@ -145,8 +183,9 @@ function clearPoster() {
 async function ensurePoster() {
   const seq = ++posterSeq
   clearPoster()
-  if (props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
-  const immediate = props.initialPreview ?? cachedNodeThumbnail(props.node)
+  if (props.versionId && props.versionId !== props.node.currentVersionId) return
+  const isPrivate = Boolean(props.privateMode || props.node.hidden)
+  const immediate = props.initialPreview ?? cachedNodeThumbnail(props.node, isPrivate)
   if (immediate && immediate.size > 0) {
     posterUrl.value = URL.createObjectURL(immediate)
     return
@@ -154,7 +193,7 @@ async function ensurePoster() {
   if (!networkStatus.online) return
   const abort = new AbortController()
   posterAbort = abort
-  const width = getMobileThumbWidth(networkPrefs, networkStatus)
+  const width = Math.max(480, getMobileThumbWidth(networkPrefs, networkStatus))
   try {
     const blob = await mobileDriveApi.thumbnail(
       props.node.spaceId,
@@ -190,369 +229,17 @@ function teardownVideo() {
   duration.value = 0
   bufferedEnd.value = 0
   scrubbing.value = false
+  seekLocked = false
+  wasPlayingBeforeScrub = false
+  pendingStartPos = 0
   rateMenuOpen.value = false
   gestureBadge.value = ''
   resumePromptSec.value = null
   savedResumePosition = null
   resumePromptEvaluated = false
   speedBoosting = false
-}
-
-function shouldPreRouteCompatibility(probe: VideoProbe | null): boolean {
-  if (isIosWebKit) {
-    if (!probe || (probe.status && probe.status !== 'READY')) return false
-    const container = (probe.container || '').toLowerCase()
-    const vCodec = (probe.videoCodec || '').toLowerCase()
-    const aCodec = (probe.audioCodec || '').toLowerCase()
-    if (IOS_UNSUPPORTED_CONTAINERS.has(container)) return true
-    if (vCodec && IOS_UNSUPPORTED_VIDEO_CODECS.has(vCodec)) return true
-    if (aCodec && IOS_UNSUPPORTED_AUDIO_CODECS.has(aCodec)) return true
-    return false
-  }
-  if (isQuickTimeVideo(props.node.name, props.node.mimeType)) return true
-  if (probe && (!probe.status || probe.status === 'READY') && needsVideoCompatibility(probe, videoRef.value)) return true
-  return false
-}
-
-async function quickProbe(seq: number) {
-  try {
-    const probePromise = mobileDriveApi.videoProbe(
-      props.node.spaceId,
-      props.node.id,
-      props.versionId ?? props.node.currentVersionId ?? undefined,
-    )
-    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 350))
-    const result = await Promise.race([probePromise, timeout])
-    return seq === runSeq ? result : null
-  } catch {
-    return null
-  }
-}
-
-type VideoWithFrameCallback = HTMLVideoElement & {
-  requestVideoFrameCallback?: (cb: (now: number, metadata: { presentedFrames?: number; mediaTime?: number }) => void) => number
-  cancelVideoFrameCallback?: (handle: number) => void
-}
-
-async function waitForPlayable(
-  el: HTMLVideoElement,
-  seq: number,
-  startPos: number,
-  timeoutMs: number,
-): Promise<'playing' | 'ready' | 'failed'> {
-  return new Promise((resolve) => {
-    const video = el as VideoWithFrameCallback
-    let settled = false
-    let warmupStarted = false
-    let frameCallbackId: number | undefined
-    let frameRafId = 0
-    let warmupStartTime = 0
-    let finalizing = false
-
-    // Keep audio strictly muted during initial buffering & hardware video-frame warmup
-    // so sound can NEVER start playing before the first video frame is actually decoded and painted.
-    el.muted = true
-
-    const cleanup = () => {
-      clearTimeout(timer)
-      if (frameCallbackId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
-        try { video.cancelVideoFrameCallback(frameCallbackId) } catch { /* ignore */ }
-        frameCallbackId = undefined
-      }
-      if (frameRafId) {
-        cancelAnimationFrame(frameRafId)
-        frameRafId = 0
-      }
-      el.removeEventListener('loadedmetadata', onMetadata)
-      el.removeEventListener('loadeddata', onMediaProgress)
-      el.removeEventListener('canplay', onMediaProgress)
-      el.removeEventListener('timeupdate', onTimeUpdate)
-      el.removeEventListener('error', onError)
-    }
-
-    const done = (result: 'playing' | 'ready' | 'failed') => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve(result)
-    }
-
-    const commitSyncedStart = async () => {
-      if (finalizing || settled || seq !== runSeq) return
-      finalizing = true
-      cleanup()
-
-      // If silent warmup advanced the clock past startPos while the first video frame decoded,
-      // rewind cleanly to startPos before unmuting so opening audio and picture stay 100% in sync.
-      const targetPos = startPos > 0 && Number.isFinite(el.duration) && startPos < el.duration - 1 ? startPos : 0
-      if (Math.abs(el.currentTime - targetPos) > 0.08) {
-        try { el.currentTime = targetPos } catch { /* ignore */ }
-      }
-
-      el.muted = false
-      el.playbackRate = currentRate.value
-
-      try {
-        const playPromise = el.play()
-        if (playPromise && typeof playPromise.then === 'function') {
-          await playPromise
-        }
-        if (seq !== runSeq) {
-          done('failed')
-          return
-        }
-        if (!el.paused) {
-          done('playing')
-          return
-        }
-      } catch (err: unknown) {
-        if (seq !== runSeq) {
-          done('failed')
-          return
-        }
-        const name = (err as { name?: string } | null)?.name
-        if (name === 'NotAllowedError') {
-          // Autoplay with audio blocked by strict web browser: leave decoded first frame visible and ready for 1 tap.
-          try { el.pause() } catch { /* ignore */ }
-          done('ready')
-          return
-        }
-      }
-
-      try { el.pause() } catch { /* ignore */ }
-      done('ready')
-    }
-
-    const armVideoFrameGate = () => {
-      if (settled || finalizing || seq !== runSeq) return
-      if (typeof video.requestVideoFrameCallback === 'function') {
-        if (frameCallbackId !== undefined) return
-        frameCallbackId = video.requestVideoFrameCallback((_now, meta) => {
-          frameCallbackId = undefined
-          if (settled || finalizing || seq !== runSeq) return
-          if (el.videoWidth > 0 && el.videoHeight > 0 && (meta?.presentedFrames ?? 1) >= 1) {
-            void commitSyncedStart()
-          } else {
-            armVideoFrameGate()
-          }
-        })
-      } else if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 3 && hasDecodedVideoFrame(el)) {
-        frameRafId = requestAnimationFrame(() => {
-          frameRafId = 0
-          if (!settled && !finalizing && seq === runSeq && el.videoWidth > 0) {
-            void commitSyncedStart()
-          }
-        })
-      }
-    }
-
-    const startMutedWarmup = () => {
-      if (warmupStarted || settled || finalizing || seq !== runSeq) return
-      warmupStarted = true
-      warmupStartTime = performance.now()
-      el.muted = true
-      el.playbackRate = currentRate.value
-      armVideoFrameGate()
-      try {
-        const promise = el.play()
-        if (promise && typeof promise.catch === 'function') {
-          promise.catch((err: unknown) => {
-            if (settled || finalizing || seq !== runSeq) return
-            const name = (err as { name?: string } | null)?.name
-            if (name === 'NotAllowedError' && el.videoWidth > 0 && el.readyState >= 2) {
-              el.muted = false
-              done('ready')
-            }
-          })
-        }
-      } catch {
-        // Error/timeout handlers cover real failures.
-      }
-    }
-
-    const onMetadata = () => {
-      if (settled || finalizing || seq !== runSeq) return
-      if (Number.isFinite(el.duration) && el.duration > 0) {
-        duration.value = el.duration
-        evaluateResumePrompt()
-      }
-      if (startPos > 0 && Number.isFinite(el.duration) && startPos < el.duration - 1) {
-        try { el.currentTime = startPos } catch { /* ignore */ }
-      }
-      startMutedWarmup()
-    }
-
-    const onMediaProgress = () => {
-      if (settled || finalizing || seq !== runSeq) return
-      if (Number.isFinite(el.duration) && el.duration > 0) {
-        duration.value = el.duration
-        evaluateResumePrompt()
-      }
-      if (!warmupStarted) startMutedWarmup()
-      armVideoFrameGate()
-    }
-
-    const onTimeUpdate = () => {
-      if (settled || finalizing || seq !== runSeq) return
-      // Audio-only / undecodable video codec guard: if the silent clock advances > 1.8s
-      // with zero decoded video frames, fall back cleanly to compatibility transcode with zero leaked audio.
-      if (warmupStarted && performance.now() - warmupStartTime >= 1800 && el.currentTime - startPos >= 1.5 && (el.videoWidth === 0 || !hasDecodedVideoFrame(el))) {
-        try { el.pause() } catch { /* ignore */ }
-        done('failed')
-        return
-      }
-      if (typeof video.requestVideoFrameCallback !== 'function' && el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2 && hasDecodedVideoFrame(el)) {
-        void commitSyncedStart()
-      }
-    }
-
-    const onError = () => {
-      if (settled || finalizing || seq !== runSeq) return
-      done('failed')
-    }
-
-    const timer = setTimeout(() => {
-      if (settled || finalizing || seq !== runSeq) return
-      if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2) {
-        void commitSyncedStart()
-      } else {
-        try { el.pause() } catch { /* ignore */ }
-        done('failed')
-      }
-    }, timeoutMs)
-
-    el.addEventListener('loadedmetadata', onMetadata)
-    el.addEventListener('loadeddata', onMediaProgress)
-    el.addEventListener('canplay', onMediaProgress)
-    el.addEventListener('timeupdate', onTimeUpdate)
-    el.addEventListener('error', onError)
-
-    if (el.readyState >= 1) onMetadata()
-    if (el.readyState >= 2) onMediaProgress()
-  })
-}
-
-async function attachAndVerify(
-  streamUrl: string,
-  assetType: VideoAssetType,
-  seq: number,
-  startPos = 0,
-  timeoutMs = 10_000,
-): Promise<'playing' | 'ready' | 'failed'> {
-  if (seq !== runSeq) return 'failed'
-  disposeHls?.()
-  disposeHls = undefined
-  activeAsset = assetType
-  activeStreamUrl = streamUrl
-  videoMounted.value = true
-  await nextTick()
-  const el = videoRef.value
-  if (!el || seq !== runSeq) return 'failed'
-
-  const isHls = assetType === 'VIDEO_HLS'
-  const useNativeHls = isHls && supportsNativeHls()
-
-  try { el.pause() } catch { /* ignore */ }
-  el.muted = true
-  el.playbackRate = currentRate.value
-
-  if (isHls && !useNativeHls) {
-    el.removeAttribute('src')
-    let hlsFatal = false
-    const dispose = await attachHlsPlayback(el, streamUrl, () => {
-      hlsFatal = true
-    })
-    if (seq !== runSeq || videoRef.value !== el) {
-      dispose()
-      return 'failed'
-    }
-    disposeHls = dispose
-    if (hlsFatal) return 'failed'
-  } else {
-    el.src = streamUrl
-    el.load()
-  }
-
-  return waitForPlayable(el, seq, startPos, timeoutMs)
-}
-
-async function waitForCompatibleAsset(seq: number, forceRetry = false): Promise<VideoAssetType | null> {
-  const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-  const maxWaitUntil = Date.now() + 90_000
-  let triggeredRetry = forceRetry
-
-  while (seq === runSeq && Date.now() < maxWaitUntil) {
-    let asset: VideoStreamState | PreviewAsset
-    try {
-      if (progressiveVideo) {
-        try {
-          asset = await mobileDriveApi.videoSession(props.node.spaceId, props.node.id, versionId, triggeredRetry)
-          triggeredRetry = false
-        } catch (err) {
-          const status = (err as { httpStatus?: number })?.httpStatus
-          if (!isConflictError(err) && status !== 404) throw err
-          if (seq !== runSeq) return null
-          progressiveVideo = false
-          if (triggeredRetry) {
-            await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-            triggeredRetry = false
-          }
-          asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-        }
-      } else {
-        if (triggeredRetry) {
-          await mobileDriveApi.retryPreviewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-          triggeredRetry = false
-        }
-        asset = await mobileDriveApi.previewAsset(props.node.spaceId, props.node.id, 'VIDEO_MP4', versionId)
-      }
-    } catch {
-      return null
-    }
-    if (seq !== runSeq) return null
-    if (asset.status === 'PLAYABLE' || asset.status === 'READY') {
-      return progressiveVideo ? 'VIDEO_HLS' : 'VIDEO_MP4'
-    }
-    if (asset.status === 'FAILED') {
-      if (progressiveVideo) {
-        progressiveVideo = false
-        continue
-      }
-      return null
-    }
-    await new Promise<void>((resolve) => {
-      pollTimer = setTimeout(() => {
-        pollTimer = undefined
-        resolve()
-      }, 600)
-    })
-  }
-  return null
-}
-
-async function tryAssetStream(assetType: VideoAssetType, seq: number, startPos: number, forceProxy = false): Promise<'playing' | 'ready' | 'failed'> {
-  const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-  let ticket
-  try {
-    ticket = await mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
-      versionId,
-      assetType,
-      forceProxy,
-    })
-  } catch {
-    return 'failed'
-  }
-  if (seq !== runSeq) return 'failed'
-  activeStreamMode = ticket.mode
-  activeProxyFallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
-  const resolvedAsset = ticket.assetType ?? assetType
-  const timeoutMs = ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy ? 8_000 : 18_000
-  const outcome = await attachAndVerify(ticket.streamUrl, resolvedAsset, seq, startPos, timeoutMs)
-  if (seq !== runSeq) return 'failed'
-  if (outcome === 'failed' && ticket.mode === 'DIRECT' && ticket.proxyFallbackAllowed && !forceProxy) {
-    return tryAssetStream(resolvedAsset, seq, startPos, true)
-  }
-  return outcome
+  lastProgressTime = 0
+  lastBufferedEdge = 0
 }
 
 function evaluateResumePrompt() {
@@ -564,19 +251,84 @@ function evaluateResumePrompt() {
   }
 }
 
-async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTranscodeRetry = false) {
+function failPlaybackFromMediaError(code?: number) {
+  if (!networkStatus.online) {
+    failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+    return
+  }
+  switch (code) {
+    case 1:
+      failPlayback('unknown', '视频加载中断', '加载过程意外中断，请重新尝试')
+      return
+    case 2:
+      failPlayback('network', '网络连接异常', '网络不稳定，无法从存储读取该视频，请检查网络后重试')
+      return
+    case 3:
+    case 4:
+      failPlayback(
+        'format',
+        '暂不支持此视频格式',
+        nativePlayerAvailable
+          ? '内置播放器不支持该视频编码，可尝试系统播放器或下载原件'
+          : '当前浏览器暂不支持该视频格式或编码，建议下载原件观看',
+      )
+      return
+    default:
+      failPlayback('network', '视频加载失败', '可能是当前网络或存储连接不稳定，请稍后重试')
+  }
+}
+
+function failPlayback(kind: ErrorKind, title: string, message: string) {
+  clearTimers()
+  disposeHls?.()
+  disposeHls = undefined
+  errorKind.value = kind
+  errorTitle.value = title
+  playbackError.value = message
+  phase.value = 'error'
+  controlsVisible.value = true
+}
+
+function classifyTicketError(err: unknown): [ErrorKind, string, string] {
+  if (!networkStatus.online) {
+    return ['network', '当前无网络连接', '请检查网络连接后重试']
+  }
+  const status = (err as { response?: { status?: number }; status?: number } | null)?.response?.status
+    ?? (err as { status?: number } | null)?.status
+  const rawMessage = normalizeErrorMessage(err, '')
+  if (status === 401 || status === 403 || status === 404) {
+    return ['auth', '无法加载视频', rawMessage || '视频访问权限已失效或文件不存在，请返回重试']
+  }
+  if (rawMessage && /网络|超时|连接|network|timeout|fetch/i.test(rawMessage)) {
+    return ['network', '网络连接异常', rawMessage]
+  }
+  return ['network', '视频加载失败', rawMessage || '获取播放地址失败，请检查网络后重试']
+}
+
+/**
+ * 存储即源站：视频在 R2 / OSS / S3 就直接从源站拉取，在服务器本地就从服务器拉取；
+ * 彻底移除超时切代理、看门狗强杀与失败死循环，明确区分网络异常与格式不支持。
+ */
+async function startPlaybackFlow(bypassCellular = false, startPos = 0) {
   const seq = ++runSeq
   teardownVideo()
   progressNode = { spaceId: props.node.spaceId, id: props.node.id }
-  progressiveVideo = preferProgressiveVideo
-  midPlaybackRecovered = false
+  errorKind.value = 'unknown'
+  errorTitle.value = ''
+  playbackError.value = ''
   activeAsset = 'ORIGINAL'
   activeStreamUrl = ''
-  activeStreamMode = undefined
-  activeProxyFallbackAllowed = false
+  nativeDirectOnly.value = false
+  pendingStartPos = startPos
 
   if (!props.active) {
     phase.value = 'idle'
+    return
+  }
+
+  if (!networkStatus.online) {
+    needsCellularConfirm.value = false
+    failPlayback('network', '当前无网络连接', '请检查网络连接后重试')
     return
   }
 
@@ -590,82 +342,153 @@ async function startPlaybackFlow(bypassCellular = false, startPos = 0, forceTran
   phase.value = 'loading'
   controlsVisible.value = true
 
-  void mobileDriveApi
-    .getProgress(props.node.spaceId, props.node.id)
-    .then((saved) => {
-      if (seq !== runSeq || !saved || saved.progressType !== 'VIDEO') return
-      savedResumePosition = saved.positionValue
-      evaluateResumePrompt()
+  if (startPos <= 0) {
+    void mobileDriveApi
+      .getProgress(props.node.spaceId, props.node.id)
+      .then((saved) => {
+        if (seq !== runSeq || !saved || saved.progressType !== 'VIDEO') return
+        savedResumePosition = saved.positionValue
+        evaluateResumePrompt()
+      })
+      .catch(() => undefined)
+  }
+
+  const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
+  let ticket
+  try {
+    ticket = await mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
+      versionId,
+      assetType: 'ORIGINAL',
+      forceProxy: false,
+      quality: qualityMode.value,
     })
-    .catch(() => undefined)
-
-  const probe = forceTranscodeRetry ? null : await quickProbe(seq)
+  } catch (err: unknown) {
+    if (seq !== runSeq) return
+    const [kind, title, message] = classifyTicketError(err)
+    failPlayback(kind, title, message)
+    return
+  }
   if (seq !== runSeq) return
 
-  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
+  const resolvedAsset: VideoAssetType = ticket.assetType ?? 'ORIGINAL'
+  activeAsset = resolvedAsset
+  activeStreamUrl = ticket.streamUrl
+  if (resolvedAsset === 'VIDEO_MP4') hasPreviewVariant.value = true
 
-  if (!forceTranscodeRetry && !shouldPreRouteCompatibility(probe)) {
-    outcome = await tryAssetStream('ORIGINAL', seq, startPos, false)
-    if (seq !== runSeq) return
+  // iOS App 遇到原始 QuickTime .MOV 且尚无轻量 MP4 预览副本时，直接交由 iOS 原生 AVPlayerViewController 硬件直解。
+  if (nativePlayerAvailable && resolvedAsset === 'ORIGINAL' && isQuickTimeVideo(props.node.name, props.node.mimeType)) {
+    nativeDirectOnly.value = true
+    phase.value = 'ready'
+    controlsVisible.value = true
+    void launchNativePlayback(seq)
+    return
   }
 
-  if (outcome === 'failed') {
-    const compatAsset = await waitForCompatibleAsset(seq, forceTranscodeRetry)
-    if (seq !== runSeq) return
-    if (compatAsset) {
-      outcome = await tryAssetStream(compatAsset, seq, startPos, false)
-      if (seq !== runSeq) return
-      if (outcome === 'failed' && compatAsset === 'VIDEO_HLS') {
-        progressiveVideo = false
-        const mp4Asset = await waitForCompatibleAsset(seq, false)
+  videoMounted.value = true
+  await nextTick()
+  const el = videoRef.value
+  if (!el || seq !== runSeq) return
+
+  el.muted = false
+  el.defaultPlaybackRate = currentRate.value
+  el.playbackRate = currentRate.value
+
+  const isHls = resolvedAsset === 'VIDEO_HLS'
+  if (isHls && !supportsNativeHls(el)) {
+    try {
+      el.removeAttribute('src')
+      const dispose = await attachHlsPlayback(el, ticket.streamUrl, (reason) => {
         if (seq !== runSeq) return
-        if (mp4Asset) outcome = await tryAssetStream(mp4Asset, seq, startPos, false)
+        if (reason === 'media') {
+          failPlayback('format', '暂不支持此视频格式', '当前设备暂不支持该视频编码，建议下载原件观看')
+        } else {
+          failPlayback('network', '网络连接异常', '网络连接不稳定，无法加载视频流，请检查网络后重试')
+        }
+      })
+      if (seq !== runSeq || videoRef.value !== el) {
+        dispose()
+        return
       }
-    }
-  }
-
-  if (seq !== runSeq) return
-
-  if (outcome === 'playing' || outcome === 'ready') {
-    firstFrame.value = true
-    phase.value = outcome
-    if (outcome === 'playing') {
-      scheduleHideControls()
-    } else {
-      controlsVisible.value = true
+      disposeHls = dispose
+    } catch {
+      if (seq !== runSeq) return
+      failPlayback('format', '暂不支持此视频格式', '当前浏览器暂不支持该流式视频格式，建议下载原件观看')
+      return
     }
   } else {
-    teardownVideo()
-    phase.value = 'error'
+    el.src = ticket.streamUrl
+    el.load()
+    // 无需串行干等 loadedmetadata 才开始拉取首段帧：直接触发起播，让浏览器一次 Range 即开始解码
+    if (pendingStartPos <= 0) {
+      playVideoNow()
+    }
   }
+  armStallTimeout(seq, 25_000)
 }
 
 async function handleRetryPlayback() {
   if (retrying.value) return
   retrying.value = true
   try {
-    await startPlaybackFlow(true, currentTime.value, true)
+    await startPlaybackFlow(true, currentTime.value)
   } finally {
     retrying.value = false
   }
 }
 
 function playVideoNow() {
+  if (nativeDirectOnly.value && nativePlayerAvailable) {
+    void launchNativePlayback()
+    return
+  }
   const el = videoRef.value
   if (!el) return
+  const seq = runSeq
   el.muted = false
   el.playbackRate = currentRate.value
+  if (el.readyState < 2 && phase.value !== 'loading') {
+    phase.value = 'buffering'
+  }
+  if (el.readyState < 2) {
+    armStallTimeout(seq, 20_000)
+  }
   const promise = el.play()
   if (promise && typeof promise.then === 'function') {
     promise.then(() => {
-      firstFrame.value = true
-      phase.value = 'playing'
-      scheduleHideControls()
-    }).catch(() => {
-      if (el.error) void recoverMidPlaybackError()
-      else phase.value = 'paused'
+      if (seq !== runSeq || videoRef.value !== el) return
+      if (el.paused || phase.value === 'error' || phase.value === 'paused') return
+      if (phase.value === 'playing') return
+      if (el.readyState >= 2) {
+        clearWaitingTimer()
+        clearStallTimers()
+        firstFrame.value = true
+        phase.value = 'playing'
+        scheduleHideControls()
+      }
+    }).catch((err: unknown) => {
+      if (seq !== runSeq || videoRef.value !== el) return
+      clearStallTimers()
+      const name = (err as { name?: string } | null)?.name
+      if (name === 'NotAllowedError') {
+        phase.value = 'ready'
+        controlsVisible.value = true
+      } else if (name === 'AbortError') {
+        if (el.paused && phase.value !== 'error') {
+          phase.value = 'paused'
+          controlsVisible.value = true
+        }
+      } else if (el.error) {
+        failPlaybackFromMediaError(el.error.code)
+      } else if (!networkStatus.online) {
+        failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+      } else {
+        phase.value = 'paused'
+        controlsVisible.value = true
+      }
     })
-  } else {
+  } else if (el.readyState >= 3) {
+    clearWaitingTimer()
+    clearStallTimers()
     firstFrame.value = true
     phase.value = 'playing'
     scheduleHideControls()
@@ -673,8 +496,12 @@ function playVideoNow() {
 }
 
 function togglePlayPause() {
+  if (nativeDirectOnly.value && nativePlayerAvailable) {
+    void launchNativePlayback()
+    return
+  }
   const el = videoRef.value
-  if (!el || phase.value === 'loading' || phase.value === 'error') return
+  if (!el || phase.value === 'error') return
   rateMenuOpen.value = false
   if (el.paused || el.ended) {
     if (el.ended) el.currentTime = 0
@@ -706,6 +533,13 @@ function onStageClick() {
   }
 }
 
+function toggleQualityMode() {
+  const next = qualityMode.value === 'ORIGINAL' ? 'AUTO' : 'ORIGINAL'
+  qualityMode.value = next
+  const pos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
+  void startPlaybackFlow(true, pos)
+}
+
 function applyPlaybackRate(rate: number) {
   currentRate.value = rate
   rateMenuOpen.value = false
@@ -720,13 +554,12 @@ function applyPlaybackRate(rate: number) {
 function resumeVideoFromSaved() {
   const el = videoRef.value
   if (!el || resumePromptSec.value === null) return
-  el.currentTime = resumePromptSec.value
-  currentTime.value = resumePromptSec.value
+  const target = resumePromptSec.value
   resumePromptSec.value = null
-  playVideoNow()
+  seekToTarget(target, true)
 }
 
-async function launchNativePlayback(seq = runSeq, forceProxy = false) {
+async function launchNativePlayback(seq = runSeq) {
   if (!nativePlayerAvailable || launchingNative.value || seq !== runSeq) return
   launchingNative.value = true
   const el = videoRef.value
@@ -737,25 +570,22 @@ async function launchNativePlayback(seq = runSeq, forceProxy = false) {
   }
   try {
     const versionId = props.versionId ?? props.node.currentVersionId ?? undefined
-    let url = !forceProxy ? activeStreamUrl : ''
-    let mode = activeStreamMode
-    let fallbackAllowed = activeProxyFallbackAllowed
+    let url = activeStreamUrl
     if (!url) {
       const ticket = await mobileDriveApi.streamTicket(props.node.spaceId, props.node.id, {
         versionId,
         assetType: activeAsset,
-        forceProxy,
+        forceProxy: false,
+        quality: qualityMode.value,
       })
       if (seq !== runSeq) return
       url = ticket.streamUrl
-      mode = ticket.mode
-      fallbackAllowed = Boolean(ticket.proxyFallbackAllowed)
       activeStreamUrl = url
-      activeStreamMode = mode
-      activeProxyFallbackAllowed = fallbackAllowed
+      activeAsset = ticket.assetType ?? activeAsset
     }
     const result = await openNativeVideoPlayer({
       url,
+      mimeType: resolveVideoMime(props.node.name, props.node.mimeType),
       startPosition: startPos,
       playbackRate: rate,
     })
@@ -769,21 +599,22 @@ async function launchNativePlayback(seq = runSeq, forceProxy = false) {
       void mobileDriveApi.saveProgress(props.node.spaceId, props.node.id, 'VIDEO', nextPos).catch(() => undefined)
     }
     if (result.failed) {
-      if (mode === 'DIRECT' && fallbackAllowed && !forceProxy) {
-        launchingNative.value = false
-        activeStreamUrl = ''
-        await launchNativePlayback(seq, true)
-        return
-      }
-      if (activeAsset === 'ORIGINAL') {
-        await startPlaybackFlow(true, startPos, true)
-        return
-      }
+      const detail = result.error?.trim() || '可能是当前网络或存储连接不稳定，请稍后重试'
+      failPlayback(
+        !networkStatus.online ? 'network' : 'unknown',
+        !networkStatus.online ? '当前无网络连接' : '系统播放器加载失败',
+        detail,
+      )
+      return
     }
     if (phase.value === 'playing') phase.value = 'paused'
     controlsVisible.value = true
-  } catch {
-    // Keep inline player usable if native player cannot present.
+  } catch (err: unknown) {
+    if (seq !== runSeq) return
+    const msg = err instanceof Error ? err.message : ''
+    if (nativeDirectOnly.value) {
+      failPlayback('unknown', '无法打开系统播放器', msg || '请稍后重试或下载原件观看')
+    }
   } finally {
     launchingNative.value = false
   }
@@ -804,29 +635,101 @@ function handleFullscreen() {
   }
 }
 
-// Mid-playback HTMLVideoElement event handlers
+function clearWaitingTimer() {
+  if (waitingTimer) {
+    clearTimeout(waitingTimer)
+    waitingTimer = undefined
+  }
+}
+
+function onVideoLoadedMetadata() {
+  const el = videoRef.value
+  if (!el) return
+  if (Number.isFinite(el.duration) && el.duration > 0) {
+    duration.value = el.duration
+    evaluateResumePrompt()
+  }
+  if (pendingStartPos > 0 && Number.isFinite(el.duration) && pendingStartPos < el.duration - 1) {
+    const target = pendingStartPos
+    pendingStartPos = 0
+    seekToTarget(target, true)
+    return
+  }
+  pendingStartPos = 0
+  playVideoNow()
+}
+
+function onVideoLoadedData() {
+  const el = videoRef.value
+  if (!el) return
+  if (el.videoWidth > 0 && el.videoHeight > 0) {
+    firstFrame.value = true
+  }
+  if ((phase.value === 'loading' || phase.value === 'buffering') && !el.paused && el.readyState >= 2) {
+    clearWaitingTimer()
+    clearStallTimers()
+    phase.value = 'playing'
+    scheduleHideControls()
+  }
+}
+
 function onVideoPlaying() {
-  if (phase.value === 'loading') return
+  clearWaitingTimer()
+  clearStallTimers()
   firstFrame.value = true
   phase.value = 'playing'
   scheduleHideControls()
 }
 
 function onVideoWaiting() {
-  if (phase.value === 'playing') {
+  if (phase.value === 'error' || phase.value === 'paused' || phase.value === 'ready' || scrubbing.value) return
+  const seq = runSeq
+  clearWaitingTimer()
+  const delay = firstFrame.value ? 180 : 0
+  waitingTimer = setTimeout(() => {
+    waitingTimer = undefined
+    const el = videoRef.value
+    if (seq === runSeq && el && !el.paused && el.readyState < 3 && phase.value !== 'error') {
+      phase.value = 'buffering'
+      armStallTimeout(seq, 18_000)
+    }
+  }, delay)
+}
+
+function onVideoStalled() {
+  if (phase.value === 'error' || phase.value === 'paused' || phase.value === 'ready' || scrubbing.value) return
+  if (!networkStatus.online) {
+    failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+    return
+  }
+  const el = videoRef.value
+  if (el && !el.paused && el.readyState < 3) {
     phase.value = 'buffering'
+    armStallTimeout(runSeq, 15_000)
   }
 }
 
 function onVideoCanPlay() {
-  if (phase.value === 'buffering' && videoRef.value && !videoRef.value.paused) {
+  clearWaitingTimer()
+  clearStallTimers()
+  const el = videoRef.value
+  if (!el || phase.value === 'error') return
+  if (el.videoWidth > 0 && el.videoHeight > 0) firstFrame.value = true
+  if ((phase.value === 'loading' || phase.value === 'buffering') && !el.paused && !scrubbing.value) {
+    firstFrame.value = true
     phase.value = 'playing'
     scheduleHideControls()
+  } else if (phase.value === 'loading' && el.paused && el.readyState >= 3) {
+    phase.value = 'ready'
+    controlsVisible.value = true
   }
 }
 
 function onVideoPause() {
+  clearWaitingTimer()
+  clearStallTimers()
   progressReporter.flush()
+  if (scrubbing.value) return
   if (phase.value === 'playing' || phase.value === 'buffering') {
     phase.value = 'paused'
     controlsVisible.value = true
@@ -835,18 +738,65 @@ function onVideoPause() {
 }
 
 function onVideoEnded() {
+  clearWaitingTimer()
+  clearStallTimers()
   progressReporter.flush()
   phase.value = 'paused'
   controlsVisible.value = true
   if (controlsHideTimer) clearTimeout(controlsHideTimer)
 }
 
+function onVideoSeeking() {
+  if (phase.value !== 'error' && !scrubbing.value) {
+    phase.value = 'buffering'
+    armStallTimeout(runSeq, 18_000)
+  }
+}
+
+function onVideoSeeked() {
+  if (seekUnlockTimer) {
+    clearTimeout(seekUnlockTimer)
+    seekUnlockTimer = undefined
+  }
+  seekLocked = false
+  const el = videoRef.value
+  if (!el) return
+  if (Number.isFinite(el.currentTime)) {
+    currentTime.value = el.currentTime
+    lastProgressTime = el.currentTime
+  }
+  updateBuffered(el)
+  if (wasPlayingBeforeScrub) {
+    wasPlayingBeforeScrub = false
+    playVideoNow()
+  } else if (phase.value === 'buffering') {
+    if (el.paused) {
+      clearStallTimers()
+      phase.value = 'paused'
+    } else if (el.readyState >= 3) {
+      clearStallTimers()
+      firstFrame.value = true
+      phase.value = 'playing'
+      scheduleHideControls()
+    }
+  }
+}
+
 function onVideoTimeUpdate() {
   const el = videoRef.value
-  if (!el || scrubbing.value) return
+  if (!el || scrubbing.value || seekLocked || el.seeking) return
   const sec = Number(el.currentTime)
   if (Number.isFinite(sec)) {
+    const advanced = sec > lastProgressTime + 0.01 || (lastProgressTime === 0 && sec > 0)
     currentTime.value = sec
+    if (advanced) lastProgressTime = sec
+    if (advanced && (phase.value === 'buffering' || phase.value === 'loading') && !el.paused) {
+      clearWaitingTimer()
+      clearStallTimers()
+      firstFrame.value = true
+      phase.value = 'playing'
+      scheduleHideControls()
+    }
     if (sec >= 1) progressReporter.report(sec)
   }
   if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -856,7 +806,15 @@ function onVideoTimeUpdate() {
 }
 
 function onVideoProgress() {
-  if (videoRef.value) updateBuffered(videoRef.value)
+  const el = videoRef.value
+  if (!el) return
+  updateBuffered(el)
+  if (bufferedEnd.value > lastBufferedEdge + 0.5) {
+    lastBufferedEdge = bufferedEnd.value
+    if (phase.value === 'loading' || phase.value === 'buffering') {
+      armStallTimeout(runSeq, 20_000)
+    }
+  }
 }
 
 function updateBuffered(el: HTMLVideoElement) {
@@ -871,46 +829,34 @@ function updateBuffered(el: HTMLVideoElement) {
   bufferedEnd.value = el.buffered.end(el.buffered.length - 1)
 }
 
-async function recoverMidPlaybackError() {
-  if (phase.value === 'loading' || phase.value === 'error' || phase.value === 'idle') return
-  const seq = runSeq
-  const resumePos = videoRef.value ? Number(videoRef.value.currentTime || 0) : currentTime.value
-  const mediaErrCode = videoRef.value?.error?.code
-  if (midPlaybackRecovered) {
-    teardownVideo()
-    phase.value = 'error'
-    return
-  }
-  midPlaybackRecovered = true
-  phase.value = 'buffering'
-
-  let outcome: 'playing' | 'ready' | 'failed' = 'failed'
-  if (activeAsset === 'ORIGINAL' && mediaErrCode !== 3 && mediaErrCode !== 4) {
-    outcome = await tryAssetStream('ORIGINAL', seq, resumePos, activeStreamMode === 'DIRECT' && activeProxyFallbackAllowed)
-  }
-  if (seq !== runSeq) return
-  if (outcome === 'failed') {
-    const compatAsset = await waitForCompatibleAsset(seq, false)
-    if (seq !== runSeq) return
-    if (compatAsset) outcome = await tryAssetStream(compatAsset, seq, resumePos, false)
-  }
-  if (seq !== runSeq) return
-  if (outcome === 'playing' || outcome === 'ready') {
-    firstFrame.value = true
-    phase.value = outcome
-    if (outcome === 'playing') scheduleHideControls()
-  } else {
-    teardownVideo()
-    phase.value = 'error'
-  }
-}
-
 function onVideoError() {
-  if (phase.value === 'loading') return
-  void recoverMidPlaybackError()
+  const el = videoRef.value
+  if (!el?.error) return
+  failPlaybackFromMediaError(el.error.code)
 }
 
-// Progress bar touch/pointer scrubbing
+function seekToTarget(target: number, resumeAfterSeek: boolean) {
+  const el = videoRef.value
+  if (!el || !Number.isFinite(target)) return
+  const clamped = duration.value > 0 ? Math.min(duration.value, Math.max(0, target)) : Math.max(0, target)
+  seekLocked = true
+  wasPlayingBeforeScrub = resumeAfterSeek
+  currentTime.value = clamped
+  if (seekUnlockTimer) clearTimeout(seekUnlockTimer)
+  seekUnlockTimer = setTimeout(() => {
+    seekUnlockTimer = undefined
+    seekLocked = false
+  }, 4000)
+  try {
+    el.currentTime = clamped
+  } catch {
+    seekLocked = false
+  }
+}
+
+// Progress bar pointer scrubbing: pause immediately on drag so audio interrupts cleanly,
+// capture pointer so dragging outside the track still commits on release,
+// and hold seek lock until `seeked` completes so `timeupdate` never snaps back.
 function seekRatioFromClientX(clientX: number): number {
   const track = scrubTrackRef.value
   if (!track) return 0
@@ -919,29 +865,32 @@ function seekRatioFromClientX(clientX: number): number {
   return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
 }
 
-function onScrubStart(e: TouchEvent | MouseEvent) {
+function onScrubPointerDown(e: PointerEvent) {
   if (duration.value <= 0) return
+  const track = scrubTrackRef.value
+  if (track && typeof track.setPointerCapture === 'function') {
+    try { track.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+  }
+  const el = videoRef.value
+  wasPlayingBeforeScrub = Boolean(el && !el.paused && !el.ended)
+  if (el && !el.paused) {
+    try { el.pause() } catch { /* ignore */ }
+  }
   scrubbing.value = true
   if (controlsHideTimer) clearTimeout(controlsHideTimer)
-  const clientX = 'touches' in e ? e.touches[0]!.clientX : e.clientX
-  scrubPreviewTime.value = seekRatioFromClientX(clientX) * duration.value
+  scrubPreviewTime.value = seekRatioFromClientX(e.clientX) * duration.value
 }
 
-function onScrubMove(e: TouchEvent | MouseEvent) {
+function onScrubPointerMove(e: PointerEvent) {
   if (!scrubbing.value || duration.value <= 0) return
-  if ('touches' in e && e.cancelable) e.preventDefault()
-  const clientX = 'touches' in e ? e.touches[0]!.clientX : e.clientX
-  scrubPreviewTime.value = seekRatioFromClientX(clientX) * duration.value
+  scrubPreviewTime.value = seekRatioFromClientX(e.clientX) * duration.value
 }
 
-function onScrubEnd() {
+function onScrubPointerUp() {
   if (!scrubbing.value) return
   scrubbing.value = false
   const target = scrubPreviewTime.value
-  currentTime.value = target
-  if (videoRef.value && Number.isFinite(target)) {
-    try { videoRef.value.currentTime = target } catch { /* ignore */ }
-  }
+  seekToTarget(target, wasPlayingBeforeScrub)
   scheduleHideControls()
 }
 
@@ -1002,6 +951,8 @@ defineExpose({ canPage, cancelPagingGesture })
 watch(
   () => [props.node.spaceId, props.node.id, props.versionId ?? props.node.currentVersionId ?? props.node.revision, props.node.hidden, props.privateMode] as const,
   () => {
+    qualityMode.value = 'AUTO'
+    hasPreviewVariant.value = false
     void ensurePoster()
     if (props.active) {
       void startPlaybackFlow(false)
@@ -1027,6 +978,26 @@ watch(
   },
 )
 
+watch(
+  () => networkStatus.online,
+  (online) => {
+    if (offlineTimer) {
+      clearTimeout(offlineTimer)
+      offlineTimer = undefined
+    }
+    if (!props.active) return
+    if (!online && (phase.value === 'loading' || phase.value === 'buffering')) {
+      const seq = runSeq
+      offlineTimer = setTimeout(() => {
+        offlineTimer = undefined
+        if (seq === runSeq && !networkStatus.online && (phase.value === 'loading' || phase.value === 'buffering')) {
+          failPlayback('network', '当前无网络连接', '网络连接已断开，请检查网络后重试')
+        }
+      }, 2000)
+    }
+  },
+)
+
 onBeforeUnmount(() => {
   runSeq += 1
   posterSeq += 1
@@ -1044,27 +1015,27 @@ onBeforeUnmount(() => {
   >
     <!-- 内部画布：位于顶部/底部栏安全区域内，确保封面与视频画面像素级对齐 -->
     <div class="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
-      <!-- 封面图：邻页预展与起播首帧解码前无缝承接，彻底避免黑屏闪烁 -->
+      <!-- 封面图：与视频共享完全一致的全画幅容器尺寸，首帧出现前无缝承接 -->
       <img
         v-if="posterUrl"
         :src="posterUrl"
         alt=""
         aria-hidden="true"
         draggable="false"
-        class="viewer-video-poster pointer-events-none absolute inset-0 z-[1] h-full w-full object-contain transition-opacity duration-150"
-        :class="firstFrame ? 'opacity-0' : 'opacity-100'"
+        class="viewer-video-poster pointer-events-none absolute inset-0 h-full w-full !max-h-none !p-0 object-contain transition-opacity duration-150"
+        :class="firstFrame ? 'z-[1] opacity-0' : 'z-[3] opacity-100'"
       />
 
       <!-- 非当前页（邻页滑动预览）仅显示轻量化封面 + 播放图标，绝不创建多余视频流 -->
       <span
         v-if="!active"
-        class="pointer-events-none relative z-[2] inline-flex h-14 w-14 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm"
+        class="pointer-events-none relative z-[4] inline-flex h-14 w-14 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm"
         aria-hidden="true"
       >
         <Play :size="26" class="translate-x-0.5 fill-white" />
       </span>
 
-      <!-- 原生 HTML5 视频画面 -->
+      <!-- 原生 HTML5 视频画面：preload="auto" 立即拉取首帧，消除串行二次等待 -->
       <video
         v-if="active && videoMounted"
         ref="videoRef"
@@ -1073,13 +1044,19 @@ onBeforeUnmount(() => {
         preload="auto"
         disablepictureinpicture
         controlslist="nodownload noplaybackrate noremoteplayback"
-        class="viewer-video-element relative z-[2] h-full w-full object-contain transition-opacity duration-150"
+        class="viewer-video-element absolute inset-0 z-[2] h-full w-full object-contain transition-opacity duration-150"
         :class="firstFrame ? 'opacity-100' : 'opacity-0'"
+        @loadedmetadata="onVideoLoadedMetadata"
+        @loadeddata="onVideoLoadedData"
         @playing="onVideoPlaying"
         @waiting="onVideoWaiting"
+        @stalled="onVideoStalled"
         @canplay="onVideoCanPlay"
+        @canplaythrough="onVideoCanPlay"
         @pause="onVideoPause"
         @ended="onVideoEnded"
+        @seeking="onVideoSeeking"
+        @seeked="onVideoSeeked"
         @timeupdate="onVideoTimeUpdate"
         @progress="onVideoProgress"
         @error="onVideoError"
@@ -1088,52 +1065,112 @@ onBeforeUnmount(() => {
       <!-- 蜂窝流量提醒 -->
       <div
         v-if="active && needsCellularConfirm"
-        class="relative z-20 mx-6 rounded-2xl border border-white/15 bg-black/75 p-5 text-center max-w-xs space-y-3 backdrop-blur"
-        @click.stop
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
-        <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
-          <WifiOff :size="20" />
-        </div>
-        <p class="text-sm font-semibold">当前处于移动网络</p>
-        <p class="text-xs text-white/75">
-          该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
-        </p>
-        <div class="flex gap-2 pt-1">
-          <IosButton block size="small" round type="primary" @click="startPlaybackFlow(true)">继续播放</IosButton>
+        <div
+          class="pointer-events-auto w-full max-w-[300px] max-h-full overflow-y-auto rounded-[24px] border border-white/12 bg-[#161922]/85 p-5 text-center space-y-3 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-xl"
+          @click.stop
+        >
+          <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-400/15 text-amber-300">
+            <WifiOff :size="20" />
+          </div>
+          <div class="space-y-1">
+            <p class="text-[15px] font-semibold text-white">当前处于移动网络</p>
+            <p class="text-xs leading-relaxed text-white/70">
+              该视频大小为 {{ formatBytes(props.node.size) }}，继续播放将消耗移动流量。
+            </p>
+          </div>
+          <div class="pt-1">
+            <IosButton block size="small" round type="primary" @click="startPlaybackFlow(true)">继续播放</IosButton>
+          </div>
         </div>
       </div>
 
-      <!-- 唯一统一的加载/缓冲动效 -->
+      <!-- 纯图标加载态（无文字提示，未可播时始终展示，真实播放后立即消失） -->
       <div
         v-else-if="showSingleSpinner"
         class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
       >
-        <span class="inline-flex h-12 w-12 items-center justify-center rounded-full bg-black/50 backdrop-blur-sm">
-          <Loader2 :size="26" class="animate-spin text-white/90" role="status" aria-label="正在加载视频" />
-        </span>
+        <div
+          class="inline-flex h-14 w-14 items-center justify-center rounded-full border border-white/12 bg-[#161922]/65 text-white shadow-[0_12px_32px_rgba(0,0,0,0.35)] backdrop-blur-xl"
+          role="status"
+          aria-label="加载中"
+        >
+          <k-preloader class="!h-6 !w-6 !text-white" />
+        </div>
       </div>
 
-      <!-- 极简不可播重试卡片（仅在全部播放路径失败时出现） -->
+      <!-- 加载失败反馈卡片（与深色磨砂主题一致，区分网络/格式/其他原因） -->
       <div
         v-else-if="active && phase === 'error'"
-        class="relative z-20 mx-6 rounded-2xl border border-white/15 bg-black/70 p-5 text-center max-w-xs space-y-3 backdrop-blur"
-        @click.stop
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6"
       >
-        <p class="text-sm font-medium text-white/90">暂时无法播放</p>
-        <IosButton
-          block
-          size="small"
-          round
-          plain
-          type="primary"
-          :loading="retrying"
-          @click="handleRetryPlayback"
+        <div
+          class="pointer-events-auto w-full max-w-[300px] max-h-full overflow-y-auto rounded-[24px] border border-white/12 bg-[#161922]/85 p-5 text-center space-y-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur-xl"
+          role="alert"
+          @click.stop
         >
-          <span class="inline-flex items-center gap-1">
-            <RefreshCw :size="13" />
-            <span>重试</span>
-          </span>
-        </IosButton>
+          <div
+            class="mx-auto flex h-11 w-11 items-center justify-center rounded-full"
+            :class="
+              errorKind === 'network'
+                ? 'bg-amber-400/15 text-amber-300'
+                : errorKind === 'format'
+                  ? 'bg-sky-400/15 text-sky-300'
+                  : 'bg-rose-400/15 text-rose-300'
+            "
+          >
+            <WifiOff v-if="errorKind === 'network'" :size="20" />
+            <Film v-else-if="errorKind === 'format'" :size="20" />
+            <AlertCircle v-else :size="20" />
+          </div>
+          <div class="space-y-1">
+            <p class="text-[15px] font-semibold text-white">{{ errorTitle || '暂时无法播放' }}</p>
+            <p v-if="playbackError" class="text-xs leading-relaxed text-white/70 break-words">{{ playbackError }}</p>
+          </div>
+          <div class="space-y-2 pt-0.5">
+            <IosButton
+              v-if="errorKind === 'format' && nativePlayerAvailable"
+              block
+              size="small"
+              round
+              type="primary"
+              :loading="launchingNative"
+              @click="launchNativePlayback()"
+            >
+              系统播放器播放
+            </IosButton>
+            <IosButton
+              block
+              size="small"
+              round
+              :plain="errorKind === 'format' && nativePlayerAvailable"
+              type="primary"
+              :loading="retrying"
+              @click="handleRetryPlayback"
+            >
+              <span class="inline-flex items-center gap-1.5">
+                <RefreshCw :size="14" />
+                <span>重新加载</span>
+              </span>
+            </IosButton>
+            <IosButton
+              v-if="errorKind !== 'format' && nativePlayerAvailable && networkStatus.online"
+              block
+              size="small"
+              round
+              plain
+              type="primary"
+              :loading="launchingNative"
+              @click="launchNativePlayback()"
+            >
+              系统播放器播放
+            </IosButton>
+            <IosButton block variant="ghost" size="small" :disabled="retrying" class="!text-white/75" @click="emit('download')">
+              下载原件
+            </IosButton>
+          </div>
+        </div>
       </div>
 
       <!-- 中央播放/暂停键（仅在视频已就绪可播或已暂停/展示控件时出现，加载中绝不出现） -->
@@ -1188,86 +1225,92 @@ onBeforeUnmount(() => {
         class="viewer-video-bar absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 px-3 py-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent"
         @click.stop
       >
-      <button
-        type="button"
-        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15"
-        :aria-label="phase === 'playing' ? '暂停' : '播放'"
-        @click="togglePlayPause"
-      >
-        <Pause v-if="phase === 'playing'" :size="20" class="fill-white" />
-        <Play v-else :size="20" class="translate-x-0.5 fill-white" />
-      </button>
-
-      <span class="shrink-0 text-[11px] font-medium text-white/85 tabular-nums w-10 text-right">
-        {{ formatMediaTime(displayedTime) }}
-      </span>
-
-      <div
-        ref="scrubTrackRef"
-        data-media-no-swipe
-        class="relative flex h-10 flex-1 items-center touch-none cursor-pointer"
-        @touchstart.stop="onScrubStart"
-        @touchmove.stop="onScrubMove"
-        @touchend.stop="onScrubEnd"
-        @touchcancel.stop="onScrubEnd"
-        @mousedown.stop="onScrubStart"
-        @mousemove.stop="onScrubMove"
-        @mouseup.stop="onScrubEnd"
-      >
-        <div class="relative h-1 w-full overflow-hidden rounded-full bg-white/25">
-          <div class="absolute inset-y-0 left-0 bg-white/40" :style="{ width: `${bufferedPercent}%` }" />
-          <div class="absolute inset-y-0 left-0 bg-white" :style="{ width: `${progressPercent}%` }" />
-        </div>
-        <span
-          class="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
-          :style="{ left: `${progressPercent}%` }"
-        />
-      </div>
-
-      <span class="shrink-0 text-[11px] font-medium text-white/70 tabular-nums w-10">
-        {{ formatMediaTime(duration) }}
-      </span>
-
-      <div class="relative shrink-0">
         <button
           type="button"
-          class="inline-flex h-9 min-w-11 items-center justify-center rounded-full bg-white/10 px-2.5 text-xs font-medium text-white tabular-nums active:bg-white/20"
-          aria-label="切换播放倍速"
-          :aria-expanded="rateMenuOpen"
-          @click="rateMenuOpen = !rateMenuOpen"
+          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15"
+          :aria-label="phase === 'playing' ? '暂停' : '播放'"
+          @click="togglePlayPause"
         >
-          {{ currentRate }}x
+          <Pause v-if="phase === 'playing'" :size="20" class="fill-white" />
+          <Play v-else :size="20" class="translate-x-0.5 fill-white" />
         </button>
 
-        <Transition name="m-slide-up">
-          <div
-            v-if="rateMenuOpen"
-            class="viewer-rate-menu flex flex-col rounded-2xl bg-black/90 p-1.5 text-sm text-white shadow-lg backdrop-blur border border-white/10"
-          >
-            <button
-              v-for="r in VIDEO_RATES"
-              :key="r"
-              type="button"
-              class="min-h-10 min-w-16 rounded-xl px-4 py-1.5 text-center tabular-nums"
-              :class="currentRate === r ? 'bg-primary text-primary-foreground font-semibold' : 'active:bg-white/15'"
-              :aria-pressed="currentRate === r"
-              @click="applyPlaybackRate(r)"
-            >
-              {{ r }}x
-            </button>
-          </div>
-        </Transition>
-      </div>
+        <span class="shrink-0 text-[11px] font-medium text-white/85 tabular-nums w-10 text-right">
+          {{ formatMediaTime(displayedTime) }}
+        </span>
 
-      <button
-        type="button"
-        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15"
-        aria-label="全屏播放"
-        @click="handleFullscreen"
-      >
-        <Maximize2 :size="19" />
-      </button>
-    </div>
+        <div
+          ref="scrubTrackRef"
+          data-media-no-swipe
+          class="relative flex h-10 flex-1 items-center touch-none cursor-pointer"
+          @pointerdown.stop="onScrubPointerDown"
+          @pointermove.stop="onScrubPointerMove"
+          @pointerup.stop="onScrubPointerUp"
+          @pointercancel.stop="onScrubPointerUp"
+        >
+          <div class="relative h-1 w-full overflow-hidden rounded-full bg-white/25">
+            <div class="absolute inset-y-0 left-0 bg-white/40" :style="{ width: `${bufferedPercent}%` }" />
+            <div class="absolute inset-y-0 left-0 bg-white" :style="{ width: `${progressPercent}%` }" />
+          </div>
+          <span
+            class="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
+            :style="{ left: `${progressPercent}%` }"
+          />
+        </div>
+
+        <span class="shrink-0 text-[11px] font-medium text-white/70 tabular-nums w-10">
+          {{ formatMediaTime(duration) }}
+        </span>
+
+        <button
+          v-if="hasPreviewVariant || qualityMode === 'ORIGINAL'"
+          type="button"
+          class="inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-white/10 px-2.5 text-xs font-medium text-white active:bg-white/20"
+          @click="toggleQualityMode"
+        >
+          {{ qualityMode === 'ORIGINAL' ? '原画' : '流畅' }}
+        </button>
+
+        <div class="relative shrink-0">
+          <button
+            type="button"
+            class="inline-flex h-9 min-w-11 items-center justify-center rounded-full bg-white/10 px-2.5 text-xs font-medium text-white tabular-nums active:bg-white/20"
+            aria-label="切换播放倍速"
+            :aria-expanded="rateMenuOpen"
+            @click="rateMenuOpen = !rateMenuOpen"
+          >
+            {{ currentRate }}x
+          </button>
+
+          <Transition name="m-slide-up">
+            <div
+              v-if="rateMenuOpen"
+              class="viewer-rate-menu flex flex-col rounded-2xl bg-black/90 p-1.5 text-sm text-white shadow-lg backdrop-blur border border-white/10"
+            >
+              <button
+                v-for="r in VIDEO_RATES"
+                :key="r"
+                type="button"
+                class="min-h-10 min-w-16 rounded-xl px-4 py-1.5 text-center tabular-nums"
+                :class="currentRate === r ? 'bg-primary text-primary-foreground font-semibold' : 'active:bg-white/15'"
+                :aria-pressed="currentRate === r"
+                @click="applyPlaybackRate(r)"
+              >
+                {{ r }}x
+              </button>
+            </div>
+          </Transition>
+        </div>
+
+        <button
+          type="button"
+          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15"
+          aria-label="全屏播放"
+          @click="handleFullscreen"
+        >
+          <Maximize2 :size="19" />
+        </button>
+      </div>
     </div>
   </div>
 </template>

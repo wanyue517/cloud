@@ -49,14 +49,21 @@ with sync_playwright() as p:
     page = context.new_page()
     page.goto(BASE + '/private')
     for attempt in range(2):
-        page.get_by_placeholder('请输入账号登录密码', exact=True).fill('Vault#2026')
-        page.get_by_role('button', name='验证并进入', exact=True).click()
+        if attempt == 0:
+            page.get_by_placeholder('请输入账号登录密码', exact=True).fill('Vault#2026')
+            page.get_by_role('button', name='验证并进入', exact=True).click()
+        else:
+            locked = page.get_by_role('dialog', name='私密会话已锁定')
+            locked.get_by_label('登录密码', exact=True).fill('Vault#2026')
+            locked.get_by_role('button', name='验证并解锁', exact=True).click()
+            expect(locked).not_to_be_visible()
         page.get_by_role('button', name='测试私密空间 点击进入浏览与上传').click()
         expect(page.get_by_role('button', name='私密子目录', exact=False)).to_be_visible()
         assert node_tokens[-1] == f'mobile-fresh-{attempt + 1}'
         if attempt == 0:
             valid_token = 'expired'
             page.get_by_role('button', name='私密子目录', exact=False).click()
-            expect(page.get_by_role('heading', name='解锁私密保险箱')).to_be_visible()
+            expect(page.get_by_role('dialog', name='私密会话已锁定')).to_be_visible()
+            expect(page.get_by_role('button', name='私密子目录', exact=False)).not_to_be_visible()
     print('Mobile private space re-unlocks after idle expiry and requests carry the fresh credential')
     browser.close()

@@ -93,6 +93,9 @@ onBeforeUnmount(() => {
 
 function openNode(node: DriveNode) {
   if (node.nodeType === 'FOLDER') {
+    if (!ancestors.value.some(item => item.id === node.id)) {
+      ancestors.value = [...ancestors.value, node]
+    }
     void verifyAccessAndLoad(node.id)
   } else {
     previewNode.value = node
@@ -101,6 +104,8 @@ function openNode(node: DriveNode) {
 
 function jumpBreadcrumb(folderId: string) {
   if (!shareItem.value) return
+  const idx = ancestors.value.findIndex(item => item.id === folderId)
+  if (idx >= 0) ancestors.value = ancestors.value.slice(0, idx + 1)
   void verifyAccessAndLoad(folderId)
 }
 
@@ -117,13 +122,14 @@ async function onRefresh() {
     back-to="/shared"
   >
     <div class="flex-1 min-h-0 flex flex-col">
-      <!-- 严格截断在授权根的面包屑 -->
+      <!-- 严格截断在授权根的面包屑（固定高度占位 + 增删项平滑划入划出） -->
       <nav
-        v-if="shareItem"
         aria-label="共享目录路径"
-        class="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-card/70 px-3.5 py-2 text-xs text-muted-foreground no-scrollbar"
+        class="flex h-11 min-h-11 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-card/70 px-3.5 text-xs text-muted-foreground no-scrollbar"
+        :class="{ invisible: !shareItem }"
       >
         <button
+          v-if="shareItem"
           type="button"
           class="shrink-0 rounded px-1.5 py-0.5 active:bg-accent"
           :class="safeBreadcrumbs.length <= 1 ? 'font-semibold text-foreground' : ''"
@@ -131,24 +137,26 @@ async function onRefresh() {
         >
           {{ shareItem.nodeName }}
         </button>
-        <template v-for="(anc, idx) in safeBreadcrumbs.slice(1)" :key="anc.id">
-          <ChevronRight :size="12" class="shrink-0 opacity-60" />
-          <button
-            type="button"
-            class="shrink-0 max-w-[130px] truncate rounded px-1.5 py-0.5 active:bg-accent"
-            :class="idx === safeBreadcrumbs.length - 2 ? 'font-semibold text-foreground' : ''"
-            @click="jumpBreadcrumb(anc.id)"
-          >
-            {{ anc.name }}
-          </button>
-        </template>
+        <TransitionGroup name="m-crumb" tag="span" class="m-breadcrumb-track">
+          <span v-for="(anc, idx) in safeBreadcrumbs.slice(1)" :key="anc.id" class="m-crumb-item">
+            <ChevronRight :size="12" class="shrink-0 opacity-60" />
+            <button
+              type="button"
+              class="shrink-0 max-w-[130px] truncate rounded px-1.5 py-0.5 active:bg-accent"
+              :class="idx === safeBreadcrumbs.length - 2 ? 'font-semibold text-foreground' : ''"
+              @click="jumpBreadcrumb(anc.id)"
+            >
+              {{ anc.name }}
+            </button>
+          </span>
+        </TransitionGroup>
       </nav>
 
       <PullRefresh v-model="refreshing" @refresh="onRefresh">
-        <DirectoryLoading v-if="loading" label="正在加载文件" />
+        <DirectoryLoading v-if="loading && nodes.length === 0" label="正在加载文件" />
         <ErrorState v-else-if="error" :message="error" @retry="verifyAccessAndLoad(currentFolderId)" />
-        <EmptyState v-else-if="nodes.length === 0" title="当前共享目录为空" />
-        <div v-else class="m-record-list m-page pb-16">
+        <EmptyState v-else-if="!loading && nodes.length === 0" title="当前共享目录为空" />
+        <div v-else class="m-record-list m-page pb-16" :class="{ 'm-dir-switching': loading && !refreshing }">
           <button
             v-for="node in nodes"
             :key="node.id"

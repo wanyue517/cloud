@@ -277,9 +277,18 @@ public class S3StorageProvider implements StorageProvider {
     }
 
     public String generatePresignedGetUrl(StorageRouterService.StorageProfileMeta profile, String secret, String key, int ttl, String responseContentType) {
-        Map<String, String> extra = (responseContentType != null && !responseContentType.isBlank())
-                ? Map.of("response-content-type", responseContentType.strip())
-                : Map.of();
+        return generatePresignedGetUrl(profile, secret, key, ttl, responseContentType, null);
+    }
+
+    public String generatePresignedGetUrl(StorageRouterService.StorageProfileMeta profile, String secret, String key, int ttl,
+                                          String responseContentType, String responseContentDisposition) {
+        var extra = new java.util.LinkedHashMap<String, String>();
+        if (responseContentType != null && !responseContentType.isBlank()) {
+            extra.put("response-content-type", responseContentType.strip());
+        }
+        if (responseContentDisposition != null && !responseContentDisposition.isBlank()) {
+            extra.put("response-content-disposition", responseContentDisposition.strip());
+        }
         return presign("GET", profile.endpoint(), profile.bucket(), profile.region(), profile.accessKey(), secret, key, ttl, extra);
     }
 

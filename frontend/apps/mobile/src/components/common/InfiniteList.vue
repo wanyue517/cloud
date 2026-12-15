@@ -52,7 +52,7 @@ onMounted(() => {
       visible = entries.some((e) => e.isIntersecting)
       if (visible && armed) load()
     },
-    { rootMargin: '120px' },
+    { rootMargin: '280px' },
   )
   if (sentinel.value) observer.observe(sentinel.value)
   window.addEventListener('scroll', scroll, { passive: true, capture: true })
@@ -76,7 +76,8 @@ onDeactivated(() => {
     <slot />
     <div
       ref="sentinel"
-      class="flex h-14 items-center justify-center gap-2 text-xs text-muted-foreground"
+      class="flex items-center justify-center gap-2 text-xs text-muted-foreground"
+      :class="loading || error || (finished && finishedText) ? 'h-14' : 'h-px'"
       role="status"
       aria-live="polite"
     >

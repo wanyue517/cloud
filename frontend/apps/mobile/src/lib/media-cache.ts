@@ -18,14 +18,19 @@ const LIMIT_STORAGE_KEY = 'cloudlane:media-cache-limit-mb'
 const DEFAULT_LIMIT_MB = 256
 const MIN_LIMIT_MB = 32
 const MAX_LIMIT_MB = 4096
+const TOUCH_THROTTLE_MS = 60_000
+const PRUNE_WRITE_BATCH = 12
+const PRUNE_IDLE_DELAY_MS = 2500
 
-interface StoredMediaRecord {
+interface StoredMediaBlob {
+  key: string
+  buffer: ArrayBuffer
+  mimeType: string
+}
+
+interface StoredMediaMeta {
   key: string
   category: MediaCacheCategory
-  buffer?: ArrayBuffer
-  mimeType?: string
-  /** Legacy v1 field kept optional only for defensive size calculation during migration */
-  blob?: Blob
   bytes: number
   lastAccessed: number
 }
@@ -52,10 +57,14 @@ export function saveMediaCacheLimitMb(mb: number): number {
 
 export function createUnifiedMediaCache(options?: { dbName?: string; initialLimitMb?: number }) {
   const dbName = options?.dbName ?? 'cloudlane-media-cache-v1'
-  const storeName = 'blobs'
+  const blobStoreName = 'blobs'
+  const metaStoreName = 'meta'
   let limitMb = options?.initialLimitMb ?? loadMediaCacheLimitMb()
   let dbPromise: Promise<IDBDatabase | null> | null = null
   let pruning = false
+  let writesSincePrune = 0
+  let pruneTimer: ReturnType<typeof setTimeout> | null = null
+  const lastTouchMap = new Map<string, number>()
   const changeListeners = new Set<(category?: MediaCacheCategory) => void>()
 
   function notifyChange(category?: MediaCacheCategory) {
@@ -73,18 +82,22 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
     if (dbPromise) return dbPromise
     dbPromise = new Promise<IDBDatabase | null>((resolve) => {
       try {
-        const req = indexedDB.open(dbName, 2)
+        const req = indexedDB.open(dbName, 3)
         req.onupgradeneeded = (event) => {
           const db = req.result
-          // v1 stored raw Blob instances which iOS WKWebView can corrupt on readback.
-          // Recreate the store on v2 so cached entries use ArrayBuffer + mimeType cleanly.
-          if (event.oldVersion > 0 && event.oldVersion < 2 && db.objectStoreNames.contains(storeName)) {
-            db.deleteObjectStore(storeName)
+          // v3 splits lightweight metadata (`meta`) from binary payloads (`blobs`) so
+          // LRU pruning, stats, and access-time touches never deserialize ArrayBuffers.
+          if (event.oldVersion > 0 && event.oldVersion < 3) {
+            if (db.objectStoreNames.contains(blobStoreName)) db.deleteObjectStore(blobStoreName)
+            if (db.objectStoreNames.contains(metaStoreName)) db.deleteObjectStore(metaStoreName)
           }
-          if (!db.objectStoreNames.contains(storeName)) {
-            const store = db.createObjectStore(storeName, { keyPath: 'key' })
-            store.createIndex('by_accessed', 'lastAccessed', { unique: false })
-            store.createIndex('by_category', 'category', { unique: false })
+          if (!db.objectStoreNames.contains(blobStoreName)) {
+            db.createObjectStore(blobStoreName, { keyPath: 'key' })
+          }
+          if (!db.objectStoreNames.contains(metaStoreName)) {
+            const metaStore = db.createObjectStore(metaStoreName, { keyPath: 'key' })
+            metaStore.createIndex('by_accessed', 'lastAccessed', { unique: false })
+            metaStore.createIndex('by_category', 'category', { unique: false })
           }
         }
         req.onsuccess = () => resolve(req.result)
@@ -99,12 +112,18 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
   async function pruneToLimit(db: IDBDatabase): Promise<void> {
     if (pruning) return
     pruning = true
+    writesSincePrune = 0
+    if (pruneTimer) {
+      clearTimeout(pruneTimer)
+      pruneTimer = null
+    }
     const maxBytes = limitMb * 1024 * 1024
     try {
       await new Promise<void>((resolve) => {
-        const tx = db.transaction(storeName, 'readwrite')
-        const store = tx.objectStore(storeName)
-        const index = store.index('by_accessed')
+        const tx = db.transaction([metaStoreName, blobStoreName], 'readwrite')
+        const metaStore = tx.objectStore(metaStoreName)
+        const blobStore = tx.objectStore(blobStoreName)
+        const index = metaStore.index('by_accessed')
         const records: { key: string; bytes: number }[] = []
         let totalBytes = 0
 
@@ -112,8 +131,8 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
         cursorReq.onsuccess = () => {
           const cursor = cursorReq.result
           if (cursor) {
-            const val = cursor.value as StoredMediaRecord
-            const bytes = Math.max(0, Number(val.bytes) || val.blob?.size || 0)
+            const val = cursor.value as StoredMediaMeta
+            const bytes = Math.max(0, Number(val.bytes) || 0)
             records.push({ key: val.key, bytes })
             totalBytes += bytes
             cursor.continue()
@@ -121,7 +140,9 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
           }
           for (const rec of records) {
             if (totalBytes <= maxBytes) break
-            store.delete(rec.key)
+            metaStore.delete(rec.key)
+            blobStore.delete(rec.key)
+            lastTouchMap.delete(rec.key)
             totalBytes = Math.max(0, totalBytes - rec.bytes)
           }
         }
@@ -134,6 +155,19 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
     } finally {
       pruning = false
     }
+  }
+
+  function schedulePrune(db: IDBDatabase, category: MediaCacheCategory) {
+    writesSincePrune += 1
+    if (writesSincePrune >= PRUNE_WRITE_BATCH) {
+      void pruneToLimit(db).then(() => notifyChange(category))
+      return
+    }
+    if (pruneTimer) clearTimeout(pruneTimer)
+    pruneTimer = setTimeout(() => {
+      pruneTimer = null
+      void pruneToLimit(db).then(() => notifyChange(category))
+    }, PRUNE_IDLE_DELAY_MS)
   }
 
   return {
@@ -160,38 +194,40 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
       if (!db) return null
       const id = fullKey(category, key)
       try {
-        const record = await new Promise<StoredMediaRecord | undefined>((resolve) => {
-          const tx = db.transaction(storeName, 'readonly')
-          const req = tx.objectStore(storeName).get(id)
-          req.onsuccess = () => resolve(req.result as StoredMediaRecord | undefined)
+        const record = await new Promise<StoredMediaBlob | undefined>((resolve) => {
+          const tx = db.transaction(blobStoreName, 'readonly')
+          const req = tx.objectStore(blobStoreName).get(id)
+          req.onsuccess = () => resolve(req.result as StoredMediaBlob | undefined)
           req.onerror = () => resolve(undefined)
         })
-        if (!record) return null
-        let resultBlob: Blob | null = null
-        if (record.buffer && record.buffer.byteLength > 0) {
-          resultBlob = new Blob([record.buffer], { type: record.mimeType || 'application/octet-stream' })
-        }
-        if (!resultBlob || resultBlob.size === 0) {
-          try {
-            const delTx = db.transaction(storeName, 'readwrite')
-            delTx.objectStore(storeName).delete(id)
-          } catch {
-            // ignore cleanup failures
+        if (!record?.buffer || record.buffer.byteLength === 0) {
+          if (record) {
+            try {
+              const delTx = db.transaction([metaStoreName, blobStoreName], 'readwrite')
+              delTx.objectStore(metaStoreName).delete(id)
+              delTx.objectStore(blobStoreName).delete(id)
+            } catch {
+              // ignore cleanup failures
+            }
           }
           return null
         }
-        try {
-          const touchTx = db.transaction(storeName, 'readwrite')
-          touchTx.objectStore(storeName).put({
-            key: record.key,
-            category: record.category,
-            buffer: record.buffer,
-            mimeType: record.mimeType,
-            bytes: record.buffer!.byteLength,
-            lastAccessed: Date.now(),
-          } satisfies StoredMediaRecord)
-        } catch {
-          // ignore touch failures
+        const resultBlob = new Blob([record.buffer], { type: record.mimeType || 'application/octet-stream' })
+        const now = Date.now()
+        const prevTouch = lastTouchMap.get(id) ?? 0
+        if (now - prevTouch >= TOUCH_THROTTLE_MS) {
+          lastTouchMap.set(id, now)
+          try {
+            const touchTx = db.transaction(metaStoreName, 'readwrite')
+            touchTx.objectStore(metaStoreName).put({
+              key: id,
+              category,
+              bytes: record.buffer.byteLength,
+              lastAccessed: now,
+            } satisfies StoredMediaMeta)
+          } catch {
+            // ignore touch failures
+          }
         }
         return resultBlob
       } catch {
@@ -210,22 +246,26 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
         const buffer = await blob.arrayBuffer()
         if (!buffer || buffer.byteLength === 0 || buffer.byteLength > maxBytes) return
         const mimeType = blob.type || 'application/octet-stream'
+        const now = Date.now()
+        lastTouchMap.set(id, now)
         await new Promise<void>((resolve) => {
-          const tx = db.transaction(storeName, 'readwrite')
-          const record: StoredMediaRecord = {
+          const tx = db.transaction([blobStoreName, metaStoreName], 'readwrite')
+          tx.objectStore(blobStoreName).put({
             key: id,
-            category,
             buffer,
             mimeType,
+          } satisfies StoredMediaBlob)
+          tx.objectStore(metaStoreName).put({
+            key: id,
+            category,
             bytes: buffer.byteLength,
-            lastAccessed: Date.now(),
-          }
-          tx.objectStore(storeName).put(record)
+            lastAccessed: now,
+          } satisfies StoredMediaMeta)
           tx.oncomplete = () => resolve()
           tx.onerror = () => resolve()
           tx.onabort = () => resolve()
         })
-        void pruneToLimit(db).then(() => notifyChange(category))
+        schedulePrune(db, category)
       } catch {
         // Ignore storage quota errors gracefully
       }
@@ -235,10 +275,12 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
       const db = await openDb()
       if (!db) return
       const id = fullKey(category, key)
+      lastTouchMap.delete(id)
       try {
         await new Promise<void>((resolve) => {
-          const tx = db.transaction(storeName, 'readwrite')
-          tx.objectStore(storeName).delete(id)
+          const tx = db.transaction([metaStoreName, blobStoreName], 'readwrite')
+          tx.objectStore(metaStoreName).delete(id)
+          tx.objectStore(blobStoreName).delete(id)
           tx.oncomplete = () => resolve()
           tx.onerror = () => resolve()
           tx.onabort = () => resolve()
@@ -253,14 +295,18 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
       if (db) {
         try {
           await new Promise<void>((resolve) => {
-            const tx = db.transaction(storeName, 'readwrite')
-            const store = tx.objectStore(storeName)
-            const index = store.index('by_category')
+            const tx = db.transaction([metaStoreName, blobStoreName], 'readwrite')
+            const metaStore = tx.objectStore(metaStoreName)
+            const blobStore = tx.objectStore(blobStoreName)
+            const index = metaStore.index('by_category')
             const cursorReq = index.openKeyCursor(IDBKeyRange.only(category))
             cursorReq.onsuccess = () => {
               const cursor = cursorReq.result
               if (cursor) {
-                store.delete(cursor.primaryKey)
+                const pk = String(cursor.primaryKey)
+                metaStore.delete(pk)
+                blobStore.delete(pk)
+                lastTouchMap.delete(pk)
                 cursor.continue()
               }
             }
@@ -275,12 +321,19 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
       notifyChange(category)
     },
     async clearAll(): Promise<void> {
+      if (pruneTimer) {
+        clearTimeout(pruneTimer)
+        pruneTimer = null
+      }
+      writesSincePrune = 0
+      lastTouchMap.clear()
       const db = await openDb()
       if (db) {
         try {
           await new Promise<void>((resolve) => {
-            const tx = db.transaction(storeName, 'readwrite')
-            tx.objectStore(storeName).clear()
+            const tx = db.transaction([metaStoreName, blobStoreName], 'readwrite')
+            tx.objectStore(metaStoreName).clear()
+            tx.objectStore(blobStoreName).clear()
             tx.oncomplete = () => resolve()
             tx.onerror = () => resolve()
             tx.onabort = () => resolve()
@@ -311,13 +364,13 @@ export function createUnifiedMediaCache(options?: { dbName?: string; initialLimi
       if (!db) return stats
       try {
         await new Promise<void>((resolve) => {
-          const tx = db.transaction(storeName, 'readonly')
-          const cursorReq = tx.objectStore(storeName).openCursor()
+          const tx = db.transaction(metaStoreName, 'readonly')
+          const cursorReq = tx.objectStore(metaStoreName).openCursor()
           cursorReq.onsuccess = () => {
             const cursor = cursorReq.result
             if (!cursor) return
-            const rec = cursor.value as StoredMediaRecord
-            const bytes = Math.max(0, Number(rec.bytes) || rec.blob?.size || 0)
+            const rec = cursor.value as StoredMediaMeta
+            const bytes = Math.max(0, Number(rec.bytes) || 0)
             if (rec.category === 'thumb') {
               stats.thumbBytes += bytes
               stats.thumbCount += 1

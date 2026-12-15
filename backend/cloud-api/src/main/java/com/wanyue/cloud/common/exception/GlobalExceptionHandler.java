@@ -45,8 +45,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
     public ResponseEntity<R<Void>> tooLarge(org.springframework.web.multipart.MaxUploadSizeExceededException e, HttpServletRequest req) {
-        errorReportService.record(req, 413, 413, "上传请求过大，请使用分片上传", e);
-        return ResponseEntity.status(413).body(R.fail(413, "上传请求过大，请使用分片上传"));
+        errorReportService.record(req, 413, 413, "文件体积超出单次上传限制，请重试", e);
+        return ResponseEntity.status(413).body(R.fail(413, "文件体积超出单次上传限制，请重试"));
     }
 
     @ExceptionHandler({org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
@@ -66,8 +66,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<R<Void>> handleUnreadableRequest(HttpMessageNotReadableException e, HttpServletRequest req) {
-        errorReportService.record(req, 400, 400, "请求JSON格式错误", e);
-        return ResponseEntity.badRequest().body(R.fail(400, "请求JSON格式错误"));
+        errorReportService.record(req, 400, 400, "请求数据格式错误", e);
+        return ResponseEntity.badRequest().body(R.fail(400, "请求数据格式错误"));
     }
 
     @ExceptionHandler(BizException.class)
@@ -117,7 +117,7 @@ public class GlobalExceptionHandler {
         log.error("未捕获系统异常 traceId={}", org.slf4j.MDC.get("traceId"), e);
         errorReportService.record(req, 500, 500, e.getMessage() == null ? "服务器内部错误" : e.getMessage(), e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(R.fail(500, "服务器内部错误，请稍后重试"));
+                .body(R.fail(500, "服务开小差了，请稍后重试"));
     }
 
     private static boolean isClientAbort(Throwable ex) {

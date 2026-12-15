@@ -18,9 +18,30 @@
     <style>
       html { background: #f2f2f7; }
       .dark { background: #000; }
-      .boot-screen { min-height: 100dvh; box-sizing: border-box; padding: calc(env(safe-area-inset-top, 0px) + 28px) 24px; font: 600 24px -apple-system, BlinkMacSystemFont, sans-serif; color: #76767e; }
-      .boot-line { height: 16px; margin-top: 24px; border-radius: 12px; background: #dcdce3; }
-      .dark .boot-line { background: #2c2c2e; }
+      .boot-screen {
+        min-height: 100dvh;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: calc(env(safe-area-inset-top, 0px) + 24px) 24px calc(env(safe-area-inset-bottom, 0px) + 36px);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+        color: #1c1c1e;
+      }
+      .dark .boot-screen { color: #f2f2f7; }
+      .boot-logo {
+        width: 80px;
+        height: 80px;
+        object-fit: contain;
+        display: block;
+      }
+      .boot-title {
+        margin-top: 12px;
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
     </style>
     <script>
       try {
@@ -34,7 +55,7 @@
     <title>挽月云盘 移动端</title>
   </head>
   <body>
-    <div id="app"><div class="boot-screen" role="status" aria-label="正在加载 挽月云盘"><span>挽月云盘</span><div class="boot-line" style="width: 45%"></div><div class="boot-line"></div><div class="boot-line" style="width: 72%"></div></div></div>
+    <div id="app"><div class="boot-screen" role="status" aria-label="正在加载 挽月云盘"><img class="boot-logo" src="%BASE_URL%brand/logo-mark.png" alt="挽月云盘" /><div class="boot-title">挽月云盘</div></div></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

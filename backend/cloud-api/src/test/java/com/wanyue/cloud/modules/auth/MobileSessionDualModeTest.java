@@ -100,7 +100,19 @@ class MobileSessionDualModeTest {
         String rotatedRefresh = tree.get("data").get("refreshToken").asString();
         assertNotEquals(refresh, rotatedRefresh);
 
-        // Old refresh token cannot be reused after rotation
+        // Within the 60s mobile grace window, retrying the immediately previous refresh token succeeds
+        // (protects iOS/Android against dropped responses or native-background refresh races).
+        String graceResp = mvc.perform(post("/api/v1/auth/refresh")
+                        .header("X-Requested-With", "Cloudlane")
+                        .header("X-Client-Type", "IOS")
+                        .header("X-Refresh-Token", refresh))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String latestRefresh = new JsonMapper().readTree(graceResp).get("data").get("refreshToken").asString();
+        assertNotEquals(rotatedRefresh, latestRefresh);
+
+        // Once the grace window has elapsed (or after further rotation), the original refresh token is rejected
+        db.update("UPDATE auth_session SET last_rotated_at=DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 120 SECOND) WHERE user_id=? AND client_type='IOS'", user);
         mvc.perform(post("/api/v1/auth/refresh")
                         .header("X-Requested-With", "Cloudlane")
                         .header("X-Client-Type", "IOS")
@@ -110,7 +122,7 @@ class MobileSessionDualModeTest {
         // Session list recognizes current device via X-Refresh-Token header
         mvc.perform(get("/api/v1/auth/sessions")
                         .header("Authorization", "Bearer " + accessToken)
-                        .header("X-Refresh-Token", rotatedRefresh))
+                        .header("X-Refresh-Token", latestRefresh))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].clientType").value("IOS"))
                 .andExpect(jsonPath("$.data[0].deviceName").value("iPhone 16 Pro"))

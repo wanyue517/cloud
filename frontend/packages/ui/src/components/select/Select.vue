@@ -60,9 +60,9 @@ const normalizedOptions = computed(() =>
       data-slot="select-trigger"
       :aria-label="ariaLabel"
       :class="cn(
-        'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-sm shadow-2xs transition-colors outline-none',
+        'luminous-btn-outline flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm transition-all outline-none',
         'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
-        'disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30',
+        'disabled:cursor-not-allowed disabled:opacity-50',
         props.class,
       )"
     >
@@ -75,7 +75,7 @@ const normalizedOptions = computed(() =>
         :side-offset="4"
         :avoid-collisions="true"
         :collision-padding="12"
-        class="z-[90] flex max-h-[min(18rem,var(--reka-select-content-available-height))] min-w-[var(--reka-select-trigger-width)] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-md"
+        class="luminous-surface-l3 z-[90] flex max-h-[min(18rem,var(--reka-select-content-available-height))] min-w-[var(--reka-select-trigger-width)] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl text-popover-foreground"
       >
         <SelectViewport class="overflow-y-auto p-1">
           <SelectItem

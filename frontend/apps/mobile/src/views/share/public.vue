@@ -56,10 +56,15 @@ function toggleViewMode() {
 function loadThumb(id: string, width: number) {
   return mobileShareApi.publicShareThumbnail(token.value, id, unlockedPassword.value || undefined, width)
 }
-function thumbNode(node: Pick<PublicNode, 'id' | 'name' | 'nodeType' | 'mimeType'>) {
+function thumbNode(node: Pick<PublicNode, 'id' | 'name' | 'nodeType' | 'mimeType' | 'livePhoto'>) {
   return { ...node, spaceId: '', nodeType: node.nodeType === 'FOLDER' ? 'FOLDER' as const : 'FILE' as const }
 }
 const folderLoading = ref(false)
+const folderLoadingMore = ref(false)
+const folderPage = ref(1)
+const folderTotal = ref(0)
+const FOLDER_PAGE_SIZE = 60
+const folderHasMore = computed(() => folderNodes.value.length < folderTotal.value)
 const breadcrumbs = ref<{ id: string; name: string }[]>([])
 
 // Inline preview state
@@ -106,16 +111,36 @@ function storePassword(pwd: string) {
   }
 }
 
-async function loadFolder(parentId?: string) {
-  folderLoading.value = true
+async function loadFolder(parentId?: string, append = false) {
+  const nextPage = append ? folderPage.value + 1 : 1
+  if (append) {
+    if (folderLoadingMore.value || !folderHasMore.value) return
+    folderLoadingMore.value = true
+  } else {
+    folderLoading.value = true
+  }
   try {
-    const res = await mobileShareApi.publicShareNodes(token.value, unlockedPassword.value || undefined, parentId)
-    folderNodes.value = res.items
+    const res = await mobileShareApi.publicShareNodes(
+      token.value,
+      unlockedPassword.value || undefined,
+      parentId,
+      nextPage,
+      FOLDER_PAGE_SIZE,
+    )
+    folderNodes.value = append ? [...folderNodes.value, ...res.items] : res.items
+    folderTotal.value = typeof res.total === 'number' ? res.total : folderNodes.value.length
+    folderPage.value = typeof res.page === 'number' ? res.page : nextPage
   } catch (err) {
     showToast(normalizeErrorMessage(err, '加载分享目录失败'))
   } finally {
     folderLoading.value = false
+    folderLoadingMore.value = false
   }
+}
+
+function loadMoreFolderNodes() {
+  const currentParent = breadcrumbs.value[breadcrumbs.value.length - 1]?.id
+  void loadFolder(currentParent, true)
 }
 
 async function loadMeta() {
@@ -274,9 +299,9 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
   saving.value = true
   try {
     const saved = await mobileShareApi.savePublicShare(token.value, {
-      targetSpaceId: Number(payload.targetSpaceId),
-      targetParentId: Number(payload.targetParentId),
-      nodeId: saveTargetNodeId.value ? Number(saveTargetNodeId.value) : undefined,
+      targetSpaceId: payload.targetSpaceId,
+      targetParentId: payload.targetParentId,
+      nodeId: saveTargetNodeId.value || undefined,
       password: unlockedPassword.value || undefined,
     })
     pickerOpen.value = false
@@ -291,7 +316,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
 </script>
 
 <template>
-  <k-page class="ios-page min-h-dvh flex flex-col bg-background text-foreground">
+  <k-page class="m-shell-fixed ios-page min-h-dvh flex flex-col bg-background text-foreground">
     <!-- 极简公开页顶栏 -->
     <header class="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur px-4 py-3 safe-top flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -315,7 +340,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       </button>
     </header>
 
-    <main class="flex-1 min-h-0 flex flex-col">
+    <main class="flex-1 min-h-0 flex flex-col" data-page-scroll>
       <DirectoryLoading v-if="loading" label="正在加载分享" />
 
       <ErrorState v-else-if="error || !meta" :message="error || '分享链接已失效'" @retry="loadMeta" />
@@ -360,7 +385,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
       <div v-else-if="meta.nodeType !== 'FOLDER'" class="flex-1 flex flex-col items-center px-4 py-6">
         <div class="w-full max-w-sm rounded-3xl border border-border bg-card p-6 space-y-4 shadow-xs text-center">
           <div class="mx-auto w-40">
-            <NodeThumb :node="thumbNode({ id: meta.nodeId, name: meta.nodeName, nodeType: meta.nodeType, mimeType: meta.mimeType })" variant="grid" public-share :load-public-thumbnail="width => loadThumb(meta!.nodeId, width)" />
+            <NodeThumb :node="thumbNode({ id: meta.nodeId, name: meta.nodeName, nodeType: meta.nodeType, mimeType: meta.mimeType, livePhoto: meta.livePhoto })" variant="grid" public-share :load-public-thumbnail="width => loadThumb(meta!.nodeId, width)" />
           </div>
 
           <div class="space-y-1">
@@ -418,7 +443,7 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
           <button type="button" class="m-icon-action text-muted-foreground shrink-0" :aria-label="viewMode === 'list' ? '切换网格视图' : '切换列表视图'" @click="toggleViewMode">
             <LayoutGrid v-if="viewMode === 'list'" :size="16" /><List v-else :size="16" />
           </button>
-          <IosButton size="small" round type="primary" @click="startSaveToDrive()">
+          <IosButton v-if="meta.allowDownload" size="small" round type="primary" @click="startSaveToDrive()">
             <span class="inline-flex items-center gap-1">
               <CloudDownload :size="14" />
               <span>转存全部</span>
@@ -427,23 +452,25 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
         </div>
 
         <!-- 面包屑 -->
-        <nav class="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground no-scrollbar">
-          <template v-for="(crumb, idx) in breadcrumbs" :key="crumb.id">
-            <ChevronRight v-if="idx > 0" :size="12" class="shrink-0 opacity-60" />
-            <button
-              type="button"
-              class="shrink-0 max-w-[140px] truncate rounded px-1.5 py-0.5 active:bg-accent"
-              :class="idx === breadcrumbs.length - 1 ? 'font-semibold text-foreground' : ''"
-              @click="jumpBreadcrumb(idx)"
-            >
-              {{ crumb.name }}
-            </button>
-          </template>
+        <nav class="flex h-11 min-h-11 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border bg-muted/20 px-3.5 text-xs text-muted-foreground no-scrollbar">
+          <TransitionGroup name="m-crumb" tag="span" class="m-breadcrumb-track">
+            <span v-for="(crumb, idx) in breadcrumbs" :key="crumb.id" class="m-crumb-item">
+              <ChevronRight v-if="idx > 0" :size="12" class="shrink-0 opacity-60" />
+              <button
+                type="button"
+                class="shrink-0 max-w-[140px] truncate rounded px-1.5 py-0.5 active:bg-accent"
+                :class="idx === breadcrumbs.length - 1 ? 'font-semibold text-foreground' : ''"
+                @click="jumpBreadcrumb(idx)"
+              >
+                {{ crumb.name }}
+              </button>
+            </span>
+          </TransitionGroup>
         </nav>
 
-        <DirectoryLoading v-if="folderLoading" />
-        <EmptyState v-else-if="folderNodes.length === 0" title="当前共享目录为空" />
-        <div v-else-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3">
+        <DirectoryLoading v-if="folderLoading && folderNodes.length === 0" />
+        <EmptyState v-else-if="!folderLoading && folderNodes.length === 0" title="当前共享目录为空" />
+        <div v-else-if="viewMode === 'list'" class="ios-file-list m-record-group divide-y divide-border mx-4 mt-3" :class="{ 'm-dir-switching': folderLoading }">
           <div v-for="node in folderNodes" :key="node.id" class="file-node-row m-record-row flex items-center gap-3 select-none active:bg-accent/50" role="button" tabindex="0" :aria-label="node.name" @click="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)" @keydown.enter.self.prevent="node.nodeType === 'FOLDER' ? enterSubfolder(node) : openInlinePreview(node)">
             <NodeThumb :node="thumbNode(node)" variant="list" public-share :load-public-thumbnail="width => loadThumb(node.id, width)" />
             <div class="flex-1 min-w-0">
@@ -464,6 +491,11 @@ async function handleSaveConfirm(payload: { targetSpaceId: string; targetParentI
               <div class="min-w-0 flex-1"><p class="truncate text-xs font-medium leading-snug text-foreground" :title="node.name">{{ node.name }}</p></div>
             </div>
           </div>
+        </div>
+        <div v-if="!folderLoading && folderHasMore" class="flex justify-center px-4 pb-8 pt-3">
+          <IosButton size="small" round plain type="primary" :loading="folderLoadingMore" @click="loadMoreFolderNodes">
+            加载更多（已显示 {{ folderNodes.length }} / {{ folderTotal }}）
+          </IosButton>
         </div>
       </div>
     </main>

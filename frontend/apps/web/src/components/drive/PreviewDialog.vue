@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, X } from '@lucide/vue'
-import { Button } from '@repo/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@repo/ui/dialog'
-import { type DriveNode, type Version } from '@/api/drive'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { drive, type DriveNode, type Version } from '@/api/drive'
 import { downloadNode } from '@/lib/download-node'
 import { previewKindLabel, resolvePreviewKind } from '@/lib/preview-registry'
+import { getOrFetchPreviewBlob } from '@/lib/thumb-cache'
+import PreviewModalShell from './preview/PreviewModalShell.vue'
 import { getPreviewComponent } from './preview/registry'
 
 const props = defineProps<{
@@ -19,8 +18,6 @@ const emit = defineEmits<{
   select: [node: DriveNode]
 }>()
 
-const shellRef = ref<HTMLElement | null>(null)
-const fullscreen = ref(false)
 const downloading = ref(false)
 const shellError = ref('')
 
@@ -65,118 +62,58 @@ async function download() {
   }
 }
 
-async function toggleFullscreen() {
-  const el = shellRef.value
-  if (typeof document !== 'undefined' && document.fullscreenElement) {
-    try { await document.exitFullscreen() } catch { /* ignore */ }
-    fullscreen.value = false
-    return
-  }
-  if (el && typeof el.requestFullscreen === 'function') {
-    try {
-      await el.requestFullscreen()
-      fullscreen.value = true
-      return
-    } catch { /* fallback to CSS fullscreen */ }
-  }
-  fullscreen.value = !fullscreen.value
-}
-
-function onFullscreenChange() {
-  if (typeof document !== 'undefined') {
-    fullscreen.value = Boolean(document.fullscreenElement)
-  }
-}
-
-function onKeydown(event: KeyboardEvent) {
-  const tag = (event.target as HTMLElement | null)?.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return
-  if (event.key === 'Escape') {
-    if (fullscreen.value) {
-      event.preventDefault()
-      event.stopPropagation()
-      void toggleFullscreen()
-      return
+let preloadTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleAdjacentPreload() {
+  if (preloadTimer) clearTimeout(preloadTimer)
+  if (props.version || currentIndex.value < 0) return
+  preloadTimer = setTimeout(() => {
+    const candidates = [fileSiblings.value[currentIndex.value + 1], fileSiblings.value[currentIndex.value - 1]]
+    for (const sibling of candidates) {
+      if (!sibling || sibling.hidden || sibling.size > 16 * 1024 * 1024) continue
+      if (resolvePreviewKind(sibling.name, sibling.mimeType || '') !== 'image') continue
+      const ver = sibling.currentVersionId || ''
+      const cacheKey = `img:${sibling.id}:${ver}`
+      void getOrFetchPreviewBlob(cacheKey, () => drive.imagePreview(sibling, ver || undefined)).catch(() => {})
     }
-    emit('close')
-  } else if (event.key === 'ArrowLeft' && canPrev.value) {
-    goPrev()
-  } else if (event.key === 'ArrowRight' && canNext.value) {
-    goNext()
-  }
+  }, 250)
 }
 
-onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
-  document.addEventListener('fullscreenchange', onFullscreenChange)
-})
+watch(() => [props.node.id, props.version?.id], scheduleAdjacentPreload, { immediate: true })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown)
-  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  if (preloadTimer) clearTimeout(preloadTimer)
 })
 </script>
 
 <template>
-  <Dialog :open="true" @update:open="value => { if (!value) emit('close') }">
-    <DialogContent
-      class="preview-dialog !flex !flex-col !gap-0 !p-0 overflow-hidden"
-      :class="fullscreen ? '!h-screen !max-h-screen !w-screen !max-w-none !rounded-none' : '!h-[min(88vh,860px)] !w-[min(1200px,96vw)] !max-w-[min(1200px,96vw)]'"
-      :show-close-button="false"
-    >
-      <div ref="shellRef" class="flex h-full min-h-0 flex-1 flex-col bg-background">
-        <DialogDescription class="sr-only">文件只读预览外框，支持全屏、切换相邻文件与下载原文件。</DialogDescription>
-        <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5">
-          <div class="flex min-w-0 flex-1 items-center gap-2.5">
-            <DialogTitle class="truncate text-sm font-semibold">
-              {{ node.name }}<small v-if="version" class="ml-1.5 font-normal text-muted-foreground">· 版本 {{ version.number }}</small>
-            </DialogTitle>
-            <span class="hidden shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground sm:inline">
-              {{ previewKindLabel(kind) }}
-            </span>
-            <span class="hidden shrink-0 text-xs text-muted-foreground md:inline">{{ formatSize(size) }}</span>
-          </div>
-
-          <div class="flex shrink-0 items-center gap-1.5">
-            <template v-if="canPrev || canNext">
-              <Button variant="ghost" size="icon-sm" :disabled="!canPrev" title="上一个文件 (←)" aria-label="上一个文件" @click="goPrev">
-                <ChevronLeft :size="16" />
-              </Button>
-              <Button variant="ghost" size="icon-sm" :disabled="!canNext" title="下一个文件 (→)" aria-label="下一个文件" @click="goNext">
-                <ChevronRight :size="16" />
-              </Button>
-            </template>
-            <Button variant="ghost" size="icon-sm" :disabled="downloading" :title="downloading ? '下载中…' : '下载原文件'" :aria-label="downloading ? '下载中…' : '下载原文件'" :aria-busy="downloading" @click="download">
-              <Download :size="16" />
-            </Button>
-            <Button variant="ghost" size="icon-sm" :title="fullscreen ? '退出全屏' : '全屏预览'" :aria-label="fullscreen ? '退出全屏' : '全屏预览'" @click="toggleFullscreen">
-              <Minimize2 v-if="fullscreen" :size="16" />
-              <Maximize2 v-else :size="16" />
-            </Button>
-            <Button variant="ghost" size="icon-sm" title="关闭预览" aria-label="关闭预览" @click="emit('close')">
-              <X :size="17" />
-            </Button>
-          </div>
-        </header>
-
-        <p v-if="shellError" role="alert" class="border-b border-destructive/30 bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
-          {{ shellError }}
-        </p>
-
-        <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <component
-            :is="activeComponent"
-            :key="`${node.id}-${version?.id ?? 'cur'}`"
-            :node="node"
-            :version="version"
-            :can-prev="canPrev"
-            :can-next="canNext"
-            @prev="goPrev"
-            @next="goNext"
-            @download="download"
-          />
-        </div>
-      </div>
-    </DialogContent>
-  </Dialog>
+  <PreviewModalShell
+    :open="true"
+    :title="node.name"
+    :subtitle="version ? `· 版本 ${version.number}` : ''"
+    :kind-label="previewKindLabel(kind)"
+    :size-text="formatSize(size)"
+    :dark-canvas="kind === 'video'"
+    :floating-header="kind === 'video' || kind === 'image'"
+    :can-prev="canPrev"
+    :can-next="canNext"
+    :allow-download="true"
+    :downloading="downloading"
+    :error="shellError"
+    @close="emit('close')"
+    @prev="goPrev"
+    @next="goNext"
+    @download="download"
+  >
+    <component
+      :is="activeComponent"
+      :key="`${node.id}-${version?.id ?? 'cur'}`"
+      :node="node"
+      :version="version"
+      :can-prev="canPrev"
+      :can-next="canNext"
+      @prev="goPrev"
+      @next="goNext"
+      @download="download"
+    />
+  </PreviewModalShell>
 </template>

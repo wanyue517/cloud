@@ -10,8 +10,15 @@ import java.util.*;
 
 @Service
 public class MediaTimelineService {
-    private static final Set<String> IMAGE_EXTS = Set.of("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif");
-    private static final Set<String> VIDEO_EXTS = Set.of("mp4", "mov", "mkv", "webm", "avi", "m4v", "3gp");
+    private static final Set<String> IMAGE_EXTS = Set.of(
+            "jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "avif",
+            "heic", "heif", "hif", "heics",
+            "dng", "raw", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
+            "tif", "tiff", "jp2"
+    );
+    private static final Set<String> VIDEO_EXTS = Set.of(
+            "mp4", "mov", "qt", "mkv", "webm", "avi", "m4v", "3gp", "3g2", "mts", "m2ts", "flv", "wmv", "ogv"
+    );
 
     private final JdbcTemplate db;
     public MediaTimelineService(JdbcTemplate db, DriveService drive) {
@@ -65,13 +72,19 @@ public class MediaTimelineService {
 
     /**
      * 云端相册时光轴分页查询：
-     * - 按拍摄时间（EXIF taken_at 优先，兜底节点创建时间）倒序排列
+     * - sortBy=TAKEN（默认）：按原相册时间 / EXIF 拍摄时间 / 原相册修改时间 / 上传时间 倒序排列
+     * - sortBy=UPLOADED：按云端上传时间倒序排列
      * - 严格排除 PRIVATE 私密空间、隐藏文件（hidden=TRUE）、回收站文件及无权/失权共享项
      */
     public TimelinePage listTimeline(long user, Long spaceId, String mediaTypeFilter, int page, int pageSize) {
+        return listTimeline(user, spaceId, mediaTypeFilter, page, pageSize, "TAKEN");
+    }
+
+    public TimelinePage listTimeline(long user, Long spaceId, String mediaTypeFilter, int page, int pageSize, String sortBy) {
         int safePage = Math.max(1, page);
         int safeSize = Math.max(1, Math.min(200, pageSize));
         String typeFilter = mediaTypeFilter == null ? "ALL" : mediaTypeFilter.strip().toUpperCase(Locale.ROOT);
+        boolean byUpload = "UPLOADED".equalsIgnoreCase(sortBy == null ? "" : sortBy.strip());
 
         // Space-level visibility is equivalent to resolveSpaceRole for ordinary
         // personal/shared spaces; explicitly exclude hidden ancestors even when vault is unlocked.
@@ -85,8 +98,8 @@ public class MediaTimelineService {
         List<Object> args = new ArrayList<>(List.of(user,user));
         if (spaceId != null && spaceId > 0) { from += "AND n.space_id=? "; args.add(spaceId); }
         String detected = "COALESCE(m.media_type,CASE WHEN v.mime_type LIKE 'image/%' THEN 'IMAGE' WHEN v.mime_type LIKE 'video/%' THEN 'VIDEO' "
-                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','png','webp','gif','bmp','heic','heif','avif') THEN 'IMAGE' "
-                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('mp4','mov','mkv','webm','avi','m4v','3gp') THEN 'VIDEO' END)";
+                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('jpg','jpeg','jpe','png','webp','gif','bmp','heic','heif','hif','heics','avif','dng','raw','cr2','cr3','nef','arw','orf','rw2','raf','tif','tiff','jp2') THEN 'IMAGE' "
+                + "WHEN n.name LIKE '%.%' AND LOWER(SUBSTRING_INDEX(n.name,'.',-1)) IN ('mp4','mov','qt','mkv','webm','avi','m4v','3gp','3g2','mts','m2ts','flv','wmv','ogv') THEN 'VIDEO' END)";
         String image = detected + "='IMAGE'";
         String video = detected + "='VIDEO'";
         from += "AND " + ("IMAGE".equals(typeFilter) ? image : "VIDEO".equals(typeFilter) ? video : "(" + image + " OR " + video + ")") + " ";
@@ -94,11 +107,15 @@ public class MediaTimelineService {
         long offset = (long)(safePage - 1) * safeSize;
         // Native source belongs to the requesting account only. Other members see file-derived metadata.
         String sourceJoin = "LEFT JOIN media_asset_source src ON src.id=(SELECT ms.id FROM media_asset_source ms WHERE ms.version_id=v.id AND ms.user_id=? ORDER BY ms.updated_at DESC, ms.id DESC LIMIT 1) ";
+        String timeCols = byUpload
+                ? "n.created_at sort_time, NULL local_time, 'UPLOAD' time_source, NULL timezone_offset,"
+                : "COALESCE(src.taken_at,m.taken_at,src.modified_at,n.created_at) sort_time, "
+                        + "CASE WHEN src.taken_at IS NULL AND m.taken_at IS NOT NULL THEN m.taken_local ELSE NULL END local_time,"
+                        + "CASE WHEN src.taken_at IS NOT NULL THEN 'NATIVE' WHEN m.taken_at IS NOT NULL THEN COALESCE(m.time_source,'LEGACY') WHEN src.modified_at IS NOT NULL THEN 'NATIVE' ELSE 'UPLOAD' END time_source,"
+                        + "CASE WHEN src.taken_at IS NULL AND m.taken_at IS NOT NULL THEN m.timezone_offset ELSE NULL END timezone_offset,";
         String select = "SELECT n.id,n.space_id,s.name space_name,n.parent_id,n.name,n.current_version_id,n.revision,b.size_bytes,v.mime_type,"
-                + "COALESCE(src.taken_at,m.taken_at,n.created_at) sort_time, "
-                + "CASE WHEN src.taken_at IS NULL THEN m.taken_local ELSE NULL END local_time,"
-                + "CASE WHEN src.taken_at IS NOT NULL THEN 'NATIVE' WHEN m.taken_at IS NOT NULL THEN COALESCE(m.time_source,'LEGACY') ELSE 'UPLOAD' END time_source,"
-                + "CASE WHEN src.taken_at IS NULL THEN m.timezone_offset ELSE NULL END timezone_offset,n.created_at uploaded_at,"
+                + timeCols
+                + "n.created_at uploaded_at,"
                 + "COALESCE(src.width,m.width) width,COALESCE(src.height,m.height) height,"
                 + "COALESCE(FLOOR(src.duration_ms/1000),m.duration_seconds) duration_seconds,m.media_type,"
                 + "(EXISTS (SELECT 1 FROM live_photo_pair lp WHERE lp.photo_version_id=v.id) "

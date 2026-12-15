@@ -26,7 +26,8 @@ public class HlsMediaController {
 
     @RequestMapping(value = "/hls", method = {RequestMethod.GET, RequestMethod.HEAD})
     public ResponseEntity<?> hls(@RequestParam String ticket, @RequestParam String file,
-            @RequestHeader(required = false) HttpHeaders requestHeaders) throws IOException {
+            @RequestHeader(required = false) HttpHeaders requestHeaders,
+            jakarta.servlet.http.HttpServletRequest request) throws IOException {
         JwtTokenProvider.MediaStreamTicket claims;
         try {
             claims = jwt.verifyMediaStreamTicket(ticket);
@@ -78,8 +79,24 @@ public class HlsMediaController {
                         .header(HttpHeaders.CONTENT_RANGE, "bytes */" + length).build();
             }
             long slice = end - start + 1;
+            boolean head = request != null && "HEAD".equalsIgnoreCase(request.getMethod());
+            if (head) {
+                return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                        .cacheControl(CacheControl.noStore())
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + length)
+                        .header("X-Content-Type-Options", "nosniff")
+                        .contentType(mediaType)
+                        .contentLength(slice)
+                        .build();
+            }
             var channel = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ);
-            channel.position(start);
+            try {
+                channel.position(start);
+            } catch (Throwable t) {
+                try { channel.close(); } catch (IOException ignored) {}
+                throw t;
+            }
             var bounded = new java.io.FilterInputStream(java.nio.channels.Channels.newInputStream(channel)) {
                 long remaining = slice;
                 @Override public int read() throws IOException {
@@ -103,6 +120,14 @@ public class HlsMediaController {
                     .contentType(mediaType)
                     .contentLength(slice)
                     .body(new org.springframework.core.io.InputStreamResource(bounded));
+        }
+        boolean head = request != null && "HEAD".equalsIgnoreCase(request.getMethod());
+        if (head) {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .contentType(mediaType)
+                    .contentLength(length)
+                    .header("X-Content-Type-Options", "nosniff").build();
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.ACCEPT_RANGES, "bytes")

@@ -2,9 +2,24 @@ import { Preferences } from '@capacitor/preferences'
 import type { TokenStorage } from '@repo/session/auth'
 import { isNativeApp } from './platform'
 
-const MANAGED_KEYS = ['cloudlane.accessToken', 'cloudlane.refreshToken'] as const
+const ACCESS_KEY = 'cloudlane.accessToken'
+const REFRESH_KEY = 'cloudlane.refreshToken'
+const UPDATED_AT_KEY = 'cloudlane.tokenUpdatedAt'
 
 const memoryCache = new Map<string, string>()
+const pendingNativeWrites = new Set<Promise<void>>()
+
+function trackNativeWrite(task: Promise<unknown>): void {
+  const tracked = task.then(() => undefined, () => undefined).finally(() => {
+    pendingNativeWrites.delete(tracked)
+  })
+  pendingNativeWrites.add(tracked)
+}
+
+export async function flushNativeTokenStorage(): Promise<void> {
+  if (!isNativeApp() || pendingNativeWrites.size === 0) return
+  await Promise.allSettled([...pendingNativeWrites])
+}
 
 function readLocalFallback(key: string): string | null {
   try {
@@ -30,43 +45,86 @@ function removeLocalFallback(key: string): void {
   }
 }
 
+function parseTimestamp(raw: string | null | undefined): number {
+  const num = Number(raw ?? 0)
+  return Number.isFinite(num) && num > 0 ? num : 0
+}
+
+async function readPreferenceWithRetry(key: string): Promise<string | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { value } = await Preferences.get({ key })
+      return value ?? null
+    } catch {
+      if (attempt === 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, 60))
+      }
+    }
+  }
+  return null
+}
+
 /**
  * 在 Capacitor 原生 App 启动挂载 Vue 前调用，将持久化在原生 Preferences 中的
- * Access / Refresh Token 预热到同步内存镜像，并与 localStorage 双向兜底，
- * 避免 iOS 冷启动桥接尚未就绪时读取失败而误跳登录页。
+ * Access / Refresh Token 与 localStorage 按单调时间戳 `cloudlane.tokenUpdatedAt` 对齐：
+ * 始终以时间戳更新的一对令牌为准，防止异步 Preferences.set 未落盘时旧原生令牌反向覆盖新令牌。
  */
 export async function hydrateNativeTokenStorage(): Promise<void> {
   if (!isNativeApp()) return
-  for (const key of MANAGED_KEYS) {
-    const localVal = readLocalFallback(key)
-    if (localVal) {
-      memoryCache.set(key, localVal)
+  const localAccess = readLocalFallback(ACCESS_KEY)
+  const localRefresh = readLocalFallback(REFRESH_KEY)
+  const localUpdatedAt = parseTimestamp(readLocalFallback(UPDATED_AT_KEY))
+
+  if (localAccess) memoryCache.set(ACCESS_KEY, localAccess)
+  if (localRefresh) memoryCache.set(REFRESH_KEY, localRefresh)
+
+  const [nativeAccess, nativeRefresh, nativeUpdatedAtRaw] = await Promise.all([
+    readPreferenceWithRetry(ACCESS_KEY),
+    readPreferenceWithRetry(REFRESH_KEY),
+    readPreferenceWithRetry(UPDATED_AT_KEY),
+  ])
+  const nativeUpdatedAt = parseTimestamp(nativeUpdatedAtRaw)
+
+  const hasLocal = Boolean(localAccess || localRefresh)
+  const hasNative = Boolean(nativeAccess || nativeRefresh)
+
+  if (!hasLocal && !hasNative) return
+
+  // Prefer native pair when local is empty OR native has a strictly newer timestamp
+  // (e.g. Swift background photo backup rotated tokens while app was suspended).
+  // Otherwise preserve local pair (which was written synchronously before app kill)
+  // and repair native Preferences to match.
+  const useNative = hasNative && (!hasLocal || nativeUpdatedAt > localUpdatedAt)
+
+  if (useNative) {
+    if (nativeAccess) {
+      memoryCache.set(ACCESS_KEY, nativeAccess)
+      if (nativeAccess !== localAccess) writeLocalFallback(ACCESS_KEY, nativeAccess)
     }
-    let nativeVal: string | null = null
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const { value } = await Preferences.get({ key })
-        if (value) {
-          nativeVal = value
-          break
-        }
-      } catch {
-        if (attempt === 0) {
-          await new Promise<void>(resolve => setTimeout(resolve, 60))
-        }
-      }
+    if (nativeRefresh) {
+      memoryCache.set(REFRESH_KEY, nativeRefresh)
+      if (nativeRefresh !== localRefresh) writeLocalFallback(REFRESH_KEY, nativeRefresh)
     }
-    if (nativeVal) {
-      memoryCache.set(key, nativeVal)
-      if (nativeVal !== localVal) writeLocalFallback(key, nativeVal)
-    } else if (localVal) {
-      void Preferences.set({ key, value: localVal }).catch(() => undefined)
+    if (nativeUpdatedAt > 0) {
+      writeLocalFallback(UPDATED_AT_KEY, String(nativeUpdatedAt))
     }
+  } else {
+    const syncTs = String(localUpdatedAt || Date.now())
+    if (localAccess) {
+      memoryCache.set(ACCESS_KEY, localAccess)
+      if (localAccess !== nativeAccess) trackNativeWrite(Preferences.set({ key: ACCESS_KEY, value: localAccess }))
+    }
+    if (localRefresh) {
+      memoryCache.set(REFRESH_KEY, localRefresh)
+      if (localRefresh !== nativeRefresh) trackNativeWrite(Preferences.set({ key: REFRESH_KEY, value: localRefresh }))
+    }
+    writeLocalFallback(UPDATED_AT_KEY, syncTs)
+    trackNativeWrite(Preferences.set({ key: UPDATED_AT_KEY, value: syncTs }))
   }
 }
 
 /**
- * 原生环境：同步读写内存镜像 + localStorage 同步兜底 + 异步落盘 @capacitor/preferences（无 Cookie Refresh 模式）。
+ * 原生环境：同步读写内存镜像 + localStorage 同步兜底 + 可等待落盘的 @capacitor/preferences（无 Cookie Refresh 模式）。
  * Web H5 环境：继续使用 sessionStorage / localStorage 默认行为，零 Web 回归。
  */
 export function createNativeTokenStorage(): TokenStorage | undefined {
@@ -80,14 +138,21 @@ export function createNativeTokenStorage(): TokenStorage | undefined {
       return fallback
     },
     setItem(key: string, value: string): void {
+      const now = String(Date.now())
       memoryCache.set(key, value)
       writeLocalFallback(key, value)
-      void Preferences.set({ key, value }).catch(() => undefined)
+      writeLocalFallback(UPDATED_AT_KEY, now)
+      trackNativeWrite(Preferences.set({ key, value }))
+      trackNativeWrite(Preferences.set({ key: UPDATED_AT_KEY, value: now }))
     },
     removeItem(key: string): void {
       memoryCache.delete(key)
       removeLocalFallback(key)
-      void Preferences.remove({ key }).catch(() => undefined)
+      trackNativeWrite(Preferences.remove({ key }))
+      if (!memoryCache.has(ACCESS_KEY) && !memoryCache.has(REFRESH_KEY)) {
+        removeLocalFallback(UPDATED_AT_KEY)
+        trackNativeWrite(Preferences.remove({ key: UPDATED_AT_KEY }))
+      }
     },
   }
 }

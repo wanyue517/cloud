@@ -84,13 +84,14 @@ test('markdown TOC extraction ignores fenced code blocks and generates stable he
   assert.notEqual(toc[0].id, toc[1].id)
 })
 
-test('PC VideoPreviewer uses unified single-state-machine native video player with A/V-synced first-frame gate', () => {
+test('PC VideoPreviewer uses direct-source native video player with metadata preload, seek lock, and full-frame poster', () => {
   const source = fs.readFileSync(path.join(root, 'apps/web/src/components/drive/preview/VideoPreviewer.vue'), 'utf8')
-  for (const forbidden of ['xgplayer', '解码失败', '重试转码', '兼容转码']) {
+  for (const forbidden of ['xgplayer', '解码失败', '重试转码', '兼容转码', 'monitorPlaybackClock', 'waitForPlayable']) {
     assert.equal(source.includes(forbidden), false, `PC VideoPreviewer should not include "${forbidden}"`)
   }
-  assert.match(source, /waitForPlayable/)
-  assert.match(source, /requestVideoFrameCallback/)
-  assert.match(source, /commitSyncedStart/)
+  assert.match(source, /preload="metadata"/)
+  assert.match(source, /seekToTarget/)
+  assert.match(source, /onVideoSeeked/)
+  assert.match(source, /video-poster-img/)
   assert.match(source, /暂时无法播放/)
 })

@@ -89,7 +89,7 @@ final class MediaMetadataExtractor {
         Process process = null;
         try {
             process = new ProcessBuilder(ffprobe, "-v","error","-protocol_whitelist","file,crypto",
-                    "-format_whitelist","mov,matroska,webm,avi,mpeg,flv,image2,jpeg_pipe,png_pipe,webp_pipe,heif,avif,gif,bmp_pipe",
+                    "-format_whitelist","mov,matroska,webm,avi,mpeg,mpegts,flv,image2,jpeg_pipe,png_pipe,webp_pipe,tiff_pipe,heif,avif,gif,bmp_pipe",
                     "-show_entries","format=duration:format_tags=creation_time,location,com.apple.quicktime.location.ISO6709,com.apple.quicktime.creationdate,com.apple.quicktime.make,com.apple.quicktime.model:stream=codec_type,width,height,duration:stream_tags=creation_time,rotate:stream_side_data=rotation",
                     "-of","json",path.toAbsolutePath().toString()).redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             if (!process.waitFor(35,TimeUnit.SECONDS)) { process.destroyForcibly(); throw new java.io.IOException("media probe timeout"); }

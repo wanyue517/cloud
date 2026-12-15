@@ -42,7 +42,9 @@ class PrivateBatchPersonalTest {
         db.update("INSERT INTO sys_user(id,display_name,status) VALUES (?,'Alice',1)", alice);
         db.update("INSERT INTO auth_user_security(id,user_id) VALUES (?,?)", IdWorker.getId(), alice);
         db.update("INSERT INTO auth_password_credential(id,user_id,password_hash) VALUES (?,?,?)",
-                IdWorker.getId(), alice, passwordEncoder.encode("Vault#2026"));
+                IdWorker.getId(), alice, passwordEncoder.encode("Login#2026"));
+        db.update("INSERT INTO vault_password_credential(user_id,password_hash) VALUES (?,?)",
+                alice, passwordEncoder.encode("Vault#2026"));
         personalSpace = Long.parseLong(drive.createSpace(alice, new DriveModels.SpaceInput("常规空间", "", "#2563eb", 0L)));
         token = jwt.createAccessToken(alice, 0);
     }
@@ -303,8 +305,79 @@ class PrivateBatchPersonalTest {
         String second = mvc.perform(post(endpoint + "enroll").header("Authorization", auth).contentType("application/json").content(enroll))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String nextCredential = json.readTree(second).get("data").get("credential").asString();
-        db.update("UPDATE auth_password_credential SET password_hash=? WHERE user_id=?", passwordEncoder.encode("Changed#2026"), alice);
+        db.update("UPDATE vault_password_credential SET password_hash=? WHERE user_id=?", passwordEncoder.encode("Changed#2026"), alice);
         mvc.perform(post(endpoint + "unlock").header("Authorization", auth).contentType("application/json")
                         .content(body.replace(credential, nextCredential))).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void vaultPasswordLifecycleLockoutAndResetWithLoginPassword() throws Exception {
+        long bob = IdWorker.getId();
+        db.update("INSERT INTO sys_user(id,display_name,status) VALUES (?,'Bob',1)", bob);
+        db.update("INSERT INTO auth_user_security(id,user_id) VALUES (?,?)", IdWorker.getId(), bob);
+        db.update("INSERT INTO auth_password_credential(id,user_id,password_hash) VALUES (?,?,?)",
+                IdWorker.getId(), bob, passwordEncoder.encode("LoginPass#1"));
+        String bobAuth = "Bearer " + jwt.createAccessToken(bob, 0);
+
+        // 1. Initially unconfigured
+        mvc.perform(get("/api/v1/me/private/password/status").header("Authorization", bobAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.configured").value(false))
+                .andExpect(jsonPath("$.data.locked").value(false));
+
+        mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"password\":\"LoginPass#1\",\"idleMinutes\":10}"))
+                .andExpect(status().isPreconditionRequired());
+
+        // 2. Setup independent vault password
+        mvc.perform(post("/api/v1/me/private/password/setup").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"password\":\"654321\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.configured").value(true));
+
+        // 3. Login password does not unlock vault, and 5 failures trigger lockout
+        for (int i = 1; i <= 4; i++) {
+            mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", bobAuth)
+                            .contentType("application/json").content("{\"password\":\"LoginPass#1\",\"idleMinutes\":10}"))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"password\":\"wrong5\",\"idleMinutes\":10}"))
+                .andExpect(status().isTooManyRequests());
+
+        mvc.perform(get("/api/v1/me/private/password/status").header("Authorization", bobAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.locked").value(true))
+                .andExpect(jsonPath("$.data.failedAttempts").value(5));
+
+        // Even the right vault password is blocked while locked out
+        mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"password\":\"654321\",\"idleMinutes\":10}"))
+                .andExpect(status().isTooManyRequests());
+
+        // 4. Reset vault password using login password clears lockout
+        mvc.perform(post("/api/v1/me/private/password/reset").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"loginPassword\":\"wrong-login\",\"newPassword\":\"888888\"}"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(post("/api/v1/me/private/password/reset").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"loginPassword\":\"LoginPass#1\",\"newPassword\":\"888888\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.locked").value(false))
+                .andExpect(jsonPath("$.data.failedAttempts").value(0));
+
+        mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"password\":\"888888\",\"idleMinutes\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.privateToken").isNotEmpty());
+
+        // 5. Change vault password in settings
+        mvc.perform(put("/api/v1/me/private/password").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"currentPassword\":\"888888\",\"newPassword\":\"999999\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(post("/api/v1/me/private/unlock").header("Authorization", bobAuth)
+                        .contentType("application/json").content("{\"password\":\"999999\",\"idleMinutes\":10}"))
+                .andExpect(status().isOk());
     }
 }

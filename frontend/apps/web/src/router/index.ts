@@ -60,6 +60,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/drive/index.vue'),
       },
       {
+        path: 'photos',
+        name: 'photos',
+        component: () => import('@/views/drive/index.vue'),
+      },
+      {
         path: 'settings',
         redirect: '/app/settings/profile',
       },

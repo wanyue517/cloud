@@ -29,10 +29,10 @@ export function putDirectPart(url: string, part: Blob, progress: (loaded: number
     xhr.onload = () => {
       cleanup()
       if (xhr.status >= 200 && xhr.status < 300) resolve()
-      else reject(new Error(`对象存储上传失败（HTTP ${xhr.status}）`))
+      else reject(new Error('文件上传失败，请稍后重试'))
     }
-    xhr.onerror = () => { cleanup(); reject(new Error('无法直连对象存储，请检查网络或联系管理员检查跨域配置')) }
-    xhr.ontimeout = () => { cleanup(); reject(new Error('对象存储分片上传超时')) }
+    xhr.onerror = () => { cleanup(); reject(new Error('无法连接上传服务，请检查网络后重试')) }
+    xhr.ontimeout = () => { cleanup(); reject(new Error('上传超时，请检查网络后重试')) }
     signal?.addEventListener('abort', abort, { once: true })
     try { xhr.send(part) } catch (error) { cleanup(); reject(error) }
   })
@@ -61,7 +61,7 @@ export async function executeDirectUpload<T extends DirectSession>(
     const loaded = new Map<number, number>()
     const bytes = (index: number) => Math.min(session.chunkSize, Math.max(0, file.size - index * session.chunkSize))
     for (const index of received) loaded.set(index, bytes(index))
-    const notify = () => progress?.(Math.min(99, Math.floor([...loaded.values()].reduce((a, b) => a + b, 0) / Math.max(1, file.size) * 100)), '正在直传对象存储')
+    const notify = () => progress?.(Math.min(99, Math.floor([...loaded.values()].reduce((a, b) => a + b, 0) / Math.max(1, file.size) * 100)), '正在上传')
     let next = 0
     const worker = async () => {
       while (next < session.chunkCount) {
@@ -94,7 +94,7 @@ export async function executeDirectUpload<T extends DirectSession>(
     // fallback endpoint is the authority and refuses fallback when disabled.
     try {
       const fallback = await client.fallback(session.id, signal)
-      progress?.(0, '直传失败，正在切换后端中转，需要重新上传')
+      progress?.(0, '上传通道异常，正在自动切换线路重试…')
       return { ...session, ...fallback }
     } catch { throw error }
   } finally {

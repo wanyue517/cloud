@@ -38,6 +38,26 @@ public class PersonalAndBatchController {
         return R.ok();
     }
 
+    @GetMapping("/me/private/password/status")
+    public R<VaultPasswordStatus> vaultPasswordStatus(Authentication auth) {
+        return R.ok(service.vaultPasswordStatus(user(auth)));
+    }
+
+    @PostMapping("/me/private/password/setup")
+    public R<VaultPasswordStatus> setupVaultPassword(Authentication auth, @Valid @RequestBody SetupVaultPasswordInput input) {
+        return R.ok(service.setupVaultPassword(user(auth), input));
+    }
+
+    @PutMapping("/me/private/password")
+    public R<VaultPasswordStatus> changeVaultPassword(Authentication auth, @Valid @RequestBody ChangeVaultPasswordInput input) {
+        return R.ok(service.changeVaultPassword(user(auth), input));
+    }
+
+    @PostMapping("/me/private/password/reset")
+    public R<VaultPasswordStatus> resetVaultPassword(Authentication auth, @Valid @RequestBody ResetVaultPasswordInput input) {
+        return R.ok(service.resetVaultPassword(user(auth), input));
+    }
+
     @PostMapping("/me/private/unlock")
     public R<UnlockPrivateResult> unlockVault(Authentication auth, @Valid @RequestBody UnlockPrivateInput input) {
         return R.ok(service.unlockVault(user(auth), input));

@@ -73,13 +73,8 @@ public class PreviewController {
             @RequestParam(required = false) Long versionId) {
         long uid = user(auth);
         if ("LIVE_PHOTO_MP4".equalsIgnoreCase(assetType)) throw com.wanyue.cloud.common.exception.BizException.conflict("请使用实况图接口");
-        if ("VIDEO_MP4".equalsIgnoreCase(assetType)) {
-            var source = drive.mediaSource(uid, space, id, versionId);
-            return R.ok(assetService.getOrTriggerAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
-        }
-        DriveModels.Content content = drive.content(uid, space, id, versionId);
-        long resolvedVersion = resolveVersionId(uid, space, id, versionId);
-        return R.ok(assetService.getOrTriggerAsset(id, resolvedVersion, assetType, content));
+        var source = drive.mediaSource(uid, space, id, versionId);
+        return R.ok(assetService.getOrTriggerAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
     }
 
     @PostMapping("/assets/{assetType}/retry")
@@ -91,13 +86,8 @@ public class PreviewController {
             @RequestParam(required = false) Long versionId) {
         long uid = user(auth);
         if ("LIVE_PHOTO_MP4".equalsIgnoreCase(assetType)) throw com.wanyue.cloud.common.exception.BizException.conflict("请使用实况图接口");
-        if ("VIDEO_MP4".equalsIgnoreCase(assetType)) {
-            var source = drive.mediaSource(uid, space, id, versionId);
-            return R.ok(assetService.retryAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
-        }
-        DriveModels.Content content = drive.content(uid, space, id, versionId);
-        long resolvedVersion = resolveVersionId(uid, space, id, versionId);
-        return R.ok(assetService.retryAsset(id, resolvedVersion, assetType, content));
+        var source = drive.mediaSource(uid, space, id, versionId);
+        return R.ok(assetService.retryAsset(id, source.versionId(), assetType, source.size(), () -> drive.materializeMediaSource(source)));
     }
 
     @GetMapping("/assets/{assetType}/content")
@@ -175,6 +165,80 @@ public class PreviewController {
         }
     }
 
+    public record DownloadUrlResponse(String mode, String url, String filename, long size, long expiresInSeconds) {}
+
+    public record ClientPreviewUploadResponse(String uploadUrl, String storageKey, String versionId, long profileId) {}
+
+    public record ClientPreviewCompleteRequest(Long versionId, String storageKey) {}
+
+    @PostMapping("/download-url")
+    public R<DownloadUrlResponse> createDownloadUrl(
+            Authentication auth,
+            @PathVariable long space,
+            @PathVariable long id,
+            @RequestParam(required = false) Long versionId) {
+        long uid = user(auth);
+        var source = drive.mediaSource(uid, space, id, versionId);
+        Long privateSessionId = drive.mediaTicketSession(uid, space, id);
+        long ttlSeconds = 600L;
+        if (privateSessionId == null && storage.isRemote(source.profileId())) {
+            String mime = MediaStreamController.resolveMediaType(source.mimeType(), source.name()).toString();
+            String url = storage.signedDownloadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, source.name(), mime);
+            return R.ok(new DownloadUrlResponse("DIRECT", url, source.name(), source.size(), ttlSeconds));
+        }
+        String ticket = privateSessionId == null
+                ? jwtTokenProvider.createMediaStreamTicket(uid, space, id, source.versionId(), "ORIGINAL", ttlSeconds)
+                : jwtTokenProvider.createMediaStreamTicket(uid, space, id, source.versionId(), "ORIGINAL", ttlSeconds, privateSessionId);
+        String url = "/api/v1/media/download?ticket=" + java.net.URLEncoder.encode(ticket, StandardCharsets.UTF_8);
+        return R.ok(new DownloadUrlResponse("PROXY", url, source.name(), source.size(), ttlSeconds));
+    }
+
+    @PostMapping("/video/client-upload")
+    public R<ClientPreviewUploadResponse> createClientPreviewUpload(
+            Authentication auth,
+            @PathVariable long space,
+            @PathVariable long id,
+            @RequestParam(required = false) Long versionId) {
+        long uid = user(auth);
+        drive.resolveNodeAccess(uid, space, id, true, false);
+        var source = drive.mediaSource(uid, space, id, versionId);
+        if (!isVideo(source)) throw com.wanyue.cloud.common.exception.BizException.conflict("仅支持视频文件上传预览副本");
+        if (drive.mediaTicketSession(uid, space, id) != null) throw com.wanyue.cloud.common.exception.BizException.conflict("私密文件不生成远程预览副本");
+        if (!storage.isRemote(source.profileId())) throw com.wanyue.cloud.common.exception.BizException.conflict("当前存储不支持直传预览副本");
+        String storageKey = "previews/video/" + source.versionId() + ".mp4";
+        String uploadUrl = storage.signedPutUrl(source.profileId(), storageKey, 900);
+        return R.ok(new ClientPreviewUploadResponse(uploadUrl, storageKey, String.valueOf(source.versionId()), source.profileId()));
+    }
+
+    @PostMapping("/video/client-complete")
+    public R<Void> completeClientPreviewUpload(
+            Authentication auth,
+            @PathVariable long space,
+            @PathVariable long id,
+            @RequestBody ClientPreviewCompleteRequest body) throws IOException {
+        long uid = user(auth);
+        drive.resolveNodeAccess(uid, space, id, true, false);
+        var source = drive.mediaSource(uid, space, id, body == null ? null : body.versionId());
+        if (!isVideo(source) || drive.mediaTicketSession(uid, space, id) != null || !storage.isRemote(source.profileId())) {
+            throw com.wanyue.cloud.common.exception.BizException.conflict("当前文件不支持登记远程预览副本");
+        }
+        String expectedKey = "previews/video/" + source.versionId() + ".mp4";
+        if (body == null || !expectedKey.equals(body.storageKey())) {
+            throw com.wanyue.cloud.common.exception.BizException.conflict("预览副本对象路径无效");
+        }
+        long sizeBytes = storage.headRemoteObjectSize(source.profileId(), expectedKey);
+        if (sizeBytes <= 0 || sizeBytes > 128L * 1024 * 1024) {
+            throw com.wanyue.cloud.common.exception.BizException.conflict("远程预览副本不存在或体积异常");
+        }
+        assetService.registerClientRemoteVideo(id, source.versionId(), source.profileId(), expectedKey, sizeBytes);
+        return R.ok();
+    }
+
+    public R<StreamTicketResponse> createStreamTicket(
+            Authentication auth, long space, long id, Long versionId, String assetType, boolean forceProxy) {
+        return createStreamTicket(auth, space, id, versionId, assetType, forceProxy, "AUTO");
+    }
+
     @PostMapping("/stream-ticket")
     public R<StreamTicketResponse> createStreamTicket(
             Authentication auth,
@@ -182,10 +246,12 @@ public class PreviewController {
             @PathVariable long id,
             @RequestParam(required = false) Long versionId,
             @RequestParam(defaultValue = "ORIGINAL") String assetType,
-            @RequestParam(defaultValue = "false") boolean forceProxy) {
+            @RequestParam(defaultValue = "false") boolean forceProxy,
+            @RequestParam(defaultValue = "AUTO") String quality) {
         long uid = user(auth);
         var source = drive.mediaSource(uid, space, id, versionId);
         long resolvedVersion = source.versionId();
+        boolean preferOriginal = "ORIGINAL".equalsIgnoreCase(quality);
         String normalizedAsset = "VIDEO_HLS".equalsIgnoreCase(assetType) ? "VIDEO_HLS"
                 : "LIVE_PHOTO_MP4".equalsIgnoreCase(assetType) ? "LIVE_PHOTO_MP4"
                 : "VIDEO_MP4".equalsIgnoreCase(assetType) ? "VIDEO_MP4" : "ORIGINAL";
@@ -193,13 +259,13 @@ public class PreviewController {
             livePhotos.authorizePair(uid, space, id, resolvedVersion);
             assetService.resolveReadyAssetPath(resolvedVersion, normalizedAsset);
         }
-        if ("ORIGINAL".equals(normalizedAsset) && assetService.hasReadyVideo(resolvedVersion)) normalizedAsset = "VIDEO_MP4";
-        if (progressiveEnabled && "ORIGINAL".equals(normalizedAsset) && streaming.hasPlayable(resolvedVersion)) normalizedAsset = "VIDEO_HLS";
+        if (!preferOriginal && "ORIGINAL".equals(normalizedAsset) && assetService.hasReadyVideo(resolvedVersion)) normalizedAsset = "VIDEO_MP4";
+        if (!preferOriginal && progressiveEnabled && "ORIGINAL".equals(normalizedAsset) && streaming.hasPlayable(resolvedVersion)) normalizedAsset = "VIDEO_HLS";
         if (!progressiveEnabled && "VIDEO_HLS".equals(normalizedAsset))
             throw com.wanyue.cloud.common.exception.BizException.conflict("流式预览尚未启用");
         if ("VIDEO_HLS".equals(normalizedAsset) && !streaming.hasPlayable(resolvedVersion))
             throw com.wanyue.cloud.common.exception.BizException.conflict("视频分段尚未就绪");
-        if ("VIDEO_MP4".equals(normalizedAsset)) {
+        if ("VIDEO_MP4".equals(normalizedAsset) && assetService.findReadyRemoteVideo(resolvedVersion).isEmpty()) {
             assetService.resolveReadyAssetPath(resolvedVersion, "VIDEO_MP4");
         }
         Long privateSessionId = drive.mediaTicketSession(uid, space, id);
@@ -212,15 +278,30 @@ public class PreviewController {
                 ? storage.playbackPolicy(source.profileId())
                 : new StorageRouterService.PlaybackPolicy("PROXY", "");
         String policy = playbackPolicy.mode();
-        boolean directAllowed = "DIRECT".equals(policy) || "AUTO".equals(policy);
-        if (privateSessionId == null && video && "ORIGINAL".equals(normalizedAsset) && !forceProxy && directAllowed) {
+        // 私密空间/隐藏视频强制走受控 PROXY，确保锁库、删档或禁用账号后立即失效，不签发 30 分钟不可撤销直连 URL
+        boolean directAllowed = privateSessionId == null && ("DIRECT".equals(policy) || "AUTO".equals(policy));
+        // 优先返回 R2/S3 上的轻量 faststart 预览副本（零服务器带宽、秒开），除非用户显式选择「原画」
+        if (video && !preferOriginal && !forceProxy && directAllowed
+                && ("ORIGINAL".equals(normalizedAsset) || "VIDEO_MP4".equals(normalizedAsset))) {
+            var remotePreview = assetService.findReadyRemoteVideo(resolvedVersion);
+            if (remotePreview.isPresent()) {
+                try {
+                    var ref = remotePreview.get();
+                    String url = storage.signedReadUrl(ref.profileId(), ref.storageKey(), (int) ttlSeconds, true, "video/mp4");
+                    return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, false, "VIDEO_MP4"));
+                } catch (RuntimeException ignored) {
+                    // Fall through to original stream
+                }
+            }
+        }
+        if (video && "ORIGINAL".equals(normalizedAsset) && !forceProxy && directAllowed) {
             try {
                 // Always sign response-content-type so iOS AVPlayer/WebKit accepts small
                 // single-PUT S3 objects whose key has no file extension.
                 String contentType = MediaStreamController.resolveMediaType(source.mimeType(), source.name()).toString();
                 String url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true, contentType);
                 if (url == null) url = storage.signedReadUrl(source.profileId(), source.storageKey(), (int) ttlSeconds, true);
-                return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, "AUTO".equals(policy)));
+                return R.ok(new StreamTicketResponse(null, url, ttlSeconds, "DIRECT", expiresAt, false));
             } catch (RuntimeException e) {
                 if (!"AUTO".equals(policy)) throw e;
             }
@@ -239,8 +320,8 @@ public class PreviewController {
             @PathVariable long space,
             @PathVariable long id,
             @RequestParam(required = false) Long versionId) throws IOException {
-        DriveModels.Content content = drive.content(user(auth), space, id, versionId);
-        return R.ok(archiveService.listEntries(content.path(), content.name()));
+        DriveModels.MediaSource source = drive.mediaSource(user(auth), space, id, versionId);
+        return R.ok(archiveService.listEntries(source, storage));
     }
 
     @GetMapping("/archive/extract")
@@ -250,8 +331,8 @@ public class PreviewController {
             @PathVariable long id,
             @RequestParam(required = false) Long versionId,
             @RequestParam String entryPath) throws IOException {
-        DriveModels.Content content = drive.content(user(auth), space, id, versionId);
-        ArchivePreviewService.ExtractedEntry extracted = archiveService.extractEntry(content.path(), content.name(), entryPath);
+        DriveModels.MediaSource source = drive.mediaSource(user(auth), space, id, versionId);
+        ArchivePreviewService.ExtractedEntry extracted = archiveService.extractEntry(source, storage, entryPath);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(extracted.fileName(), StandardCharsets.UTF_8).build().toString())
                 .header("X-Content-Type-Options", "nosniff")

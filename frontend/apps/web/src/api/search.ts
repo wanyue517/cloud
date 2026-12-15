@@ -13,6 +13,7 @@ export interface SearchHit {
   updatedAt: string
   matchSource: 'NAME' | 'CONTENT' | 'BOTH'
   snippet: string
+  livePhoto?: boolean
 }
 
 export interface SearchResponse {

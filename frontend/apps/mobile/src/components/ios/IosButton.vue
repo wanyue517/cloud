@@ -37,6 +37,9 @@ function navigate() {
     class="ios-button"
     :class="[
       {
+        'ios-button-primary': !plain && variant !== 'outline' && variant !== 'ghost' && type !== 'danger' && variant !== 'destructive',
+        'ios-button-outline': plain || variant === 'outline',
+        'ios-button-ghost': variant === 'ghost',
         'w-full': block,
         'ios-button-compact': size === 'mini' || size === 'small' || size === 'sm' || size === 'icon-sm',
         'ios-button-danger': type === 'danger' || variant === 'destructive',

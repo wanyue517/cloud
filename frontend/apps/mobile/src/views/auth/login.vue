@@ -9,7 +9,7 @@ import { safeMobileReturnPath } from '@repo/session/navigation'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
 import { loginWithEmail } from '@/api/auth'
 import { siteConfig } from '@/composables/useSiteConfig'
-import { mobileCapabilities } from '@/native'
+import { flushNativeTokenStorage, mobileCapabilities } from '@/native'
 import { stripMobileBase } from '@/router/guard'
 import { loginSchema } from './schemas'
 import AuthLayout from './AuthLayout.vue'
@@ -63,6 +63,7 @@ async function handleSubmit() {
     if (res.refreshToken) {
       saveRefreshToken(res.refreshToken)
     }
+    await flushNativeTokenStorage()
     toast.success('登录成功')
     const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/m/home'
     await router.replace(stripMobileBase(safeMobileReturnPath(rawRedirect)))

@@ -6,6 +6,49 @@ const privateSpaces = new Set<string>()
 const listeners = new Set<(event: PrivateSessionChange) => void>()
 let vault: Session | undefined
 
+const SYNC_CHANNEL = 'cloudlane-private-session'
+const SYNC_STORAGE_KEY = 'cloudlane.private.lock.sync'
+const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(SYNC_CHANNEL) : null
+
+function broadcastLock(scope?: string) {
+  try { bc?.postMessage({ type: 'lock', scope: scope ?? null }) } catch { /* ignore */ }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify({ scope: scope ?? null, ts: Date.now() }))
+    }
+  } catch { /* ignore */ }
+}
+
+function applyRemoteLock(scope?: string | null) {
+  if (scope) {
+    const session = scopes.get(scope)
+    if (session) remove(session, 'lock')
+    // 跨标签页锁定时同步清理全局 vault 令牌，防止其他标签页回退到 vault 形成“假锁定”
+    if (vault) remove(vault, 'lock')
+  } else {
+    clearTimeout(vault?.timer)
+    vault = undefined
+    for (const session of scopes.values()) clearTimeout(session.timer)
+    scopes.clear()
+    notify('lock')
+  }
+}
+
+if (bc) {
+  bc.onmessage = event => {
+    if (event.data?.type === 'lock') applyRemoteLock(event.data.scope)
+  }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key !== SYNC_STORAGE_KEY || !event.newValue) return
+    try {
+      const parsed = JSON.parse(event.newValue) as { scope?: string | null }
+      applyRemoteLock(parsed.scope)
+    } catch { /* ignore */ }
+  })
+}
+
 function notify(reason: PrivateSessionChange['reason'], scope?: string) {
   for (const listener of listeners) listener({ reason, scope })
 }
@@ -62,12 +105,16 @@ export function clearPrivateSpaceToken(spaceId?: string) {
   if (spaceId) {
     const session = scopes.get(spaceId)
     if (session) remove(session, 'lock')
+    // 同步清理全局 vault 令牌，避免锁定私密空间后仍自动回退到全局令牌产生“假锁定”
+    if (vault) remove(vault, 'lock')
+    broadcastLock(spaceId)
   } else {
     clearTimeout(vault?.timer)
     vault = undefined
     for (const session of scopes.values()) clearTimeout(session.timer)
     scopes.clear()
     notify('lock')
+    broadcastLock()
   }
 }
 export function getPrivateSpaceToken(spaceId?: string): string | undefined {

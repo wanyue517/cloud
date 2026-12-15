@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import IosButton from '@/components/ios/IosButton.vue'
 import { showConfirmDialog, showToast } from '@/lib/feedback'
 import { DownloadCloud, FileText, RefreshCw, Trash2, WifiOff } from '@lucide/vue'
 import { formatBytes, formatRelativeTime } from '@repo/drive-core/format'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
-import { mobileDriveApi } from '@/api/drive'
+import { mobileDriveApi, type DriveNode } from '@/api/drive'
+
+const MobilePdfPreviewer = defineAsyncComponent(() => import('@/components/preview/MobilePdfPreviewer.vue'))
 import { networkStatus } from '@/lib/network'
 import {
   clearAllOfflineFiles,
@@ -27,7 +29,41 @@ const entries = ref<OfflineEntry[]>([])
 const limitMb = ref(getOfflineLimitMb())
 const checking = ref(false)
 const activePreviewUrl = ref('')
+const activePreviewBlob = ref<Blob | null>(null)
+const activePreviewText = ref('')
 const activePreviewEntry = ref<OfflineEntry | null>(null)
+
+const activePreviewIsPdf = computed(() => {
+  const e = activePreviewEntry.value
+  if (!e) return false
+  return e.mimeType.includes('pdf') || e.name.toLowerCase().endsWith('.pdf')
+})
+
+const activePreviewIsText = computed(() => {
+  const e = activePreviewEntry.value
+  if (!e) return false
+  const n = e.name.toLowerCase()
+  return e.mimeType.startsWith('text/') || n.endsWith('.md') || n.endsWith('.markdown') || n.endsWith('.txt') || n.endsWith('.json')
+})
+
+const activePreviewNode = computed<DriveNode | null>(() => {
+  const e = activePreviewEntry.value
+  if (!e) return null
+  return {
+    id: e.nodeId,
+    spaceId: e.spaceId,
+    parentId: '0',
+    name: e.name,
+    nodeType: 'FILE',
+    size: e.size,
+    mimeType: e.mimeType,
+    revision: e.revision,
+    currentVersionId: e.currentVersionId,
+    updatedAt: new Date(e.cachedAt).toISOString(),
+    hasChildren: false,
+    hidden: false,
+  }
+})
 
 const totalBytes = computed(() => getOfflineTotalBytes(entries.value))
 
@@ -40,6 +76,8 @@ function closeLocalPreview() {
     URL.revokeObjectURL(activePreviewUrl.value)
     activePreviewUrl.value = ''
   }
+  activePreviewBlob.value = null
+  activePreviewText.value = ''
   activePreviewEntry.value = null
 }
 
@@ -48,7 +86,9 @@ async function openOfflineEntry(entry: OfflineEntry) {
   if (networkStatus.online) {
     try { await mobileDriveApi.versions(entry.spaceId, entry.nodeId, true) }
     catch (err) {
-      const status = (err as { status?: number; response?: { status?: number } })?.response?.status ?? (err as { status?: number })?.status
+      const status = (err as { httpStatus?: number; status?: number; response?: { status?: number } })?.httpStatus
+        ?? (err as { response?: { status?: number } })?.response?.status
+        ?? (err as { status?: number })?.status
       if ([403, 404, 423].includes(status ?? 0)) { await removeOfflineFile(entry.nodeId); entries.value = listOfflineEntries(); showToast('云端文件已失效或转为私密，已清理本地副本') }
       else showToast('无法验证云端权限，请重试或在离线状态下查看已保存文件')
       return
@@ -60,6 +100,11 @@ async function openOfflineEntry(entry: OfflineEntry) {
     return
   }
   activePreviewEntry.value = entry
+  activePreviewBlob.value = blob
+  const n = entry.name.toLowerCase()
+  if (entry.mimeType.startsWith('text/') || n.endsWith('.md') || n.endsWith('.markdown') || n.endsWith('.txt') || n.endsWith('.json')) {
+    activePreviewText.value = await blob.text()
+  }
   activePreviewUrl.value = URL.createObjectURL(blob)
 }
 
@@ -76,7 +121,9 @@ async function handleCheckUpdates() {
         const versions = await mobileDriveApi.versions(entry.spaceId, entry.nodeId, true)
         remoteState[entry.nodeId] = { revision: versions.length || entry.revision }
       } catch (err) {
-        const status = (err as { response?: { status?: number }; status?: number })?.response?.status ?? (err as { status?: number })?.status
+        const status = (err as { httpStatus?: number; response?: { status?: number }; status?: number })?.httpStatus
+          ?? (err as { response?: { status?: number } })?.response?.status
+          ?? (err as { status?: number })?.status
         if (status === 404 || status === 403 || status === 423) {
           remoteState[entry.nodeId] = null
         }
@@ -195,7 +242,7 @@ onBeforeUnmount(closeLocalPreview)
         </div>
 
         <p class="text-xs text-muted-foreground">
-          离线副本保存在应用私有沙箱中，无网飞行模式下可直接打开；私密空间与隐藏文件严格禁止离线缓存。
+          离线文件仅保存在本机应用内，无网环境下可直接查看；私密空间与隐藏文件不支持离线保存。
         </p>
       </section>
 
@@ -279,6 +326,16 @@ onBeforeUnmount(closeLocalPreview)
           controls
           class="w-full max-w-sm"
         />
+        <MobilePdfPreviewer
+          v-else-if="activePreviewIsPdf && activePreviewNode && activePreviewBlob"
+          :node="activePreviewNode"
+          :pdf-blob="activePreviewBlob"
+          class="w-full h-full"
+        />
+        <pre
+          v-else-if="activePreviewIsText"
+          class="w-full h-full overflow-auto rounded-xl border border-border bg-card p-4 text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words"
+        >{{ activePreviewText }}</pre>
         <iframe
           v-else
           :src="activePreviewUrl"

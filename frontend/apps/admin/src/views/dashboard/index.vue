@@ -74,6 +74,27 @@ onMounted(() => {
       </section>
     </div>
 
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <RouterLink to="/logs" class="rounded-xl border border-border bg-card p-4 hover:bg-muted/40 transition-colors">
+        <p class="text-xs text-muted-foreground">待处理异常上报</p>
+        <p class="text-2xl font-semibold mt-1.5 tabular-nums" :class="(stats.unresolvedErrors || 0) > 0 ? 'text-destructive' : ''">
+          {{ (stats.unresolvedErrors || 0).toLocaleString() }}
+        </p>
+      </RouterLink>
+      <RouterLink to="/tasks" class="rounded-xl border border-border bg-card p-4 hover:bg-muted/40 transition-colors">
+        <p class="text-xs text-muted-foreground">进行中上传会话</p>
+        <p class="text-2xl font-semibold mt-1.5 tabular-nums text-primary">
+          {{ (stats.activeUploads || 0).toLocaleString() }}
+        </p>
+      </RouterLink>
+      <RouterLink to="/tasks" class="rounded-xl border border-border bg-card p-4 hover:bg-muted/40 transition-colors">
+        <p class="text-xs text-muted-foreground">死信队列任务</p>
+        <p class="text-2xl font-semibold mt-1.5 tabular-nums" :class="(stats.deadLetterJobs || 0) > 0 ? 'text-destructive' : ''">
+          {{ (stats.deadLetterJobs || 0).toLocaleString() }}
+        </p>
+      </RouterLink>
+    </div>
+
     <section class="rounded-xl border border-border bg-card p-5 space-y-4">
       <div class="flex items-center justify-between gap-2">
         <h3 class="font-semibold text-base">快捷入口</h3>

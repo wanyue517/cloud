@@ -4,3 +4,6 @@ Copyright (c) Microsoft Corporation. MIT License.
 Source: https://github.com/microsoft/fluentui-emoji/blob/main/assets/File%20folder/Color/file_folder_color.svg
 License: LICENSE.fluent-emoji.txt (unmodified upstream license)
 SVG is bundled locally; the app makes no external image requests.
+moonlight-cloud.webp: Original illustration generated for 挽月云盘 mobile-luminous-v1.
+Reused from design/mobile-luminous-v1/assets/cloud-illustration.png; optimized to WebP for the app.
+Generation prompts: design/mobile-luminous-v1/assets/PROMPTS.json.

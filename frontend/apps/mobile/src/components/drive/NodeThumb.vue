@@ -1,3 +1,29 @@
+<script lang="ts">
+const thumbVisibilityCallbacks = new WeakMap<Element, () => void>()
+let sharedThumbObserver: IntersectionObserver | null = null
+
+function getSharedThumbObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null
+  if (!sharedThumbObserver) {
+    sharedThumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const cb = thumbVisibilityCallbacks.get(entry.target)
+          if (cb) {
+            thumbVisibilityCallbacks.delete(entry.target)
+            sharedThumbObserver?.unobserve(entry.target)
+            cb()
+          }
+        }
+      },
+      { rootMargin: '160px' },
+    )
+  }
+  return sharedThumbObserver
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
@@ -5,14 +31,7 @@ import { mobileDriveApi } from '@/api/drive'
 import folderIllustration from '@/assets/illustrations/folder.svg'
 import folderFilledIllustration from '@/assets/illustrations/folder-filled.svg'
 import { getMobileThumbWidth, networkPrefs, networkStatus } from '@/lib/network'
-import { acquireCachedNodeThumbnail, mobileThumbCache, setDefaultPersistentThumbStore, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
-import { mobileMediaCache } from '@/lib/media-cache'
-
-setDefaultPersistentThumbStore({
-  get: (key) => mobileMediaCache.get('thumb', key),
-  set: (key, blob) => mobileMediaCache.set('thumb', key, blob),
-  clear: () => mobileMediaCache.clearCategory('thumb'),
-})
+import { acquireCachedNodeThumbnail, mobileThumbCache, privateThumbCache, supportsFileThumbnail, thumbnailCacheKey, thumbnailIdentity } from '@/lib/thumb-cache'
 
 export interface ThumbNodeLike {
   id: string
@@ -24,6 +43,7 @@ export interface ThumbNodeLike {
   revision?: number
   hasChildren?: boolean
   hasContent?: boolean
+  livePhoto?: boolean
 }
 
 const props = withDefaults(
@@ -59,8 +79,8 @@ function releaseDisplayed() {
   revokeEphemeralUrl()
 }
 function showCached() {
-  if (props.publicShare || props.ephemeral || !supportsFileThumbnail(props.node)) return false
-  const cached = acquireCachedNodeThumbnail(props.node, getMobileThumbWidth(networkPrefs, networkStatus))
+  if (props.publicShare || !supportsFileThumbnail(props.node)) return false
+  const cached = acquireCachedNodeThumbnail(props.node, getMobileThumbWidth(networkPrefs, networkStatus), props.ephemeral)
   if (!cached) return false
   releaseDisplayed()
   lease = cached
@@ -76,7 +96,6 @@ function showNew(url: string) {
   thumbUrl.value = url
 }
 const visible = ref(false)
-let observer: IntersectionObserver | null = null
 let ephemeralObjectUrl: string | null = null
 let thumbnailRetry: ReturnType<typeof setTimeout> | undefined
 let thumbnailAttempts = 0
@@ -120,7 +139,7 @@ function revokeEphemeralUrl() {
 const canThumb = computed(() => (!props.publicShare || !!props.loadPublicThumbnail) && supportsFileThumbnail(props.node))
 
 const isVideo = computed(() => {
-  if (props.node.nodeType !== 'FILE') return false
+  if (props.node.nodeType !== 'FILE' || props.node.livePhoto) return false
   const mime = (props.node.mimeType || '').toLowerCase()
   const ext = props.node.name.includes('.') ? props.node.name.split('.').pop()?.toLowerCase() || '' : ''
   return mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'flv', 'wmv', 'ogv'].includes(ext)
@@ -130,9 +149,9 @@ async function loadThumb() {
   if (!canThumb.value || !visible.value) return
   const sequence = ++loadSequence
   const width = getMobileThumbWidth(networkPrefs, networkStatus)
-  if (props.ephemeral || props.publicShare) {
+  if (props.publicShare) {
     try {
-      const blob = props.publicShare ? await props.loadPublicThumbnail?.(width) : await fetchThumbnail(width)
+      const blob = await props.loadPublicThumbnail?.(width)
       if (!disposed && sequence === loadSequence && blob && blob.size > 0) {
         revokeEphemeralUrl()
         ephemeralObjectUrl = URL.createObjectURL(blob)
@@ -147,9 +166,10 @@ async function loadThumb() {
   const node = { ...props.node }
   const requestedIdentity = identity.value
   const key = thumbnailCacheKey(node, width)
-  const url = await mobileThumbCache.getOrFetch(key, () => fetchThumbnail(width, node, requestedIdentity))
+  const cache = props.ephemeral ? privateThumbCache : mobileThumbCache
+  const url = await cache.getOrFetch(key, () => fetchThumbnail(width, node, requestedIdentity))
   if (disposed || sequence !== loadSequence || !url) return
-  const acquired = mobileThumbCache.acquire(key)
+  const acquired = cache.acquire(key)
   if (!acquired) return
   releaseDisplayed()
   lease = acquired
@@ -158,32 +178,28 @@ async function loadThumb() {
 
 // Restore cached bytes synchronously during setup, before the first DOM render.
 showCached()
-const unsubscribeClear = mobileThumbCache.onClear(() => {
-  if (props.ephemeral || props.publicShare) return
+const onCacheClear = () => {
   loadSequence++
   clearTimeout(thumbnailRetry)
   releaseDisplayed()
   thumbUrl.value = null
   imageReady.value = false
   fromCache.value = false
-})
+}
+const unsubscribeClear = props.publicShare
+  ? () => {}
+  : (props.ephemeral ? privateThumbCache : mobileThumbCache).onClear(onCacheClear)
 
 onMounted(() => {
   if (!canThumb.value) return
   if (thumbUrl.value) { visible.value = true; return }
-  if (typeof IntersectionObserver !== 'undefined' && rootEl.value) {
-    observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          visible.value = true
-          observer?.disconnect()
-          observer = null
-          void loadThumb()
-        }
-      },
-      { rootMargin: '160px' },
-    )
-    observer.observe(rootEl.value)
+  const shared = getSharedThumbObserver()
+  if (shared && rootEl.value) {
+    thumbVisibilityCallbacks.set(rootEl.value, () => {
+      visible.value = true
+      void loadThumb()
+    })
+    shared.observe(rootEl.value)
   } else {
     visible.value = true
     void loadThumb()
@@ -214,8 +230,10 @@ watch(
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(thumbnailRetry)
-  observer?.disconnect()
-  observer = null
+  if (rootEl.value) {
+    thumbVisibilityCallbacks.delete(rootEl.value)
+    sharedThumbObserver?.unobserve(rootEl.value)
+  }
   unsubscribeClear()
   releaseDisplayed()
 })
@@ -230,6 +248,7 @@ onBeforeUnmount(() => {
       props.variant === 'grid' ? 'w-full min-w-0 overflow-hidden' : 'h-10 w-10',
       props.node.nodeType === 'FOLDER' ? 'overflow-visible rounded-none' : props.variant === 'grid' ? 'overflow-hidden rounded-xl' : 'overflow-hidden rounded-md',
       thumbUrl ? 'bg-muted' : 'bg-transparent',
+      { 'm-file-placeholder': props.variant === 'grid' && props.aspectRatio === '1:1' && props.node.nodeType !== 'FOLDER' && !thumbUrl },
     ]"
   >
     <img
@@ -248,14 +267,16 @@ onBeforeUnmount(() => {
       :class="[props.fit === 'contain' ? 'object-contain' : 'object-cover', { 'opacity-0': !imageReady, 'transition-opacity duration-150': !fromCache }]"
       @load="imageReady = true"
       loading="eager"
+      decoding="async"
       @error="releaseDisplayed(); thumbUrl = null; imageReady = false"
     />
     <CloudIllustration
       v-else
       :name="props.node.name"
       :mime-type="props.node.mimeType"
-      :variant="props.variant === 'grid' ? 'card' : 'icon'"
-      :class="props.variant === 'grid' ? 'h-full w-full' : 'h-full w-full'"
+      :live-photo="props.node.livePhoto"
+      :variant="props.variant === 'grid' && props.aspectRatio !== '1:1' ? 'card' : 'icon'"
+      :class="props.variant === 'grid' && props.aspectRatio === '1:1' ? 'h-[62%] w-[62%]' : 'h-full w-full'"
     />
 
     <span v-if="thumbUrl && !imageReady && !fromCache" class="absolute inset-0 bg-muted" aria-hidden="true" />
@@ -270,7 +291,12 @@ onBeforeUnmount(() => {
       class="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 text-white drop-shadow-xs"
       aria-hidden="true"
     >
-      <svg v-if="isVideo" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <svg v-if="props.node.livePhoto" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9" stroke-dasharray="2.4 2.8" />
+        <circle cx="12" cy="12" r="5" />
+        <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+      </svg>
+      <svg v-else-if="isVideo" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="2" y="6" width="14" height="12" rx="2.5" />
         <path d="m16 10 5-3v10l-5-3Z" />
       </svg>

@@ -17,10 +17,13 @@ export interface PersistentThumbStore {
 }
 
 export const THUMB_SUPPORTED_EXTS: ReadonlySet<string> = new Set([
-  // 图片
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif',
+  // 图片（含 iOS HEIC/HEIF/ProRAW DNG/相机 RAW/TIFF/JP2）
+  'png', 'jpg', 'jpeg', 'jpe', 'gif', 'webp', 'bmp', 'avif',
+  'heic', 'heif', 'hif', 'heics',
+  'dng', 'raw', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2', 'raf',
+  'tif', 'tiff', 'jp2',
   // 视频抽帧封面
-  'mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'flv', 'ts', 'wmv', 'ogv',
+  'mp4', 'webm', 'mov', 'qt', 'mkv', 'avi', 'm4v', '3gp', '3g2', 'flv', 'ts', 'mts', 'm2ts', 'wmv', 'ogv',
   // 音频内嵌专辑封面
   'mp3', 'flac', 'm4a', 'ogg', 'opus', 'aac', 'wav',
   // 文档与表格
@@ -360,8 +363,10 @@ export function createThumbLruCache(
       inflight.clear()
       totalBytes = 0
       for (const listener of clearListeners) listener()
-      if (persistentStore) void persistentStore.clear()
-      void clearPersistentCache()
+      if (persistentStore) {
+        void persistentStore.clear()
+        void clearPersistentCache()
+      }
     },
     stats(): ThumbCacheStats {
       return { count: entries.size, bytes: totalBytes, maxEntries }
@@ -372,6 +377,9 @@ export function createThumbLruCache(
 // Keep enough compressed thumbnails for several album pages in memory, backed by a
 // bounded 64 MiB / 800-entry IndexedDB LRU cache on disk to avoid duplicate fetches.
 export const mobileThumbCache = createThumbLruCache(360, undefined, 24 * 1024 * 1024, defaultPersistentThumbStore)
+
+// 私密空间专用纯内存缩略图缓存（绝不写入 IndexedDB / Cache Storage，锁定或离开即清空）
+export const privateThumbCache = createThumbLruCache(160, undefined, 16 * 1024 * 1024, undefined)
 
 type ThumbIdentity = { spaceId: string; id: string; currentVersionId?: string | null; revision?: number }
 export function thumbnailIdentity(node: ThumbIdentity) {
@@ -385,17 +393,19 @@ export function thumbnailCacheKey(node: ThumbIdentity, width: number) {
 export function thumbnailCandidateKeys(node: ThumbIdentity, preferredWidth = 480) {
   return [...new Set([preferredWidth, 480, 240, 640].map(width => thumbnailCacheKey(node, width)))]
 }
-export function acquireCachedNodeThumbnail(node: ThumbIdentity, preferredWidth: number) {
+export function acquireCachedNodeThumbnail(node: ThumbIdentity, preferredWidth: number, ephemeral = false) {
+  const cache = ephemeral ? privateThumbCache : mobileThumbCache
   for (const key of thumbnailCandidateKeys(node, preferredWidth)) {
-    const lease = mobileThumbCache.acquire(key)
+    const lease = cache.acquire(key)
     if (lease) return lease
   }
   return null
 }
 // Reuse the exact same list resource without borrowing its revocable object URL.
-export function cachedNodeThumbnail(node: ThumbIdentity): Blob | undefined {
+export function cachedNodeThumbnail(node: ThumbIdentity, ephemeral = false): Blob | undefined {
+  const cache = ephemeral ? privateThumbCache : mobileThumbCache
   for (const key of thumbnailCandidateKeys(node)) {
-    const blob = mobileThumbCache.getBlob(key)
+    const blob = cache.getBlob(key)
     if (blob) return blob
   }
   return undefined

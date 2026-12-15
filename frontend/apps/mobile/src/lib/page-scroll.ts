@@ -44,10 +44,16 @@ export function restorePageScroll(path: string) {
   pending?.cancel()
   const key = pageScrollKey(path)
   const top = key ? pageScrollMemory.get(key) : 0
+  if (top <= 0) {
+    const el = activeScroller()
+    if (el && el.scrollTop !== 0) el.scrollTop = 0
+    return
+  }
   let frame = 0, timer: ReturnType<typeof setTimeout> | undefined, cancelled = false
   let lastEl: HTMLElement | undefined
+  let lastMax = -1
   let stableSince = 0
-  const deadline = performance.now() + 6500
+  const deadline = performance.now() + 2500
   function cancel() {
     cancelled = true
     cancelAnimationFrame(frame)
@@ -65,17 +71,21 @@ export function restorePageScroll(path: string) {
     const el = activeScroller()
     const now = performance.now()
     if (el) {
-      if (lastEl !== el) { lastEl = el; stableSince = 0 }
-      const target = Math.min(top, Math.max(0, el.scrollHeight - el.clientHeight))
+      if (lastEl !== el) { lastEl = el; lastMax = -1; stableSince = 0 }
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      const target = Math.min(top, maxTop)
       if (Math.abs(el.scrollTop - target) > 1) { el.scrollTop = target; stableSince = 0 }
-      if (Math.abs(el.scrollTop - top) <= 1) {
+      // Stop once we reached `top` OR the scrollable height stopped growing (e.g. list shrank).
+      if (Math.abs(el.scrollTop - target) <= 1 && maxTop === lastMax) {
         if (!stableSince) stableSince = now
-        // Keep checking briefly while cached tabs silently refresh.
-        if (now - stableSince > (top ? 700 : 100)) { cancel(); return }
-      } else stableSince = 0
+        if (now - stableSince > 450) { cancel(); return }
+      } else {
+        lastMax = maxTop
+        stableSince = 0
+      }
     }
     if (now >= deadline) { cancel(); return }
-    timer = setTimeout(() => { frame = requestAnimationFrame(restore) }, 70)
+    timer = setTimeout(() => { frame = requestAnimationFrame(restore) }, 90)
   }
   restore()
 }

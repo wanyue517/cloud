@@ -69,17 +69,22 @@ public class SearchIndexService {
     }
 
     public int processPendingOutbox(int batchSize) {
+        // 回收服务重启或崩溃遗留的超时 PROCESSING 任务（超过 15 分钟未完成自动恢复 PENDING）
+        db.update("UPDATE search_outbox SET status='PENDING', updated_at=UTC_TIMESTAMP(3) "
+                + "WHERE status='PROCESSING' AND updated_at < TIMESTAMPADD(MINUTE, -15, UTC_TIMESTAMP(3))");
         var events = db.queryForList(
-                "SELECT id, event_type, space_id, node_id, version_id FROM search_outbox WHERE status='PENDING' ORDER BY created_at ASC LIMIT ?",
+                "SELECT id, event_type, space_id, node_id, version_id, attempt_count FROM search_outbox WHERE status='PENDING' ORDER BY created_at ASC LIMIT ?",
                 Math.max(1, batchSize));
         int processed = 0;
         for (var ev : events) {
             long id = ((Number) ev.get("id")).longValue();
+            int attempts = ev.get("attempt_count") == null ? 0 : ((Number) ev.get("attempt_count")).intValue();
             String type = String.valueOf(ev.get("event_type"));
             long spaceId = ((Number) ev.get("space_id")).longValue();
             long nodeId = ((Number) ev.get("node_id")).longValue();
+            int claimed = db.update("UPDATE search_outbox SET status='PROCESSING', attempt_count=attempt_count+1, updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'", id);
+            if (claimed != 1) continue;
             try {
-                db.update("UPDATE search_outbox SET status='PROCESSING', attempt_count=attempt_count+1, updated_at=UTC_TIMESTAMP(3) WHERE id=?", id);
                 if ("DELETE".equals(type)) {
                     deleteNodeIndex(nodeId);
                 } else {
@@ -90,7 +95,8 @@ public class SearchIndexService {
             } catch (Exception e) {
                 String msg = e.getMessage() == null ? "索引失败" : e.getMessage();
                 if (msg.length() > 900) msg = msg.substring(0, 900);
-                db.update("UPDATE search_outbox SET status='FAILED', error_message=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", msg, id);
+                String nextStatus = attempts + 1 >= 3 ? "FAILED" : "PENDING";
+                db.update("UPDATE search_outbox SET status=?, error_message=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", nextStatus, msg, id);
             }
         }
         return processed;
@@ -130,40 +136,59 @@ public class SearchIndexService {
         if ("FILE".equals(nodeType) && row.get("current_version_id") != null && row.get("storage_key") != null) {
             versionId = ((Number) row.get("current_version_id")).longValue();
             long sizeBytes = ((Number) row.get("size_bytes")).longValue();
-            long profileId = ((Number) row.get("storage_profile_id")).longValue();
-            Path path = storageRouter.resolveReadablePath(profileId, String.valueOf(row.get("storage_key")));
-            String extracted = extractor.extractText(path, name, sizeBytes);
-            chunks = splitIntoChunks(extracted, chunkChars);
-            for (int i = 0; i < chunks.size(); i++) {
-                db.update(
-                        "INSERT INTO search_text_chunk(id, space_id, node_id, version_id, chunk_index, content) VALUES (?, ?, ?, ?, ?, ?)",
-                        IdWorker.getId(), spaceId, nodeId, versionId, i, chunks.get(i));
+            if (extractor.isIndexable(name, sizeBytes)) {
+                long profileId = ((Number) row.get("storage_profile_id")).longValue();
+                Path path = storageRouter.resolveReadablePath(profileId, String.valueOf(row.get("storage_key")));
+                String extracted = extractor.extractText(path, name, sizeBytes);
+                chunks = splitIntoChunks(extracted, chunkChars);
+                for (int i = 0; i < chunks.size(); i++) {
+                    db.update(
+                            "INSERT INTO search_text_chunk(id, space_id, node_id, version_id, chunk_index, content) VALUES (?, ?, ?, ?, ?, ?)",
+                            IdWorker.getId(), spaceId, nodeId, versionId, i, chunks.get(i));
+                }
             }
         }
         syncMeiliDoc(spaceId, nodeId, versionId, name, nodeType, chunks);
     }
 
     public int rebuildAll() {
-        var nodes = db.queryForList(
-                "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
-                        + "WHERE n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' LIMIT 5000");
         int count = 0;
-        for (var n : nodes) {
-            reindexNode(((Number) n.get("space_id")).longValue(), ((Number) n.get("id")).longValue());
-            count++;
+        long cursor = 0L;
+        while (true) {
+            var nodes = db.queryForList(
+                    "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
+                            + "WHERE n.id>? AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL "
+                            + "AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' "
+                            + "ORDER BY n.id ASC LIMIT 500",
+                    cursor);
+            if (nodes.isEmpty()) break;
+            for (var n : nodes) {
+                long nid = ((Number) n.get("id")).longValue();
+                reindexNode(((Number) n.get("space_id")).longValue(), nid);
+                cursor = nid;
+                count++;
+            }
         }
         return count;
     }
 
     public int rebuildBySpace(long spaceId) {
-        var nodes = db.queryForList(
-                "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
-                        + "WHERE n.space_id=? AND n.deleted_at IS NULL AND n.hidden=FALSE AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' LIMIT 5000",
-                spaceId);
         int count = 0;
-        for (var n : nodes) {
-            reindexNode(((Number) n.get("space_id")).longValue(), ((Number) n.get("id")).longValue());
-            count++;
+        long cursor = 0L;
+        while (true) {
+            var nodes = db.queryForList(
+                    "SELECT n.space_id, n.id FROM file_node n JOIN space s ON s.id=n.space_id "
+                            + "WHERE n.space_id=? AND n.id>? AND n.deleted_at IS NULL AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL "
+                            + "AND s.deleted=0 AND s.status='ACTIVE' AND s.kind<>'PRIVATE' "
+                            + "ORDER BY n.id ASC LIMIT 500",
+                    spaceId, cursor);
+            if (nodes.isEmpty()) break;
+            for (var n : nodes) {
+                long nid = ((Number) n.get("id")).longValue();
+                reindexNode(((Number) n.get("space_id")).longValue(), nid);
+                cursor = nid;
+                count++;
+            }
         }
         return count;
     }

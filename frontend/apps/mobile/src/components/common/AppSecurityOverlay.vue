@@ -2,11 +2,13 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { hasVaultToken, getPrivateSpaceToken, clearPrivateSpaceToken, onPrivateSessionChange } from '@repo/session/private-session'
 import { acknowledgeNativePrivacy, syncNativePrivacy } from '@/native/privacy'
+import { lockNativePrivateManualUploads } from '@/native/live-photo'
 import IosButton from '@/components/ios/IosButton.vue'
 import { Fingerprint } from '@lucide/vue'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import { getAccessToken } from '@repo/session/auth'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
+import { request } from '@repo/session/request'
 import { mobileDriveApi } from '@/api/drive'
 import {
   authenticateBiometric,
@@ -18,6 +20,7 @@ import {
   type BiometricAvailability,
 } from '@/native'
 
+const brandLogoUrl = `${import.meta.env.BASE_URL}brand/logo-mark.png`
 const privacyBlurActive = ref(false)
 const startupLocked = ref(Boolean(loadSecurityLockPrefs().appStartupLockEnabled && getAccessToken()))
 const biometricInfo = ref<BiometricAvailability>({
@@ -40,6 +43,7 @@ function lockAfterBackground() {
     clearPrivateSpaceToken()
     if (token) void mobileDriveApi.lockCurrentPrivateSession(token).catch(() => {})
   }
+  void lockNativePrivateManualUploads().catch(() => {})
 }
 async function onActive(event?: Event) {
   if ((event as CustomEvent<{ backgrounded?: boolean }> | undefined)?.detail?.backgrounded) lockAfterBackground()
@@ -66,9 +70,7 @@ async function handlePasswordUnlock() {
   verifying.value = true
   errorText.value = ''
   try {
-    // The application lock verifies the password; do not grant access to the private vault as a side effect.
-    const result = await mobileDriveApi.unlockVault(password.value, 15)
-    void mobileDriveApi.lockCurrentPrivateSession(result.privateToken).catch(() => {})
+    await request.post<boolean>('/v1/me/verify-password', { password: password.value })
     startupLocked.value = false
     password.value = ''
   } catch (err) {
@@ -121,14 +123,14 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-  <!-- 后台防偷窥高斯模糊遮罩 -->
+  <!-- 后台防偷窥隐私保护遮罩 -->
   <div
     v-if="privacyBlurActive"
     class="fixed inset-0 z-[2147483647] flex flex-col items-center justify-center bg-background select-none"
-    aria-label="后台隐私保护遮罩"
+    aria-label="挽月云盘"
   >
-    <CloudIllustration kind="shield" class="size-24" />
-    <p class="mt-3 text-sm font-semibold text-foreground">挽月云盘 隐私保护中</p>
+    <img :src="brandLogoUrl" alt="挽月云盘" class="h-20 w-20 object-contain" />
+    <p class="mt-3 text-xl font-semibold tracking-wide text-foreground">挽月云盘</p>
   </div>
 
   <!-- 应用启动锁界面（生物识别优先，失败/取消平滑降级密码输入） -->

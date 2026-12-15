@@ -26,6 +26,7 @@ public class VideoStreamingService {
         volatile String status = "PENDING";
         volatile String error;
         volatile Process process;
+        volatile boolean cancelled;
     }
     private final Path root;
     private final String ffmpeg;
@@ -51,25 +52,47 @@ public class VideoStreamingService {
                 r -> { var t = new Thread(r, "video-streaming"); t.setDaemon(true); return t; });
     }
 
-    public synchronized State getOrStart(MediaSource source, boolean retry) {
-        Job job = jobs.get(source.versionId());
-        if (job != null && "READY".equals(job.status) && !complete(source.versionId())) {
-            jobs.remove(source.versionId(), job);
-            job = null;
-        }
-        if (job == null && complete(source.versionId())) return state(source.versionId(), "READY", null);
-        if (job == null || (retry && "FAILED".equals(job.status))) {
-            if (jobs.size() >= 256) jobs.entrySet().removeIf(e -> Set.of("READY", "FAILED").contains(e.getValue().status));
-            job = new Job();
-            jobs.put(source.versionId(), job);
-            Job submitted = job;
-            try { executor.execute(() -> produce(source, submitted)); }
-            catch (RejectedExecutionException busy) {
+    private final ConcurrentHashMap<Long, Object> versionLocks = new ConcurrentHashMap<>();
+
+    public State getOrStart(MediaSource source, boolean retry) {
+        Object lock = versionLocks.computeIfAbsent(source.versionId(), k -> new Object());
+        synchronized (lock) {
+            Job job = jobs.get(source.versionId());
+            if (job != null && "READY".equals(job.status) && !complete(source.versionId())) {
                 jobs.remove(source.versionId(), job);
-                throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "视频处理队列繁忙，请稍后重试");
+                job = null;
             }
+            if (job == null && complete(source.versionId())) return state(source.versionId(), "READY", null);
+            if (job == null || (retry && "FAILED".equals(job.status))) {
+                if (jobs.size() >= 256) {
+                    jobs.entrySet().removeIf(e -> Set.of("READY", "FAILED").contains(e.getValue().status));
+                    versionLocks.keySet().removeIf(k -> !jobs.containsKey(k));
+                }
+                job = new Job();
+                jobs.put(source.versionId(), job);
+                Job submitted = job;
+                try { executor.execute(() -> produce(source, submitted)); }
+                catch (RejectedExecutionException busy) {
+                    jobs.remove(source.versionId(), job);
+                    throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "视频处理队列繁忙，请稍后重试");
+                }
+            }
+            return state(source.versionId(), job.status, job.error);
         }
-        return state(source.versionId(), job.status, job.error);
+    }
+
+    /** 终止指定版本的转码进程并清理磁盘 HLS 分片缓存 */
+    public void cancelAndCleanup(long versionId) {
+        Job job = jobs.remove(versionId);
+        if (job != null) {
+            job.cancelled = true;
+            Process p = job.process;
+            if (p != null && p.isAlive()) p.destroyForcibly();
+        }
+        versionLocks.remove(versionId);
+        if (versionId > 0) {
+            deleteDirectoryQuietly(directory(versionId));
+        }
     }
 
     public boolean hasPlayable(long version) {
@@ -172,8 +195,13 @@ public class VideoStreamingService {
             cmd.addAll(List.of("-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_playlist_type", "event",
                     "-hls_flags", "independent_segments+temp_file", "-hls_segment_filename", dir.resolve("segment-%06d.ts").toString(),
                     dir.resolve("index.m3u8").toString()));
+            if (job.cancelled) throw new IOException("视频任务已取消");
             process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             job.process = process;
+            if (job.cancelled) {
+                process.destroyForcibly();
+                throw new IOException("视频任务已取消");
+            }
             Process running = process;
             var diagnostics = new java.io.ByteArrayOutputStream();
             Thread drain = new Thread(() -> {
@@ -213,8 +241,19 @@ public class VideoStreamingService {
         } finally {
             if (process != null && process.isAlive()) process.destroyForcibly();
             if (inputProxy != null) inputProxy.close();
+            // 转码结束或失败后立即释放远程视频临时输入分块目录，避免双倍占盘
+            deleteDirectoryQuietly(directory(source.versionId()).resolve("input"));
             job.process = null;
         }
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (var stream = Files.walk(dir)) {
+            stream.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {}
     }
 
     @PreDestroy public void close() {

@@ -138,6 +138,9 @@ public class QrLoginService {
         if ("CONFIRMED".equals(current.status())) {
             throw BizException.conflict("该二维码已被使用，请刷新重试");
         }
+        if ("SCANNED".equals(current.status()) && !Long.valueOf(userId).equals(current.userId())) {
+            throw BizException.conflict("该二维码已被其他账号扫描，请刷新重试");
+        }
         writeTicket(qrId, new TicketState("SCANNED", userId, current.expiresAtEpochMs()));
     }
 
@@ -148,6 +151,12 @@ public class QrLoginService {
         }
         if ("CONFIRMED".equals(current.status())) {
             throw BizException.conflict("该二维码已被确认，请勿重复操作");
+        }
+        if (!"SCANNED".equals(current.status())) {
+            throw BizException.conflict("请先使用手机扫码后再确认登录");
+        }
+        if (!Long.valueOf(userId).equals(current.userId())) {
+            throw new BizException(HttpStatus.FORBIDDEN, 403, "仅限扫码账号本人确认登录");
         }
         writeTicket(qrId, new TicketState("CONFIRMED", userId, current.expiresAtEpochMs()));
     }
@@ -169,7 +178,8 @@ public class QrLoginService {
         long userId = consumed.userId();
         var rows = db.queryForList(
                 "SELECT u.display_name, u.status, COALESCE(s.session_version, 0) session_version "
-                        + "FROM sys_user u LEFT JOIN auth_user_security s ON s.user_id = u.id WHERE u.id = ?",
+                        + "FROM sys_user u JOIN auth_user_security s ON s.user_id = u.id AND s.deleted = 0 "
+                        + "WHERE u.id = ? AND u.deleted = 0",
                 userId);
         if (rows.isEmpty()) {
             throw new BizException(HttpStatus.UNAUTHORIZED, 401, "账号不存在");

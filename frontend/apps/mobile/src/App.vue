@@ -11,7 +11,6 @@ import FloatingAudioBar from '@/components/common/FloatingAudioBar.vue'
 import OfflineBanner from '@/components/common/OfflineBanner.vue'
 import PwaInstallBanner from '@/components/common/PwaInstallBanner.vue'
 import UndoToast from '@/components/common/UndoToast.vue'
-import UploadProgressCapsule from '@/components/common/UploadProgressCapsule.vue'
 import { startMessagesBridge, stopMessagesBridge } from '@/stores/messages'
 import { initUploadNetworkBridge } from '@/stores/uploads'
 
@@ -62,7 +61,6 @@ onBeforeUnmount(() => {
       ><button class="text-primary min-h-11 px-2" @click="retryNavigation">重试</button>
     </div>
     <FloatingAudioBar />
-    <UploadProgressCapsule />
     <PwaInstallBanner />
     <UndoToast />
     <FeedbackHost />

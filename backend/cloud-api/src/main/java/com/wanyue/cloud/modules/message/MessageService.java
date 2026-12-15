@@ -39,7 +39,7 @@ public class MessageService {
         db.update(
                 "INSERT INTO sys_message_receipt(id, message_id, user_id, is_read) VALUES (?, ?, ?, 0)",
                 IdWorker.getId(), messageId, targetUserId);
-        eventHub.pushNewMessage(targetUserId, String.valueOf(messageId), title, category, safeAction);
+        pushAfterCommit(() -> eventHub.pushNewMessage(targetUserId, String.valueOf(messageId), title, category, safeAction));
         return String.valueOf(messageId);
     }
 
@@ -59,21 +59,44 @@ public class MessageService {
             long targetUserId = resolveTargetUser(input.target());
             recipients = List.of(targetUserId);
         }
+        String safeTitle = input.title().strip();
         for (Long uid : recipients) {
             db.update("INSERT IGNORE INTO sys_message_receipt(id, message_id, user_id, is_read) VALUES (?, ?, ?, 0)",
                     IdWorker.getId(), messageId, uid);
-            eventHub.pushNewMessage(uid, String.valueOf(messageId), input.title().strip(), "SYSTEM", safeAction);
         }
+        List<Long> recipientSnapshot = List.copyOf(recipients);
+        pushAfterCommit(() -> {
+            for (Long uid : recipientSnapshot) {
+                eventHub.pushNewMessage(uid, String.valueOf(messageId), safeTitle, "SYSTEM", safeAction);
+            }
+        });
         return String.valueOf(messageId);
+    }
+
+    private void pushAfterCommit(Runnable action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            action.run();
+                        }
+                    });
+        } else {
+            action.run();
+        }
     }
 
     private long resolveTargetUser(String target) {
         String trimmed = target == null ? "" : target.strip();
         if (trimmed.isEmpty()) throw new BizException(HttpStatus.BAD_REQUEST, 400, "定向消息必须指定目标用户邮箱或 ID");
         if (trimmed.matches("^\\d{1,20}$")) {
-            Long id = Long.parseLong(trimmed);
-            Integer exists = db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id=? AND deleted=0 AND status=1", Integer.class, id);
-            if (exists != null && exists > 0) return id;
+            try {
+                Long id = Long.parseLong(trimmed);
+                Integer exists = db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id=? AND deleted=0 AND status=1", Integer.class, id);
+                if (exists != null && exists > 0) return id;
+            } catch (NumberFormatException ignored) {
+            }
         }
         var rows = db.queryForList(
                 "SELECT u.id FROM auth_identity ai JOIN sys_user u ON u.id=ai.user_id "

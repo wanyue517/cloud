@@ -80,7 +80,14 @@ jobs:
           cache: maven
       # Compile all modules and test sources; test execution is a separate job.
       - name: Maven 编译打包
-        run: bash ./mvnw -B -ntp -DskipTests package
+        run: >-
+          bash ./mvnw -B -ntp
+          -Dmaven.artifact.threads=2
+          -Daether.connector.http.retryHandler.count=5
+          -Daether.connector.http.retryHandler.interval=3000
+          -Daether.connector.http.retryHandler.intervalMax=15000
+          -Daether.connector.http.retryHandler.serviceUnavailable=429,500,502,503,504
+          -DskipTests package
 
   backend-tests:
     name: 后端 / 单元测试与集成测试
@@ -143,7 +150,14 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - name: 执行 Maven 测试
-        run: bash ./mvnw -B -ntp test
+        run: >-
+          bash ./mvnw -B -ntp
+          -Dmaven.artifact.threads=2
+          -Daether.connector.http.retryHandler.count=5
+          -Daether.connector.http.retryHandler.interval=3000
+          -Daether.connector.http.retryHandler.intervalMax=15000
+          -Daether.connector.http.retryHandler.serviceUnavailable=429,500,502,503,504
+          test
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@v6

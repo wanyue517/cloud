@@ -171,7 +171,7 @@ onBeforeUnmount(() => {
     <div v-else class="rounded-2xl border border-border bg-card p-5 max-w-xs w-full space-y-3" @click.stop>
       <p class="text-sm font-semibold text-foreground">文档在线转换失败</p>
       <p class="text-xs text-muted-foreground break-words">
-        {{ asset?.errorMessage || errorText || 'Office 转换服务（Gotenberg）未就绪或文档格式不受支持' }}
+        {{ asset?.errorMessage || errorText || '文档转换服务暂时不可用或该文档格式不受支持' }}
       </p>
       <div class="flex gap-2 pt-1">
         <IosButton

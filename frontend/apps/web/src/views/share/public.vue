@@ -2,7 +2,6 @@
 import { DEFAULT_LOGO_URL, resolveSiteName } from '@repo/ui/lib/brand'
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
 import folderIllustration from "@/assets/illustrations/folder.svg"
-import LivePhotoOverlay from '@repo/ui/LivePhotoOverlay.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -17,8 +16,11 @@ import {
   User,
 } from '@lucide/vue'
 import { Button } from '@repo/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@repo/ui/dialog'
 import { Input } from '@repo/ui/input'
+import type { DriveNode } from '@/api/drive'
+import ImagePreviewer, { type ImagePreviewSource } from '@/components/drive/preview/ImagePreviewer.vue'
+import PreviewModalShell from '@/components/drive/preview/PreviewModalShell.vue'
+import VideoPreviewer, { type VideoPreviewSource } from '@/components/drive/preview/VideoPreviewer.vue'
 import { shareApi, type PublicNode, type PublicShareMeta } from '@/api/share'
 import { request } from '@/utils/request'
 import '@/styles/drive.css'
@@ -36,10 +38,43 @@ const meta = ref<PublicShareMeta | null>(null)
 const password = ref('')
 const verifying = ref(false)
 const nodes = ref<PublicNode[]>([])
+const page = ref(1)
+const pageSize = 60
+const total = ref(0)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+const failedThumbs = ref<Set<string>>(new Set())
+const loadedThumbs = ref<Set<string>>(new Set())
 const view = ref<'list' | 'grid'>(localStorage.getItem('cloudlane.share.view') === 'grid' ? 'grid' : 'list')
 function setView(value: 'list' | 'grid') {
   view.value = value
   localStorage.setItem('cloudlane.share.view', value)
+}
+function canHaveThumbnail(node: PublicNode): boolean {
+  if (node.nodeType !== 'FILE' || failedThumbs.value.has(node.id)) return false
+  const m = (node.mimeType || '').toLowerCase()
+  const ext = node.name.includes('.') ? node.name.split('.').pop()!.toLowerCase() : ''
+  if (m.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic', 'heif', 'avif', 'svg'].includes(ext)) return true
+  if (m.startsWith('video/') || ['mp4', 'mov', 'webm', 'mkv', 'm4v', 'avi'].includes(ext)) return true
+  if (m === 'application/pdf' || ext === 'pdf') return true
+  if (['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'json', 'xml', 'csv', 'html', 'htm', 'js', 'ts', 'vue', 'java', 'py', 'css', 'sql', 'yml', 'yaml'].includes(ext)) return true
+  return false
+}
+function thumbnailUrl(nodeId: string, width = 360): string {
+  const params = new URLSearchParams({ nodeId, width: String(width) })
+  if (password.value.trim()) params.set('password', password.value.trim())
+  return `/api/v1/public/shares/${encodeURIComponent(token.value)}/thumbnail?${params.toString()}`
+}
+function markThumbLoaded(nodeId: string) {
+  if (loadedThumbs.value.has(nodeId)) return
+  const next = new Set(loadedThumbs.value)
+  next.add(nodeId)
+  loadedThumbs.value = next
+}
+function markThumbFailed(nodeId: string) {
+  if (failedThumbs.value.has(nodeId)) return
+  const next = new Set(failedThumbs.value)
+  next.add(nodeId)
+  failedThumbs.value = next
 }
 function openNode(node: PublicNode) {
   if (node.nodeType === 'FOLDER') void openSubfolder(node)
@@ -56,6 +91,116 @@ interface PreviewTarget {
 const previewTarget = ref<PreviewTarget | null>(null)
 const previewText = ref('')
 const previewTextLoading = ref(false)
+
+const previewFileNodes = computed(() => nodes.value.filter(n => n.nodeType === 'FILE'))
+const previewFileIndex = computed(() =>
+  previewTarget.value?.nodeId ? previewFileNodes.value.findIndex(n => n.id === previewTarget.value?.nodeId) : -1,
+)
+const canPreviewPrev = computed(() => previewFileIndex.value > 0)
+const canPreviewNext = computed(() => previewFileIndex.value >= 0 && previewFileIndex.value < previewFileNodes.value.length - 1)
+const previewKind = computed(() =>
+  previewTarget.value ? detectPreviewType(previewTarget.value.name, previewTarget.value.mimeType) : 'none',
+)
+const previewKindText = computed(() => {
+  switch (previewKind.value) {
+    case 'image': return '图片'
+    case 'pdf': return 'PDF'
+    case 'video': return '视频'
+    case 'audio': return '音频'
+    case 'html': return 'HTML'
+    case 'text': return '文本'
+    default: return '文件'
+  }
+})
+
+function toPreviewDriveNode(target: { id: string; name: string; size: number; mimeType: string }): DriveNode {
+  return {
+    id: target.id,
+    spaceId: '',
+    parentId: '0',
+    name: target.name,
+    nodeType: 'FILE',
+    size: target.size,
+    mimeType: target.mimeType,
+    revision: 0,
+    currentVersionId: null,
+    updatedAt: '',
+    hidden: false,
+    hasChildren: false,
+  }
+}
+
+const previewDriveNode = computed<DriveNode | null>(() =>
+  previewTarget.value
+    ? toPreviewDriveNode({
+        id: previewTarget.value.nodeId || meta.value?.nodeId || '',
+        name: previewTarget.value.name,
+        size: previewTarget.value.size,
+        mimeType: previewTarget.value.mimeType,
+      })
+    : null,
+)
+
+function buildPublicImageSource(nodeId?: string): ImagePreviewSource {
+  const effectiveId = nodeId || meta.value?.nodeId || ''
+  const pwd = password.value.trim() || undefined
+  return {
+    cacheKey: `pub-img:${token.value}:${effectiveId}`,
+    thumbKey: `pub-thumb:${token.value}:${effectiveId}`,
+    initialThumbUrl: effectiveId && !failedThumbs.value.has(effectiveId) ? thumbnailUrl(effectiveId, 480) : undefined,
+    fetchFullImage: () => shareApi.publicImage(token.value, pwd, nodeId),
+    livePhotoIdentity: `${token.value}:${effectiveId}`,
+    inspectLivePhoto: (retry) => shareApi.publicLivePhoto(token.value, pwd, nodeId, retry),
+    livePhotoAddress: () => shareApi.publicLiveAddress(token.value, pwd, nodeId),
+  }
+}
+
+function buildPublicVideoSource(nodeId?: string): VideoPreviewSource {
+  const effectiveId = nodeId || meta.value?.nodeId || ''
+  return {
+    posterUrl: effectiveId ? thumbnailUrl(effectiveId, 640) : undefined,
+    resolveStream: async () => ({ streamUrl: mediaUrl(nodeId), assetType: 'ORIGINAL' }),
+    allowDownload: Boolean(meta.value?.allowDownload),
+    disableProgress: true,
+  }
+}
+
+const singleDriveNode = computed<DriveNode | null>(() =>
+  meta.value && meta.value.nodeType === 'FILE'
+    ? toPreviewDriveNode({
+        id: meta.value.nodeId,
+        name: meta.value.nodeName,
+        size: meta.value.size,
+        mimeType: meta.value.mimeType,
+      })
+    : null,
+)
+const singleImageSource = computed<ImagePreviewSource | undefined>(() =>
+  singleDriveNode.value ? buildPublicImageSource(undefined) : undefined,
+)
+const singleVideoSource = computed<VideoPreviewSource | undefined>(() =>
+  singleDriveNode.value ? buildPublicVideoSource(undefined) : undefined,
+)
+
+const previewImageSource = computed<ImagePreviewSource | undefined>(() =>
+  previewTarget.value ? buildPublicImageSource(previewTarget.value.nodeId) : undefined,
+)
+
+const previewVideoSource = computed<VideoPreviewSource | undefined>(() =>
+  previewTarget.value ? buildPublicVideoSource(previewTarget.value.nodeId) : undefined,
+)
+
+function goPreviewPrev() {
+  if (!canPreviewPrev.value) return
+  const target = previewFileNodes.value[previewFileIndex.value - 1]
+  if (target) void openPreview(target)
+}
+
+function goPreviewNext() {
+  if (!canPreviewNext.value) return
+  const target = previewFileNodes.value[previewFileIndex.value + 1]
+  if (target) void openPreview(target)
+}
 
 function formatSize(bytes: number) {
   if (!bytes) return '0 B'
@@ -76,13 +221,6 @@ function mediaUrl(nodeId?: string) {
   if (password.value.trim()) params.set('password', password.value.trim())
   if (nodeId) params.set('nodeId', nodeId)
   return `/api/v1/public/shares/${encodeURIComponent(token.value)}/media?${params}`
-}
-
-function publicImageUrl(nodeId?: string) {
-  const params = new URLSearchParams()
-  if (password.value.trim()) params.set('password', password.value.trim())
-  if (nodeId) params.set('nodeId', nodeId)
-  return `/api/v1/public/shares/${encodeURIComponent(token.value)}/live-photo/image?${params}`
 }
 
 function detectPreviewType(name: string, mime: string): 'image' | 'pdf' | 'video' | 'audio' | 'html' | 'text' | 'none' {
@@ -172,12 +310,15 @@ async function unlock() {
   }
 }
 
-async function loadFolder(parentId: string) {
+async function loadFolder(parentId: string, nextPage = 1) {
   folderLoading.value = true
   error.value = ''
   try {
-    const res = await shareApi.publicShareNodes(token.value, password.value || undefined, parentId)
+    const res = await shareApi.publicShareNodes(token.value, password.value || undefined, parentId, nextPage, pageSize)
     nodes.value = res.items
+    total.value = typeof res.total === 'number' ? res.total : res.items.length
+    page.value = typeof res.page === 'number' ? res.page : nextPage
+    failedThumbs.value = new Set()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载目录失败'
   } finally {
@@ -187,14 +328,23 @@ async function loadFolder(parentId: string) {
 
 async function openSubfolder(node: PublicNode) {
   trail.value = [...trail.value, { id: node.id, name: node.name }]
-  await loadFolder(node.id)
+  await loadFolder(node.id, 1)
 }
 
 async function jumpTrail(index: number) {
   const target = trail.value[index]
   if (!target) return
   trail.value = trail.value.slice(0, index + 1)
-  await loadFolder(target.id)
+  await loadFolder(target.id, 1)
+}
+
+async function goPage(nextPage: number) {
+  const clamped = Math.min(totalPages.value, Math.max(1, nextPage))
+  if (clamped === page.value || folderLoading.value) return
+  const currentParent = trail.value[trail.value.length - 1]?.id ?? meta.value?.nodeId
+  if (!currentParent) return
+  await loadFolder(currentParent, clamped)
+  window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function downloadFile(nodeId?: string) {
@@ -215,8 +365,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col bg-[var(--app-canvas)] text-foreground">
-    <header class="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 sm:px-6">
+  <div class="flex min-h-screen flex-col text-foreground">
+    <header class="luminous-surface-l1 sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-6">
       <div class="flex min-w-0 items-center gap-2.5 font-semibold">
         <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-primary/10 text-primary">
           <img v-if="siteLogoUrl" :src="siteLogoUrl" :alt="siteName" class="size-full object-contain" />
@@ -278,7 +428,7 @@ onMounted(() => {
               
             >
               <img v-if="meta.nodeType === 'FOLDER'" :src="folderIllustration" class="size-11 object-contain" alt="" />
-              <CloudIllustration v-else :name="meta.nodeName" :mime-type="meta.mimeType" class="size-11" />
+              <CloudIllustration v-else :name="meta.nodeName" :mime-type="meta.mimeType" :live-photo="meta.livePhoto" class="size-11" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -337,13 +487,25 @@ onMounted(() => {
             <div v-if="view === 'list'" class="file-columns">
               <span>名称</span><span class="col-size">大小</span><span class="col-time">修改时间</span><span class="col-type">类型</span><span class="col-actions" />
             </div>
-            <div v-for="n in nodes" :key="n.id" class="file-item" role="listitem" tabindex="0" @click="openNode(n)" @keydown.enter.self="openNode(n)">
+            <div v-for="n in nodes" :key="n.id" class="file-item" :class="{ 'folder-item': n.nodeType === 'FOLDER' }" role="listitem" tabindex="0" @click="openNode(n)" @keydown.enter.self="openNode(n)">
               <template v-if="view === 'grid'">
                 <div class="file-thumb-stage">
-                  <span class="file-icon" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' }">
+                  <span v-if="!canHaveThumbnail(n) || !loadedThumbs.has(n.id)" class="file-icon" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' }">
                     <img v-if="n.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                    <CloudIllustration v-else :name="n.name" :mime-type="n.mimeType" class="file-type-illustration" />
+                    <CloudIllustration v-else :name="n.name" :mime-type="n.mimeType" :live-photo="n.livePhoto" variant="card" class="file-type-illustration" />
                   </span>
+                  <img
+                    v-if="canHaveThumbnail(n)"
+                    :src="thumbnailUrl(n.id, 480)"
+                    :alt="n.name"
+                    loading="lazy"
+                    decoding="async"
+                    draggable="false"
+                    class="file-thumb-img"
+                    :class="{ 'absolute inset-0 opacity-0': !loadedThumbs.has(n.id) }"
+                    @load="markThumbLoaded(n.id)"
+                    @error="markThumbFailed(n.id)"
+                  />
                   <span v-if="n.nodeType === 'FILE' && meta.allowDownload" class="item-more-wrap" @click.stop>
                     <Button variant="ghost" size="icon-xs" aria-label="下载文件" @click="downloadFile(n.id)"><Download :size="16" /></Button>
                   </span>
@@ -355,9 +517,21 @@ onMounted(() => {
               </template>
               <template v-else>
                 <span class="file-name">
-                  <span class="file-icon" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' }">
+                  <span class="file-icon relative overflow-hidden" :class="{ folder: n.nodeType === 'FOLDER', 'illustrated-file': n.nodeType === 'FILE' && (!canHaveThumbnail(n) || !loadedThumbs.has(n.id)) }">
                     <img v-if="n.nodeType === 'FOLDER'" :src="folderIllustration" class="folder-illustration" alt="" draggable="false" />
-                    <CloudIllustration v-else :name="n.name" :mime-type="n.mimeType" class="file-type-illustration" />
+                    <CloudIllustration v-else-if="!canHaveThumbnail(n) || !loadedThumbs.has(n.id)" :name="n.name" :mime-type="n.mimeType" :live-photo="n.livePhoto" class="file-type-illustration" />
+                    <img
+                      v-if="canHaveThumbnail(n)"
+                      :src="thumbnailUrl(n.id, 240)"
+                      :alt="n.name"
+                      loading="lazy"
+                      decoding="async"
+                      draggable="false"
+                      class="file-thumb-img"
+                      :class="{ 'absolute inset-0 opacity-0': !loadedThumbs.has(n.id) }"
+                      @load="markThumbLoaded(n.id)"
+                      @error="markThumbFailed(n.id)"
+                    />
                   </span>
                   <span class="filename" :title="n.name">{{ n.name }}</span>
                 </span>
@@ -370,26 +544,34 @@ onMounted(() => {
               </template>
             </div>
           </div>
+
+          <div
+            v-if="!folderLoading && totalPages > 1"
+            class="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4 text-xs text-muted-foreground"
+          >
+            <span class="tabular-nums">共 {{ total }} 项 · 第 {{ page }} / {{ totalPages }} 页</span>
+            <div class="flex items-center gap-2">
+              <Button variant="outline" size="sm" class="h-8 px-3" :disabled="page <= 1" @click="goPage(page - 1)">上一页</Button>
+              <Button variant="outline" size="sm" class="h-8 px-3" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</Button>
+            </div>
+          </div>
         </div>
 
         <!-- 单文件在线预览区 -->
         <div v-else class="flex flex-1 flex-col p-4 sm:p-6">
           <div
-            v-if="singleFilePreviewType === 'image'"
-            class="relative select-none touch-none flex flex-1 items-center justify-center rounded-xl border border-border/75 bg-muted/30 p-4"
+            v-if="singleFilePreviewType === 'image' && singleDriveNode"
+            class="flex h-[70vh] min-h-[420px] flex-col overflow-hidden rounded-xl border border-border/75 bg-muted/30"
           >
-            <img :src="publicImageUrl()" :alt="meta.nodeName" class="max-h-[68vh] rounded-lg object-contain shadow-xs" draggable="false" />
-            <LivePhotoOverlay :identity="`${token}:${meta.nodeId}`"
-              :inspect="(retry) => shareApi.publicLivePhoto(token, password || undefined, undefined, retry)"
-              :address="() => shareApi.publicLiveAddress(token, password || undefined)" />
+            <ImagePreviewer :node="singleDriveNode" :source="singleImageSource" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'pdf'" class="flex-1">
             <iframe :src="contentUrl(undefined, false)" class="h-[72vh] w-full rounded-xl border border-border/80 bg-white" title="PDF 预览" />
           </div>
 
-          <div v-else-if="singleFilePreviewType === 'video'" class="flex flex-1 items-center justify-center rounded-xl bg-black/95 p-2">
-            <video :src="mediaUrl()" preload="auto" playsinline controls :controlsList="meta.allowDownload ? undefined : 'nodownload'" class="max-h-[70vh] w-full rounded-lg" />
+          <div v-else-if="singleFilePreviewType === 'video' && singleDriveNode" class="flex h-[70vh] min-h-[420px] flex-col overflow-hidden rounded-xl bg-black">
+            <VideoPreviewer :node="singleDriveNode" :source="singleVideoSource" @download="downloadFile()" />
           </div>
 
           <div v-else-if="singleFilePreviewType === 'audio'" class="my-auto flex flex-col items-center gap-4 rounded-xl border border-border/75 bg-muted/25 px-6 py-12">
@@ -437,81 +619,104 @@ onMounted(() => {
       </div>
     </main>
 
-    <!-- 文件夹内文件预览弹窗 -->
-    <Dialog :open="!!previewTarget" @update:open="v => { if (!v) previewTarget = null }">
-      <DialogContent class="!max-w-4xl">
-        <template v-if="previewTarget">
-          <DialogHeader>
-            <DialogTitle class="flex items-center gap-2 truncate">
-              <CloudIllustration :name="previewTarget.name" :mime-type="previewTarget.mimeType" class="size-8" />
-              <span class="truncate">{{ previewTarget.name }}</span>
-            </DialogTitle>
-            <DialogDescription>{{ formatSize(previewTarget.size) }} · 只读预览</DialogDescription>
-          </DialogHeader>
-          <div class="max-h-[72vh] overflow-auto">
-            <div
-              v-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'image'"
-              class="relative select-none touch-none flex justify-center rounded-xl border border-border/75 bg-muted/30 p-3"
-            >
-              <img
-                :src="publicImageUrl(previewTarget.nodeId)"
-                :alt="previewTarget.name"
-                class="max-h-[66vh] rounded-lg object-contain"
-              />
+    <!-- 文件夹内文件预览弹窗（复用公共预览视图壳层 PreviewModalShell） -->
+    <PreviewModalShell
+      :open="!!previewTarget"
+      :title="previewTarget?.name || ''"
+      :kind-label="previewKindText"
+      :size-text="previewTarget ? formatSize(previewTarget.size) : ''"
+      :dark-canvas="previewKind === 'video'"
+      :floating-header="previewKind === 'video' || previewKind === 'image'"
+      :can-prev="canPreviewPrev"
+      :can-next="canPreviewNext"
+      :allow-download="Boolean(meta?.allowDownload && previewTarget?.nodeId)"
+      @close="previewTarget = null"
+      @prev="goPreviewPrev"
+      @next="goPreviewNext"
+      @download="previewTarget?.nodeId && downloadFile(previewTarget.nodeId)"
+    >
+      <template v-if="previewTarget && previewDriveNode">
+        <ImagePreviewer
+          v-if="previewKind === 'image'"
+          :key="`img-${previewTarget.nodeId}`"
+          :node="previewDriveNode"
+          :source="previewImageSource"
+          :can-prev="canPreviewPrev"
+          :can-next="canPreviewNext"
+          @prev="goPreviewPrev"
+          @next="goPreviewNext"
+        />
+
+        <div v-else-if="previewKind === 'pdf'" class="flex flex-1 min-h-0 p-3">
+          <iframe
+            :src="contentUrl(previewTarget.nodeId, false)"
+            class="h-full min-h-0 flex-1 w-full rounded-xl border border-border/80 bg-white"
+            title="PDF 预览"
+          />
+        </div>
+
+        <VideoPreviewer
+          v-else-if="previewKind === 'video'"
+          :key="`vid-${previewTarget.nodeId}`"
+          :node="previewDriveNode"
+          :source="previewVideoSource"
+          @download="previewTarget?.nodeId && downloadFile(previewTarget.nodeId)"
+        />
+
+        <div
+          v-else-if="previewKind === 'audio'"
+          class="flex flex-1 min-h-0 flex-col items-center justify-center gap-4 p-6"
+        >
+          <CloudIllustration kind="audio" class="size-20" />
+          <p class="max-w-full truncate text-sm font-medium">{{ previewTarget.name }}</p>
+          <audio
+            :key="previewTarget.nodeId"
+            :src="mediaUrl(previewTarget.nodeId)"
+            preload="metadata"
+            controls
+            :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
+            class="w-full max-w-md"
+          />
+        </div>
+
+        <div v-else-if="previewKind === 'html'" class="flex flex-1 min-h-0 flex-col gap-3 p-4">
+          <div class="flex shrink-0 justify-end">
+            <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="HTML 预览模式">
+              <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'render' ? 'default' : 'ghost'" @click="modalHtmlMode = 'render'">
+                <Eye :size="13" /> 效果预览
+              </Button>
+              <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'source' ? 'default' : 'ghost'" @click="modalHtmlMode = 'source'">
+                <Code2 :size="13" /> 源码模式
+              </Button>
             </div>
-            <iframe
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'pdf'"
-              :src="contentUrl(previewTarget.nodeId, false)"
-              class="h-[68vh] w-full rounded-xl border border-border/80 bg-white"
-              title="PDF 预览"
-            />
-            <video
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'video'"
-              :src="mediaUrl(previewTarget.nodeId)"
-              preload="auto"
-              playsinline
-              controls
-              :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
-              class="max-h-[66vh] w-full rounded-xl bg-black"
-            />
-            <audio
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'audio'"
-              :src="mediaUrl(previewTarget.nodeId)"
-              preload="metadata"
-              controls
-              :controlsList="meta?.allowDownload ? undefined : 'nodownload'"
-              class="mx-auto my-6 w-full max-w-md"
-            />
-            <div v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'html'" class="space-y-3">
-              <div class="flex justify-end">
-                <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="HTML 预览模式">
-                  <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'render' ? 'default' : 'ghost'" @click="modalHtmlMode = 'render'">
-                    <Eye :size="13" /> 效果预览
-                  </Button>
-                  <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :variant="modalHtmlMode === 'source' ? 'default' : 'ghost'" @click="modalHtmlMode = 'source'">
-                    <Code2 :size="13" /> 源码模式
-                  </Button>
-                </div>
-              </div>
-              <p v-if="previewTextLoading" class="py-8 text-center text-xs text-muted-foreground">正在加载…</p>
-              <iframe
-                v-else-if="modalHtmlMode === 'render'"
-                :srcdoc="previewText"
-                sandbox="allow-scripts allow-forms allow-popups"
-                referrerpolicy="no-referrer"
-                title="HTML 渲染预览"
-                class="h-[64vh] w-full rounded-xl border border-border/80 bg-white"
-              />
-              <pre v-else class="whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6">{{ previewText }}</pre>
-            </div>
-            <pre
-              v-else-if="detectPreviewType(previewTarget.name, previewTarget.mimeType) === 'text'"
-              class="whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6"
-            >{{ previewTextLoading ? '正在加载…' : previewText }}</pre>
           </div>
-        </template>
-      </DialogContent>
-    </Dialog>
+          <p v-if="previewTextLoading" class="my-auto text-center text-xs text-muted-foreground">正在加载…</p>
+          <iframe
+            v-else-if="modalHtmlMode === 'render'"
+            :srcdoc="previewText"
+            sandbox="allow-scripts allow-forms allow-popups"
+            referrerpolicy="no-referrer"
+            title="HTML 渲染预览"
+            class="flex-1 min-h-0 w-full rounded-xl border border-border/80 bg-white"
+          />
+          <pre v-else class="flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6">{{ previewText }}</pre>
+        </div>
+
+        <div v-else-if="previewKind === 'text'" class="flex flex-1 min-h-0 p-4">
+          <pre class="flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-muted/30 p-4 font-mono text-xs leading-6">{{ previewTextLoading ? '正在加载…' : previewText }}</pre>
+        </div>
+
+        <div v-else class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 p-6 text-center">
+          <CloudIllustration kind="unsupported" class="size-20" />
+          <p class="text-sm text-muted-foreground">
+            {{ meta?.allowDownload ? '该文件格式暂不支持在线预览，点击下方按钮即可下载查看。' : '该文件格式暂不支持在线预览，且分享者已关闭下载权限。' }}
+          </p>
+          <Button v-if="meta?.allowDownload && previewTarget.nodeId" size="sm" @click="downloadFile(previewTarget.nodeId)">
+            <Download :size="14" /> 下载文件
+          </Button>
+        </div>
+      </template>
+    </PreviewModalShell>
   </div>
 </template>
 

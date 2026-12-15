@@ -109,6 +109,8 @@ public class SystemPolicyService {
     public long uploadMaxFileMb() { return getLong("upload_max_file_mb", 10240L, 1L, 102400L); }
     public long uploadMaxFileBytes() { return uploadMaxFileMb() * 1024L * 1024L; }
     public int uploadMaxConcurrentSessions() { return getInt("upload_max_concurrent_sessions", 20, 1, 100); }
+    public int clientUploadConcurrency() { return getInt("client_upload_concurrency", 3, 1, 6); }
+    public int clientDownloadConcurrency() { return getInt("client_download_concurrency", 3, 1, 6); }
     public int uploadSessionTtlHours() { return getInt("upload_session_ttl_hours", 24, 1, 168); }
     public long userDefaultQuotaGb() { return getLong("user_default_quota_gb", 100L, 0L, 102400L); }
     public long userDefaultQuotaBytes() { return userDefaultQuotaGb() * 1024L * 1024L * 1024L; }

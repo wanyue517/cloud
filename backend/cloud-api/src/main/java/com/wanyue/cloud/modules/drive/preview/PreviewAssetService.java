@@ -40,9 +40,10 @@ public class PreviewAssetService {
     private int videoProbeTimeoutSeconds = 60;
     @Value("${cloud.preview.video-transcode-timeout-seconds:1800}")
     private int videoTranscodeTimeoutSeconds = 1800;
-    @Value("${cloud.preview.video-max-source-bytes:9223372036854775807}")
-    private long videoMaxSourceBytes = Long.MAX_VALUE;
+    @Value("${cloud.preview.video-max-source-bytes:209715200}")
+    private long videoMaxSourceBytes = 209715200L;
     private final Semaphore concurrencyGuard;
+    private final Set<String> scheduledAssets = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor;
     private final HttpClient httpClient;
 
@@ -65,7 +66,7 @@ public class PreviewAssetService {
         this.maxSourceBytes = Math.max(1024L * 1024, maxSourceBytes);
         int pool = Math.max(1, maxConcurrency);
         this.concurrencyGuard = new Semaphore(pool);
-        this.executor = Executors.newFixedThreadPool(pool, r -> {
+        this.executor = new ThreadPoolExecutor(pool, pool, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16), r -> {
             Thread t = new Thread(r, "preview-worker");
             t.setDaemon(true);
             return t;
@@ -92,20 +93,29 @@ public class PreviewAssetService {
         }
         Optional<PreviewAsset> existing = findAsset(versionId, normalizedType);
         if (existing.isPresent()) {
-            if ("LIVE_PHOTO_MP4".equals(normalizedType)) {
-                var asset = existing.get();
-                if ("READY".equals(asset.status())) {
-                    try { resolveReadyAssetPath(versionId, normalizedType); return asset; }
-                    catch (BizException missing) {
-                        db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,attempt_count=attempt_count+1 WHERE id=? AND status='READY'", Long.parseLong(asset.id()));
-                    }
+            var asset = existing.get();
+            if ("READY".equals(asset.status())) {
+                if ("VIDEO_MP4".equals(normalizedType) && findReadyRemoteVideo(versionId).isPresent()) {
+                    return asset;
                 }
-                if ("PROCESSING".equals(asset.status()))
-                    db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL WHERE id=? AND status='PROCESSING' AND updated_at<TIMESTAMPADD(SECOND,-?,UTC_TIMESTAMP(3))", Long.parseLong(asset.id()), videoTranscodeTimeoutSeconds + 60);
-                submitAsync(asset.id(), versionId, normalizedType, source);
-                return findAsset(versionId, normalizedType).orElse(asset);
+                try {
+                    resolveReadyAssetPath(versionId, normalizedType);
+                    return asset;
+                } catch (BizException missing) {
+                    db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,attempt_count=attempt_count+1,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='READY'",
+                            Long.parseLong(asset.id()));
+                }
             }
-            return existing.get();
+            if ("PROCESSING".equals(asset.status())) {
+                long staleSec = "OFFICE_PDF".equals(normalizedType) ? Math.max(timeoutSeconds + 60L, 300L) : (videoTranscodeTimeoutSeconds + 60L);
+                db.update("UPDATE preview_asset SET status='PENDING',error_message=NULL,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PROCESSING' AND updated_at<TIMESTAMPADD(SECOND,-?,UTC_TIMESTAMP(3))",
+                        Long.parseLong(asset.id()), staleSec);
+            }
+            PreviewAsset refreshed = findAsset(versionId, normalizedType).orElse(asset);
+            if ("PENDING".equals(refreshed.status())) {
+                submitAsync(refreshed.id(), versionId, normalizedType, source);
+            }
+            return refreshed;
         }
         long id = IdWorker.getId();
         db.update(
@@ -158,6 +168,32 @@ public class PreviewAssetService {
             throw BizException.notFound("预览派生文件不存在");
         }
         return resolved;
+    }
+
+    public record RemotePreviewRef(long profileId, String storageKey, long sizeBytes) {}
+
+    public Optional<RemotePreviewRef> findReadyRemoteVideo(long versionId) {
+        var rows = db.queryForList(
+                "SELECT storage_profile_id, storage_key, size_bytes FROM preview_asset "
+                        + "WHERE version_id=? AND asset_type='VIDEO_MP4' AND status='READY' "
+                        + "AND storage_profile_id IS NOT NULL AND storage_key IS NOT NULL",
+                versionId);
+        if (rows.isEmpty()) return Optional.empty();
+        var row = rows.get(0);
+        return Optional.of(new RemotePreviewRef(
+                ((Number) row.get("storage_profile_id")).longValue(),
+                String.valueOf(row.get("storage_key")),
+                row.get("size_bytes") == null ? 0L : ((Number) row.get("size_bytes")).longValue()));
+    }
+
+    public void registerClientRemoteVideo(long fileId, long versionId, long profileId, String storageKey, long sizeBytes) {
+        long id = IdWorker.getId();
+        db.update(
+                "INSERT INTO preview_asset(id, file_id, version_id, asset_type, status, mime_type, storage_key, storage_profile_id, size_bytes, error_message, attempt_count, updated_at) "
+                        + "VALUES (?, ?, ?, 'VIDEO_MP4', 'READY', 'video/mp4', ?, ?, ?, NULL, 1, UTC_TIMESTAMP(3)) "
+                        + "ON DUPLICATE KEY UPDATE status='READY', mime_type='video/mp4', storage_key=VALUES(storage_key), "
+                        + "storage_profile_id=VALUES(storage_profile_id), size_bytes=VALUES(size_bytes), error_message=NULL, updated_at=UTC_TIMESTAMP(3)",
+                id, fileId, versionId, storageKey, profileId, sizeBytes);
     }
 
     public boolean hasReadyVideo(long versionId) {
@@ -318,75 +354,92 @@ public class PreviewAssetService {
     }
 
     private void submitAsync(String assetId, long versionId, String assetType, java.util.function.Supplier<DriveModels.Content> loader) {
-        executor.submit(() -> {
-            boolean acquired = false;
-            try {
-                acquired = concurrencyGuard.tryAcquire(timeoutSeconds, TimeUnit.SECONDS);
-                if (!acquired) {
-                    markFailed(assetId, "转换队列繁忙，等待资源超时，请稍后重试");
-                    return;
-                }
-                if (db.update("UPDATE preview_asset SET status='PROCESSING', updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'",
-                        Long.parseLong(assetId)) == 0) return;
-                DriveModels.Content source = loader.get();
-                if ("OFFICE_PDF".equals(assetType)) {
-                    convertOfficeViaGotenberg(assetId, versionId, source);
-                } else if ("VIDEO_MP4".equals(assetType) || "LIVE_PHOTO_MP4".equals(assetType)) {
-                    Path extracted = null;
-                    try {
-                        if ("LIVE_PHOTO_MP4".equals(assetType) && "IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))) {
-                            var segment = MotionPhotoReader.find(source.path())
-                                    .orElseThrow(() -> BizException.notFound("未检测到支持的动态照片视频"));
-                            extracted = Files.createTempFile(previewRoot, "motion-", ".mp4");
-                            MotionPhotoReader.extract(source.path(), segment, extracted);
-                            source = new DriveModels.Content(extracted, Files.size(extracted), "motion.mp4", "video/mp4");
-                        }
-                        transcodeVideoViaFfmpeg(assetId, versionId, source, assetType);
-                    } finally {
-                        if (extracted != null) Files.deleteIfExists(extracted);
+        if (!scheduledAssets.add(assetId)) return;
+        try {
+            executor.submit(() -> {
+                boolean acquired = false;
+                try {
+                    acquired = concurrencyGuard.tryAcquire(timeoutSeconds, TimeUnit.SECONDS);
+                    if (!acquired) {
+                        markFailed(assetId, "转换队列繁忙，等待资源超时，请稍后重试");
+                        return;
                     }
+                    if (db.update("UPDATE preview_asset SET status='PROCESSING', updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'",
+                            Long.parseLong(assetId)) == 0) return;
+                    DriveModels.Content source = loader.get();
+                    if ("OFFICE_PDF".equals(assetType)) {
+                        convertOfficeViaGotenberg(assetId, versionId, source);
+                    } else if ("VIDEO_MP4".equals(assetType) || "LIVE_PHOTO_MP4".equals(assetType)) {
+                        Path extracted = null;
+                        try {
+                            if ("LIVE_PHOTO_MP4".equals(assetType) && "IMAGE".equals(MediaTimelineService.detectMediaType(source.name(), source.mimeType()))) {
+                                var segment = MotionPhotoReader.find(source.path())
+                                        .orElseThrow(() -> BizException.notFound("未检测到支持的动态照片视频"));
+                                extracted = Files.createTempFile(previewRoot, "motion-", ".mp4");
+                                MotionPhotoReader.extract(source.path(), segment, extracted);
+                                source = new DriveModels.Content(extracted, Files.size(extracted), "motion.mp4", "video/mp4");
+                            }
+                            transcodeVideoViaFfmpeg(assetId, versionId, source, assetType);
+                        } finally {
+                            if (extracted != null) Files.deleteIfExists(extracted);
+                        }
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    markFailed(assetId, "转换任务被中断");
+                } catch (Exception e) {
+                    markFailed(assetId, e.getMessage() == null ? "预览转换失败" : e.getMessage());
+                } finally {
+                    if (acquired) concurrencyGuard.release();
+                    scheduledAssets.remove(assetId);
                 }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                markFailed(assetId, "转换任务被中断");
-            } catch (Exception e) {
-                markFailed(assetId, e.getMessage() == null ? "预览转换失败" : e.getMessage());
-            } finally {
-                if (acquired) concurrencyGuard.release();
-            }
-        });
+            });
+        } catch (RejectedExecutionException busy) {
+            db.update("UPDATE preview_asset SET status='FAILED', error_message=?, updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='PENDING'",
+                    "预览转换队列繁忙，请稍后重试", Long.parseLong(assetId));
+            scheduledAssets.remove(assetId);
+        }
     }
 
     private void convertOfficeViaGotenberg(String assetId, long versionId, DriveModels.Content source) throws Exception {
         String boundary = "----CloudlaneGotenberg" + UUID.randomUUID().toString().replace("-", "");
-        byte[] fileBytes = Files.readAllBytes(source.path());
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        body.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write(("Content-Disposition: form-data; name=\"files\"; filename=\"" + source.name().replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.UTF_8));
-        body.write(fileBytes);
-        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(gotenbergUrl + "/forms/libreoffice/convert"))
-                .timeout(Duration.ofSeconds(timeoutSeconds))
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
-                .build();
-        HttpResponse<byte[]> resp;
+        Files.createDirectories(previewRoot);
+        Path reqTemp = Files.createTempFile(previewRoot, "gotenberg-req-", ".tmp");
+        Path respTemp = Files.createTempFile(previewRoot, "gotenberg-resp-", ".tmp");
         try {
-            resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (IOException e) {
-            throw new IOException("Gotenberg 转换服务未启动或不可达 (" + gotenbergUrl + ")，请启用 office profile 后重试");
+            try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(reqTemp))) {
+                out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("Content-Disposition: form-data; name=\"files\"; filename=\"" + source.name().replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                Files.copy(source.path(), out);
+                out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(gotenbergUrl + "/forms/libreoffice/convert"))
+                    .timeout(Duration.ofSeconds(timeoutSeconds))
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .POST(HttpRequest.BodyPublishers.ofFile(reqTemp))
+                    .build();
+            HttpResponse<Path> resp;
+            try {
+                resp = httpClient.send(req, HttpResponse.BodyHandlers.ofFile(respTemp));
+            } catch (IOException e) {
+                throw new IOException("文档在线预览服务暂不可用，请稍后重试或下载原件查看");
+            }
+            long respSize = Files.exists(respTemp) ? Files.size(respTemp) : 0L;
+            if (resp.statusCode() != 200 || respSize == 0L) {
+                throw new IOException("文档在线转换失败，请稍后重试或下载原件查看");
+            }
+            String key = "office/" + versionId + ".pdf";
+            Path target = previewRoot.resolve(key).normalize();
+            Files.createDirectories(target.getParent());
+            Files.move(respTemp, target, StandardCopyOption.REPLACE_EXISTING);
+            markReady(assetId, key, "application/pdf", respSize);
+        } finally {
+            Files.deleteIfExists(reqTemp);
+            Files.deleteIfExists(respTemp);
         }
-        if (resp.statusCode() != 200 || resp.body() == null || resp.body().length == 0) {
-            throw new IOException("Gotenberg 转换失败，状态码: " + resp.statusCode());
-        }
-        String key = "office/" + versionId + ".pdf";
-        Path target = previewRoot.resolve(key).normalize();
-        Files.createDirectories(target.getParent());
-        Files.write(target, resp.body(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-        markReady(assetId, key, "application/pdf", resp.body().length);
     }
 
     private void transcodeVideoViaFfmpeg(String assetId, long versionId, DriveModels.Content source, String assetType) throws Exception {
@@ -412,28 +465,37 @@ public class PreviewAssetService {
         } catch (IOException e) {
             throw new IOException("FFmpeg 未安装或不可执行 (" + ffmpegBin + ")，请安装 FFmpeg 后重试");
         }
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        Thread drainer = new Thread(() -> {
-            try (InputStream in = process.getInputStream()) {
-                output.write(in.readNBytes(16 * 1024));
-                in.transferTo(OutputStream.nullOutputStream());
-            } catch (IOException ignored) {}
-        });
-        drainer.start();
-        boolean finished = process.waitFor(Math.max(5, videoTranscodeTimeoutSeconds), TimeUnit.SECONDS);
-        if (!finished) {
-            process.destroyForcibly();
-            Files.deleteIfExists(temp);
-            throw new IOException("FFmpeg 视频转码超时（超过 " + videoTranscodeTimeoutSeconds + " 秒）");
+        boolean moved = false;
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            Thread drainer = new Thread(() -> {
+                try (InputStream in = process.getInputStream()) {
+                    output.write(in.readNBytes(16 * 1024));
+                    in.transferTo(OutputStream.nullOutputStream());
+                } catch (IOException ignored) {}
+            });
+            drainer.start();
+            boolean finished = process.waitFor(Math.max(5, videoTranscodeTimeoutSeconds), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                throw new IOException("FFmpeg 视频转码超时（超过 " + videoTranscodeTimeoutSeconds + " 秒）");
+            }
+            drainer.join(2000);
+            if (process.exitValue() != 0 || !Files.isRegularFile(temp)) {
+                org.slf4j.LoggerFactory.getLogger(PreviewAssetService.class).warn("FFmpeg failed for version {} ({}): {}", versionId, assetType, output.toString(StandardCharsets.UTF_8));
+                throw new IOException("FFmpeg 转码失败，退出码: " + process.exitValue());
+            }
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
+            markReady(assetId, key, "video/mp4", Files.size(target));
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+            if (!moved) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) {}
+            }
         }
-        drainer.join(2000);
-        if (process.exitValue() != 0 || !Files.isRegularFile(temp)) {
-            Files.deleteIfExists(temp);
-            org.slf4j.LoggerFactory.getLogger(PreviewAssetService.class).warn("FFmpeg failed for version {} ({}): {}", versionId, assetType, output.toString(StandardCharsets.UTF_8));
-            throw new IOException("FFmpeg 转码失败，退出码: " + process.exitValue());
-        }
-        Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        markReady(assetId, key, "video/mp4", Files.size(target));
     }
 
     static List<String> compatibilityArguments(VideoProbe probe) {
@@ -474,7 +536,7 @@ public class PreviewAssetService {
 
     private void markReady(String assetId, String storageKey, String mimeType, long sizeBytes) {
         db.update(
-                "UPDATE preview_asset SET status='READY', storage_key=?, mime_type=?, size_bytes=?, error_message=NULL, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
+                "UPDATE preview_asset SET status='READY', storage_profile_id=NULL, storage_key=?, mime_type=?, size_bytes=?, error_message=NULL, updated_at=UTC_TIMESTAMP(3) WHERE id=?",
                 storageKey, mimeType, sizeBytes, Long.parseLong(assetId));
     }
 

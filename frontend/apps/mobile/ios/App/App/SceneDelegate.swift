@@ -6,6 +6,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var privacyCover: UIView?
     private var wasBackgrounded = false
+    private var backgroundEnteredAt: Date?
     private var inForeground = true
     private var recoveryReloadAttempted = false
     private var privacyGeneration = 0
@@ -18,14 +19,39 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let cover = UIView(frame: window.bounds)
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         cover.backgroundColor = .systemBackground
-        cover.accessibilityLabel = "挽月云盘 隐私保护"
-        let label = UILabel()
-        label.text = "挽月云盘"
-        label.font = .systemFont(ofSize: 26, weight: .semibold)
-        label.textColor = .label
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cover.addSubview(label)
-        NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: cover.centerXAnchor), label.centerYAnchor.constraint(equalTo: cover.centerYAnchor)])
+        cover.accessibilityLabel = "挽月云盘"
+
+        let logoView = UIImageView()
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        logoView.contentMode = .scaleAspectFit
+        if let brandImage = UIImage(named: "BrandLogo") {
+            logoView.image = brandImage
+        } else {
+            logoView.image = UIImage(systemName: "cloud.fill")
+            logoView.tintColor = .systemBlue
+        }
+        NSLayoutConstraint.activate([
+            logoView.widthAnchor.constraint(equalToConstant: 80),
+            logoView.heightAnchor.constraint(equalToConstant: 80),
+        ])
+
+        let titleLabel = UILabel()
+        titleLabel.text = "挽月云盘"
+        titleLabel.font = .systemFont(ofSize: 20, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [logoView, titleLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: cover.centerYAnchor, constant: -12),
+        ])
+
         window.addSubview(cover)
         privacyCover = cover
     }
@@ -38,11 +64,18 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         inForeground = false
         wasBackgrounded = true
+        backgroundEnteredAt = Date()
         recoveryReloadAttempted = false
         BackupBackgroundTransfer.shared.enteredBackground()
+        ManualUploadLease.shared.enteredBackground()
         NativeBackgroundBackupManager.shared.handleEnteredBackground()
         coverWindow()
-        (window?.rootViewController as? CloudlaneViewController)?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
+        // 原生全屏视频播放期间，下拉 iOS 通知栏也会触发 sceneDidEnterBackground；
+        // 暂缓立即派发 cloudlane-native-background 锁定私密会话，交由回到前台时按停留时长判定，避免看片拉通知栏立刻中断播放。
+        let vc = window?.rootViewController as? CloudlaneViewController
+        if !(vc?.presentedViewController is CloudlaneVideoPlayerController) {
+            vc?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('cloudlane-native-background'))", completionHandler: nil)
+        }
     }
     func sceneWillEnterForeground(_ scene: UIScene) {
         inForeground = true
@@ -53,8 +86,33 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // The web layer must first render any startup/vault lock, then acknowledge.
         inForeground = true
         NativeBackgroundBackupManager.shared.handleBecameActive()
+        let bgElapsed = backgroundEnteredAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundEnteredAt = nil
+        // 1) 若仅下拉通知栏/控制中心/系统弹窗（未真正进入后台），直接移除隐私保护遮罩。
+        if !wasBackgrounded {
+            acknowledgePrivacyReady()
+            return
+        }
+        // 2) 若当前存在原生全屏弹窗（如原生视频播放器 CloudlaneVideoPlayerController），
+        //    底层 WKWebView 已被完全遮挡，iOS 会挂起其 JS/渲染管线导致 evaluateJavaScript 回调不触发；
+        //    视频播放期间短时（<15s）拉通知栏收起不触发私密锁定，真正切后台超过 15s 仍正常锁定。
+        if let vc = window?.rootViewController as? CloudlaneViewController, vc.presentedViewController != nil {
+            let isVideoPlayer = vc.presentedViewController is CloudlaneVideoPlayerController
+            let shouldLock = !(isVideoPlayer && bgElapsed < 15.0)
+            let flag = shouldLock ? "true" : "false"
+            let script = "window.dispatchEvent(new CustomEvent('cloudlane-native-active',{detail:{backgrounded:\(flag)}}))"
+            vc.webView?.evaluateJavaScript(script, completionHandler: nil)
+            acknowledgePrivacyReady()
+            return
+        }
         privacyGeneration += 1
-        notifyWebActive(generation: privacyGeneration, attempt: 0)
+        let gen = privacyGeneration
+        notifyWebActive(generation: gen, attempt: 0)
+        // 墙钟兜底：若 WebKit 挂起导致 evaluateJavaScript 连回调都不触发，2 秒后强制移除遮罩，绝不永久卡死。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self, gen == self.privacyGeneration, self.inForeground, self.privacyCover != nil else { return }
+            self.acknowledgePrivacyReady()
+        }
     }
 
     private func reloadWebViewToRoot(_ webView: WKWebView) {
@@ -91,7 +149,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             let mounted = (result as? Bool) == true
             // Recover automatically if iOS terminated the WKWebView WebContent process
             // in the background or a deep-route reload failed to boot the Vue app.
-            if (error != nil || (!mounted && attempt >= 3)), !self.recoveryReloadAttempted {
+            if vc.presentedViewController == nil, (error != nil || (!mounted && attempt >= 3)), !self.recoveryReloadAttempted {
                 self.recoveryReloadAttempted = true
                 self.reloadWebViewToRoot(webView)
             }

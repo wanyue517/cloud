@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { accountApi, type UserProfile } from '@/api/account'
 import { normalizeErrorMessage } from '@repo/drive-core/errors'
+import { setOfflineCacheScope } from '@/native/offline-cache'
 export { computeQuotaState, type QuotaState } from '@/lib/quota'
 
 export const userState = reactive<{
@@ -28,6 +29,7 @@ export async function fetchUserProfile(force = false): Promise<UserProfile | nul
     .then(profile => {
       if (epoch !== profileEpoch) return null
       userState.profile = profile
+      setOfflineCacheScope(profile.id || '')
       return profile
     })
     .catch(err => {
@@ -53,4 +55,5 @@ export function clearUserProfile() {
   userState.loading = false
   userState.profile = null
   userState.error = ''
+  setOfflineCacheScope('')
 }

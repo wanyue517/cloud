@@ -3,59 +3,69 @@ import { Network as CapNetwork } from '@capacitor/network'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { isNativeApp } from './platform'
 
-/**
- * 统一监听前后台切换：
- * - Capacitor 原生 App：订阅 App.addListener('appStateChange')
- * - Web H5：监听 document.visibilitychange
- */
-export function onAppStateChange(callback: (isActive: boolean) => void): () => void {
-  const cleanups: Array<() => void> = []
+const appStateSubscribers = new Set<(isActive: boolean) => void>()
+let appStateInitialized = false
+let appStatePrevious: boolean | undefined
 
-  // Only listen to document.visibilitychange on Web H5.
-  // In Capacitor native apps, presenting native UI (AVPlayerViewController, PHPicker,
-  // UIDocumentPicker, FaceID) obscures the WebView and fires visibilitychange='hidden'
-  // even though the app is still in the foreground.
+function broadcastAppState(active: boolean) {
+  if (appStatePrevious === active) return
+  appStatePrevious = active
+  for (const subscriber of appStateSubscribers) {
+    try { subscriber(active) } catch { /* ignore */ }
+  }
+}
+
+function ensureAppStateListeners() {
+  if (appStateInitialized) return
+  appStateInitialized = true
+
   if (!isNativeApp() && typeof document !== 'undefined') {
-    const onVis = () => {
-      callback(document.visibilityState === 'visible')
-    }
+    const onVis = () => broadcastAppState(document.visibilityState === 'visible')
+    const onFocus = () => { if (document.visibilityState === 'visible') broadcastAppState(true) }
     document.addEventListener('visibilitychange', onVis)
-    cleanups.push(() => document.removeEventListener('visibilitychange', onVis))
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('pageshow', onFocus)
+    return
   }
 
   if (isNativeApp()) {
-    let removed = false
-    void CapApp.addListener('appStateChange', ({ isActive }) => {
-      if (!removed) callback(isActive)
-    }).then((handle) => {
-      if (removed) {
-        void handle.remove()
-      } else {
-        cleanups.push(() => {
-          void handle.remove()
-        })
-      }
-    })
-    cleanups.push(() => {
-      removed = true
-    })
-  }
-
-  return () => {
-    for (const fn of cleanups) {
-      try {
-        fn()
-      } catch {
-        // ignore
-      }
+    let checking = false
+    const reconcile = () => {
+      if (checking || appStatePrevious === true || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return
+      checking = true
+      void CapApp.getState().then(state => {
+        if (appStatePrevious !== true && state.isActive) broadcastAppState(true)
+      }).catch(() => undefined).finally(() => { checking = false })
     }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', reconcile)
+      window.addEventListener('focus', reconcile)
+    }
+    void CapApp.addListener('appStateChange', ({ isActive }) => {
+      broadcastAppState(isActive)
+    }).catch(() => undefined)
+    void CapApp.addListener('resume', () => {
+      broadcastAppState(true)
+    }).catch(() => undefined)
+  }
+}
+
+/**
+ * 统一监听前后台切换（全局单例监听器，避免多订阅者重复注册与轮询）：
+ * - Capacitor 原生 App：订阅 App.addListener('appStateChange') / 'resume' + visibilitychange 兜底
+ * - Web H5：监听 document.visibilitychange / focus / pageshow
+ */
+export function onAppStateChange(callback: (isActive: boolean) => void): () => void {
+  ensureAppStateListeners()
+  appStateSubscribers.add(callback)
+  return () => {
+    appStateSubscribers.delete(callback)
   }
 }
 
 export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
   if (!isNativeApp()) return
   try {
-    await StatusBar.setOverlaysWebView({ overlay: true }).catch(() => undefined)
     await StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light })
   } catch {
     // ignore on unsupported platforms

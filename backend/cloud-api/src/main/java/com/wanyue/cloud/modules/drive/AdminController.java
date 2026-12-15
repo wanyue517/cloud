@@ -32,6 +32,33 @@ public class AdminController {
     private final S3StorageProvider s3Provider;
     private final DatabaseStorageProvider dbProvider;
     private final com.wanyue.cloud.modules.ops.SystemPolicyService policyService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.storage.StorageRouterService storageRouter;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AdminUserService adminUserService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.ops.AdminAuditService auditService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.common.mail.MailService mailService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DriveService driveService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.message.MessageEventHub messageEventHub;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wanyue.cloud.modules.drive.share.ShareEventHub shareEventHub;
+
+    private void audit(Authentication auth, String action, String targetType, String targetId, String detail) {
+        if (auditService == null) return;
+        Authentication effective = auth != null ? auth
+                : org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (effective != null && effective.getPrincipal() instanceof com.wanyue.cloud.common.security.UserIdPrincipal principal) {
+            auditService.record(principal.userId(), action, targetType, targetId, detail);
+        }
+    }
+
+    private void evictStorageProfileCache() {
+        if (storageRouter != null) storageRouter.evictCache();
+    }
 
     public AdminController(
             JdbcTemplate db,
@@ -50,11 +77,24 @@ public class AdminController {
 
     @GetMapping("/stats")
     public R<Map<String, Object>> stats() {
-        return R.ok(Map.of(
-                "users", db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE deleted=0", Long.class),
-                "spaces", db.queryForObject("SELECT COUNT(*) FROM space WHERE deleted=0", Long.class),
-                "files", db.queryForObject("SELECT COUNT(*) FROM file_node WHERE node_type='FILE' AND deleted_at IS NULL", Long.class),
-                "bytes", db.queryForObject("SELECT COALESCE(SUM(size_bytes),0) FROM blob_object", Long.class)));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("users", db.queryForObject("SELECT COUNT(*) FROM sys_user WHERE deleted=0", Long.class));
+        out.put("spaces", db.queryForObject("SELECT COUNT(*) FROM space WHERE deleted=0", Long.class));
+        out.put("files", db.queryForObject("SELECT COUNT(*) FROM file_node WHERE node_type='FILE' AND deleted_at IS NULL", Long.class));
+        out.put("bytes", db.queryForObject("SELECT COALESCE(SUM(size_bytes),0) FROM blob_object", Long.class));
+        out.put("unresolvedErrors", safeCount("SELECT COUNT(*) FROM sys_error_report WHERE resolved=0"));
+        out.put("activeUploads", safeCount("SELECT COUNT(*) FROM upload_session WHERE status IN ('UPLOADING','QUEUED','PROCESSING')"));
+        out.put("deadLetterJobs", safeCount("SELECT COUNT(*) FROM async_job WHERE status='DEAD_LETTER'"));
+        return R.ok(out);
+    }
+
+    private long safeCount(String sql) {
+        try {
+            Long n = db.queryForObject(sql, Long.class);
+            return n == null ? 0L : n;
+        } catch (Exception ignored) {
+            return 0L;
+        }
     }
 
     @GetMapping("/users")
@@ -67,6 +107,7 @@ public class AdminController {
         int limit = Math.max(1, Math.min(100, pageSize));
         StringBuilder sql = new StringBuilder(
                 "SELECT CAST(u.id AS CHAR) id, u.display_name displayName, u.status, u.registered_at registeredAt, "
+                        + "u.quota_bytes customQuotaBytes, "
                         + "COALESCE((SELECT ai.identifier FROM auth_identity ai WHERE ai.user_id=u.id AND ai.identity_type='EMAIL' AND ai.deleted=0 ORDER BY ai.is_primary DESC, ai.id ASC LIMIT 1), '') email, "
                         + "EXISTS(SELECT 1 FROM auth_user_role ur JOIN auth_role r ON r.id=ur.role_id WHERE ur.user_id=u.id AND ur.deleted=0 AND r.role_code='SUPER_ADMIN') isAdmin "
                         + "FROM sys_user u WHERE u.deleted=0 ");
@@ -87,8 +128,13 @@ public class AdminController {
         args.add(limit);
         args.add((long) (safe - 1) * limit);
         var rows = db.queryForList(sql.toString(), args.toArray());
+        long defaultQuota = policyService.userDefaultQuotaBytes();
         for (var row : rows) {
             row.put("isAdmin", toBool(row.get("isAdmin")));
+            long uid = Long.parseLong(String.valueOf(row.get("id")));
+            row.put("usedBytes", driveService != null ? driveService.usedBytes(uid) : 0L);
+            Object custom = row.get("customQuotaBytes");
+            row.put("quotaBytes", custom != null ? ((Number) custom).longValue() : defaultQuota);
         }
         return R.ok(rows);
     }
@@ -126,6 +172,59 @@ public class AdminController {
         if (db.update("UPDATE sys_user SET status=? WHERE id=? AND deleted=0", input.status(), id) != 1)
             throw BizException.notFound("用户不存在");
         db.update("UPDATE auth_user_security SET session_version=session_version+1 WHERE user_id=? AND deleted=0", id);
+        if (input.status() != 1) {
+            // 禁用/冻结账号时，全面撤销刷新令牌、私密会话、外链与在途上传，彻底封堵逃逸通道
+            db.update("UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(3), revoke_reason='ADMIN_DISABLED' WHERE user_id=? AND revoked_at IS NULL AND deleted=0", id);
+            db.update("UPDATE private_space_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND revoked_at IS NULL", id);
+            db.update("UPDATE share_link SET disabled_at=UTC_TIMESTAMP(3) WHERE creator_user_id=? AND disabled_at IS NULL", id);
+            db.update("UPDATE upload_session SET status='CANCELLED', completion_error='账号已被禁用', completion_private_token=NULL, last_activity_at=UTC_TIMESTAMP(3) WHERE user_id=? AND status IN ('UPLOADING','QUEUED','FAILED')", id);
+            if (messageEventHub != null) messageEventHub.closeUser(id);
+            if (shareEventHub != null) shareEventHub.closeUser(id);
+        }
+        audit(auth, "UPDATE_USER_STATUS", "USER", String.valueOf(id), "修改用户 #" + id + " 状态为 " + input.status());
+        return R.ok();
+    }
+
+    public record CreateUserInput(
+            @NotBlank @Email @Size(max = 120) String email,
+            @Size(max = 60) String displayName,
+            @NotBlank @Size(min = 8, max = 32) String password,
+            @Min(0) @Max(102400) Long quotaGb) {}
+
+    public record UpdateQuotaInput(@Min(0) @Max(102400) Long quotaGb) {}
+
+    public record ResetPasswordInput(@NotBlank @Size(min = 8, max = 32) String newPassword) {}
+
+    @PostMapping("/users")
+    public R<Map<String, Object>> createUser(Authentication auth, @Valid @RequestBody CreateUserInput input) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        String userId = adminUserService.createUser(input.email(), input.displayName(), input.password(), input.quotaGb());
+        audit(auth, "CREATE_USER", "USER", userId, "管理员创建用户 " + input.email().strip());
+        return R.ok(Map.of("id", userId));
+    }
+
+    @PutMapping("/users/{id}/quota")
+    public R<Void> updateUserQuota(Authentication auth, @PathVariable long id, @Valid @RequestBody UpdateQuotaInput input) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        adminUserService.updateQuota(id, input.quotaGb());
+        audit(auth, "UPDATE_USER_QUOTA", "USER", String.valueOf(id),
+                "调整用户 #" + id + " 配额为 " + (input.quotaGb() == null ? "系统默认" : input.quotaGb() + " GB"));
+        return R.ok();
+    }
+
+    @PostMapping("/users/{id}/force-logout")
+    public R<Void> forceLogoutUser(Authentication auth, @PathVariable long id) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        adminUserService.forceLogout(DriveController.user(auth), id);
+        audit(auth, "FORCE_LOGOUT_USER", "USER", String.valueOf(id), "强制下线用户 #" + id + " 所有设备");
+        return R.ok();
+    }
+
+    @PostMapping("/users/{id}/reset-password")
+    public R<Void> resetUserPassword(Authentication auth, @PathVariable long id, @Valid @RequestBody ResetPasswordInput input) {
+        if (adminUserService == null) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "用户管理服务不可用");
+        adminUserService.resetPassword(DriveController.user(auth), id, input.newPassword());
+        audit(auth, "RESET_USER_PASSWORD", "USER", String.valueOf(id), "管理员重置用户 #" + id + " 登录密码");
         return R.ok();
     }
 
@@ -238,14 +337,17 @@ public class AdminController {
                 input.maxFileBytes());
         saveUploadSettings(id, input);
         savePlaybackSettings(id, input);
+        evictStorageProfileCache();
+        audit(null, "CREATE_STORAGE_PROFILE", "STORAGE_PROFILE", String.valueOf(id), "新建存储实例 " + input.name().strip() + " (" + provider + ")");
         return R.ok(String.valueOf(id));
     }
 
     @PutMapping("/storage-profiles/{id}")
     @Transactional
     public R<Void> updateStorageProfile(@PathVariable long id, @Valid @RequestBody StorageProfileInput input) {
-        var existing = db.queryForList("SELECT id FROM storage_profile WHERE id=?", id);
+        var existing = db.queryForList("SELECT id, provider, root_path, endpoint, bucket FROM storage_profile WHERE id=?", id);
         if (existing.isEmpty()) throw BizException.notFound("存储实例不存在");
+        var oldProfile = existing.get(0);
         String provider = input.provider();
         String root = input.rootPath() == null ? "" : input.rootPath().strip();
         if ("LOCAL".equals(provider)) {
@@ -259,6 +361,22 @@ public class AdminController {
             if (root.isEmpty()) root = "s3://" + input.bucket().strip();
         } else {
             if (root.isEmpty()) root = "db://blob_db_content";
+        }
+        // 已投产并关联对象或活跃上传的存储实例，禁止变更底层定位字段（provider / rootPath / endpoint / bucket），防止历史文件全量 404
+        String newBucket = input.bucket() == null ? null : input.bucket().strip();
+        String newEndpoint = input.endpoint() == null ? null : input.endpoint().strip();
+        boolean locatorChanged = !Objects.equals(String.valueOf(oldProfile.get("provider")), provider)
+                || !Objects.equals(String.valueOf(oldProfile.get("root_path")), root)
+                || ("S3".equals(provider) && (!Objects.equals(oldProfile.get("bucket"), newBucket) || !Objects.equals(oldProfile.get("endpoint"), newEndpoint)));
+        if (locatorChanged) {
+            Long blobCount = db.queryForObject("SELECT COUNT(*) FROM blob_object WHERE storage_profile_id=?", Long.class, id);
+            Long assetCount = db.queryForObject("SELECT COUNT(*) FROM sys_asset WHERE storage_profile_id=?", Long.class, id);
+            Long previewCount = db.queryForObject("SELECT COUNT(*) FROM preview_asset WHERE storage_profile_id=?", Long.class, id);
+            Long activeUploads = db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE storage_profile_id=? AND status IN ('UPLOADING','QUEUED','PROCESSING')", Long.class, id);
+            if ((blobCount != null && blobCount > 0) || (assetCount != null && assetCount > 0)
+                    || (previewCount != null && previewCount > 0) || (activeUploads != null && activeUploads > 0)) {
+                throw BizException.conflict("该存储实例已关联文件对象或活跃上传任务，禁止修改驱动类型、存储路径、Endpoint 或 Bucket；如需切换请新建存储实例");
+            }
         }
         db.update(
                 "UPDATE storage_profile SET name=?, provider=?, root_path=?, endpoint=?, bucket=?, region=?, access_key=?, max_file_bytes=? WHERE id=?",
@@ -274,6 +392,8 @@ public class AdminController {
         }
         saveUploadSettings(id, input);
         savePlaybackSettings(id, input);
+        evictStorageProfileCache();
+        audit(null, "UPDATE_STORAGE_PROFILE", "STORAGE_PROFILE", String.valueOf(id), "更新存储实例 #" + id + " (" + input.name().strip() + ")");
         return R.ok();
     }
 
@@ -341,6 +461,8 @@ public class AdminController {
         if (exists == null || exists == 0) throw BizException.notFound("存储实例不存在");
         db.update("UPDATE storage_profile SET is_default=FALSE WHERE is_default=TRUE");
         db.update("UPDATE storage_profile SET is_default=TRUE WHERE id=?", id);
+        evictStorageProfileCache();
+        audit(null, "SET_DEFAULT_STORAGE", "STORAGE_PROFILE", String.valueOf(id), "切换默认存储实例为 #" + id);
         return R.ok();
     }
 
@@ -366,6 +488,8 @@ public class AdminController {
             throw BizException.conflict("该存储实例已被业务存储路由绑定，请先在业务存储策略中解绑");
         }
         db.update("DELETE FROM storage_profile WHERE id=?", id);
+        evictStorageProfileCache();
+        audit(null, "DELETE_STORAGE_PROFILE", "STORAGE_PROFILE", String.valueOf(id), "删除存储实例 #" + id);
         return R.ok();
     }
 
@@ -390,6 +514,7 @@ public class AdminController {
         saveStorageRoute("storage.route.site_assets", input.siteAssetsProfileId());
         saveStorageRoute("storage.route.user_avatars", input.userAvatarsProfileId());
         policyService.invalidateCache();
+        audit(null, "UPDATE_STORAGE_ROUTING", "STORAGE_ROUTING", "ALL", "更新业务存储路由配置");
         return getStorageRouting();
     }
 
@@ -452,34 +577,210 @@ public class AdminController {
     }
 
     @GetMapping("/tasks")
-    public R<Map<String, Object>> tasks(@RequestParam(required = false) String status) {
+    public R<Map<String, Object>> tasks(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "true") boolean aggregate,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(100, pageSize));
         var summaryRows = db.queryForList("SELECT status, COUNT(*) cnt FROM upload_session GROUP BY status");
+        Long staleCountObj = db.queryForObject(
+                "SELECT COUNT(*) FROM upload_session WHERE status='UPLOADING' AND COALESCE(last_activity_at, created_at) < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? MINUTE)",
+                Long.class, UploadService.STALE_UPLOAD_MINUTES);
         Map<String, Long> counts = new LinkedHashMap<>();
         counts.put("UPLOADING", 0L);
+        counts.put("STALE", staleCountObj == null ? 0L : staleCountObj);
+        counts.put("QUEUED", 0L);
+        counts.put("PROCESSING", 0L);
+        counts.put("FAILED", 0L);
         counts.put("COMPLETED", 0L);
         counts.put("CANCELLED", 0L);
         counts.put("EXPIRED", 0L);
         for (var row : summaryRows) {
             counts.put(String.valueOf(row.get("status")), ((Number) row.get("cnt")).longValue());
         }
-        String sql = "SELECT CAST(u.id AS CHAR) id, u.name, u.size_bytes sizeBytes, u.chunk_count chunkCount, u.status, "
-                + "u.created_at createdAt, u.expires_at expiresAt, COALESCE(usr.display_name, '') ownerName, COALESCE(sp.name, '') spaceName "
+        String sql = "SELECT CAST(u.id AS CHAR) id, CAST(u.user_id AS CHAR) userId, CAST(u.space_id AS CHAR) spaceId, "
+                + "CAST(u.parent_id AS CHAR) parentId, u.name, u.size_bytes sizeBytes, u.chunk_count chunkCount, "
+                + "u.status, u.upload_mode uploadMode, u.completion_error completionError, "
+                + "u.trace_id traceId, u.client_type clientType, "
+                + "u.created_at createdAt, u.last_activity_at lastActivityAt, u.expires_at expiresAt, "
+                + "COALESCE(usr.display_name, '') ownerName, COALESCE(sp.name, '') spaceName, COALESCE(sp.kind, '') spaceKind, "
+                + "(sp.kind='PRIVATE' OR u.completion_private_token IS NOT NULL "
+                + "  OR EXISTS(SELECT 1 FROM file_node pn WHERE pn.id=u.parent_id AND pn.hidden=TRUE) "
+                + "  OR (u.file_id IS NOT NULL AND EXISTS(SELECT 1 FROM file_node fn WHERE fn.id=u.file_id AND fn.hidden=TRUE))) isPrivate "
                 + "FROM upload_session u "
                 + "LEFT JOIN sys_user usr ON usr.id = u.user_id "
-                + "LEFT JOIN space sp ON sp.id = u.space_id ";
-        List<Map<String, Object>> items;
-        if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
-            items = db.queryForList(sql + "WHERE u.status=? ORDER BY u.created_at DESC LIMIT 100", status.trim().toUpperCase(Locale.ROOT));
+                + "LEFT JOIN space sp ON sp.id = u.space_id "
+                + "ORDER BY u.created_at DESC, u.id DESC LIMIT 1000";
+        var rawRows = db.queryForList(sql);
+        java.time.Instant now = java.time.Instant.now();
+
+        String statusFilter = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
+        String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+
+        List<Map<String, Object>> normalized;
+        if (aggregate) {
+            Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<>();
+            for (var row : rawRows) {
+                boolean isPrivate = toBool(row.get("isPrivate"));
+                String rawName = row.get("name") == null ? "" : String.valueOf(row.get("name"));
+                String groupKey = row.get("userId") + "|" + row.get("spaceId") + "|" + row.get("parentId")
+                        + "|" + rawName + "|" + row.get("sizeBytes") + "|" + (isPrivate ? "P" : "N");
+                groups.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(row);
+            }
+            normalized = new ArrayList<>(groups.size());
+            for (var group : groups.values()) {
+                var latest = group.get(0);
+                boolean isPrivate = toBool(latest.get("isPrivate"));
+                String aggregatedStatus = resolveAggregatedUploadStatus(group, now);
+                int completedCnt = 0, activeCnt = 0, failedCnt = 0, staleCnt = 0;
+                List<Map<String, Object>> childSessions = new ArrayList<>();
+                for (var g : group) {
+                    String st = String.valueOf(g.get("status"));
+                    boolean childStale = UploadService.isStaleUploading(st, g.get("lastActivityAt"), g.get("createdAt"), now);
+                    if ("COMPLETED".equals(st)) completedCnt++;
+                    else if ("QUEUED".equals(st) || "PROCESSING".equals(st) || ("UPLOADING".equals(st) && !childStale)) activeCnt++;
+                    else if (childStale) staleCnt++;
+                    else if ("FAILED".equals(st)) failedCnt++;
+                    Map<String, Object> child = new LinkedHashMap<>();
+                    child.put("id", g.get("id"));
+                    child.put("status", st);
+                    child.put("isStale", childStale);
+                    child.put("chunkCount", g.get("chunkCount"));
+                    child.put("uploadMode", g.get("uploadMode"));
+                    child.put("clientType", g.get("clientType"));
+                    child.put("traceId", g.get("traceId"));
+                    child.put("completionError", isPrivate ? (g.get("completionError") == null ? null : "私密任务处理异常") : g.get("completionError"));
+                    child.put("createdAt", UploadService.toIsoUtc(g.get("createdAt")));
+                    child.put("lastActivityAt", UploadService.toIsoUtc(g.get("lastActivityAt") != null ? g.get("lastActivityAt") : g.get("createdAt")));
+                    child.put("expiresAt", UploadService.toIsoUtc(g.get("expiresAt")));
+                    childSessions.add(child);
+                }
+                boolean itemStale = "UPLOADING".equals(aggregatedStatus) && activeCnt == 0 && staleCnt > 0;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", latest.get("id"));
+                item.put("name", isPrivate ? "私密文件" : latest.get("name"));
+                item.put("isPrivate", isPrivate);
+                item.put("sizeBytes", latest.get("sizeBytes"));
+                item.put("chunkCount", latest.get("chunkCount"));
+                item.put("status", aggregatedStatus);
+                item.put("isStale", itemStale);
+                item.put("uploadMode", latest.get("uploadMode"));
+                item.put("clientType", latest.get("clientType"));
+                item.put("traceId", latest.get("traceId"));
+                item.put("completionError", isPrivate ? (latest.get("completionError") == null ? null : "私密任务处理异常") : latest.get("completionError"));
+                item.put("createdAt", UploadService.toIsoUtc(latest.get("createdAt")));
+                item.put("lastActivityAt", UploadService.toIsoUtc(latest.get("lastActivityAt") != null ? latest.get("lastActivityAt") : latest.get("createdAt")));
+                item.put("expiresAt", UploadService.toIsoUtc(latest.get("expiresAt")));
+                item.put("ownerName", latest.get("ownerName"));
+                item.put("spaceName", isPrivate ? "私密空间" : latest.get("spaceName"));
+                item.put("sessionCount", group.size());
+                item.put("completedCount", completedCnt);
+                item.put("activeCount", activeCnt);
+                item.put("staleCount", staleCnt);
+                item.put("failedCount", failedCnt);
+                item.put("sessions", childSessions);
+                normalized.add(item);
+            }
         } else {
-            items = db.queryForList(sql + "ORDER BY u.created_at DESC LIMIT 100");
+            normalized = new ArrayList<>(rawRows.size());
+            for (var row : rawRows) {
+                boolean isPrivate = toBool(row.get("isPrivate"));
+                boolean rowStale = UploadService.isStaleUploading(row.get("status"), row.get("lastActivityAt"), row.get("createdAt"), now);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", row.get("id"));
+                item.put("name", isPrivate ? "私密文件" : row.get("name"));
+                item.put("isPrivate", isPrivate);
+                item.put("sizeBytes", row.get("sizeBytes"));
+                item.put("chunkCount", row.get("chunkCount"));
+                item.put("status", row.get("status"));
+                item.put("isStale", rowStale);
+                item.put("uploadMode", row.get("uploadMode"));
+                item.put("clientType", row.get("clientType"));
+                item.put("traceId", row.get("traceId"));
+                item.put("completionError", isPrivate ? (row.get("completionError") == null ? null : "私密任务处理异常") : row.get("completionError"));
+                item.put("createdAt", UploadService.toIsoUtc(row.get("createdAt")));
+                item.put("lastActivityAt", UploadService.toIsoUtc(row.get("lastActivityAt") != null ? row.get("lastActivityAt") : row.get("createdAt")));
+                item.put("expiresAt", UploadService.toIsoUtc(row.get("expiresAt")));
+                item.put("ownerName", row.get("ownerName"));
+                item.put("spaceName", isPrivate ? "私密空间" : row.get("spaceName"));
+                item.put("sessionCount", 1);
+                item.put("sessions", List.of());
+                normalized.add(item);
+            }
         }
-        return R.ok(Map.of("summary", counts, "items", items));
+
+        List<Map<String, Object>> filtered = new ArrayList<>();
+        for (var item : normalized) {
+            if (!statusFilter.isEmpty() && !"ALL".equals(statusFilter)) {
+                if ("STALE".equals(statusFilter)) {
+                    if (!Boolean.TRUE.equals(item.get("isStale"))) continue;
+                } else if (!statusFilter.equals(String.valueOf(item.get("status")))) {
+                    continue;
+                }
+            }
+            if (!kw.isEmpty()) {
+                String name = String.valueOf(item.getOrDefault("name", "")).toLowerCase(Locale.ROOT);
+                String owner = String.valueOf(item.getOrDefault("ownerName", "")).toLowerCase(Locale.ROOT);
+                String space = String.valueOf(item.getOrDefault("spaceName", "")).toLowerCase(Locale.ROOT);
+                String trace = String.valueOf(item.getOrDefault("traceId", "")).toLowerCase(Locale.ROOT);
+                if (!name.contains(kw) && !owner.contains(kw) && !space.contains(kw) && !trace.contains(kw)) continue;
+            }
+            filtered.add(item);
+        }
+
+        int from = Math.min(filtered.size(), (safePage - 1) * safeSize);
+        int to = Math.min(filtered.size(), from + safeSize);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("summary", counts);
+        out.put("total", filtered.size());
+        out.put("page", safePage);
+        out.put("pageSize", safeSize);
+        out.put("items", filtered.subList(from, to));
+        return R.ok(out);
+    }
+
+    private static String resolveAggregatedUploadStatus(List<Map<String, Object>> group, java.time.Instant now) {
+        boolean hasActiveUploading = false;
+        boolean hasProcessing = false;
+        boolean hasQueued = false;
+        boolean hasCompleted = false;
+        for (var row : group) {
+            String st = String.valueOf(row.get("status"));
+            if ("PROCESSING".equals(st)) hasProcessing = true;
+            else if ("QUEUED".equals(st)) hasQueued = true;
+            else if ("UPLOADING".equals(st) && !UploadService.isStaleUploading(st, row.get("lastActivityAt"), row.get("createdAt"), now)) hasActiveUploading = true;
+            else if ("COMPLETED".equals(st)) hasCompleted = true;
+        }
+        if (hasProcessing) return "PROCESSING";
+        if (hasQueued) return "QUEUED";
+        if (hasActiveUploading) return "UPLOADING";
+        if (hasCompleted) return "COMPLETED";
+        return String.valueOf(group.get(0).get("status"));
     }
 
     @PostMapping("/tasks/cleanup-expired")
-    public R<Map<String, Object>> cleanupExpiredTasks() {
+    public R<Map<String, Object>> cleanupExpiredTasks(Authentication auth) {
         int cleaned = uploadService.cleanExpiredAndCount();
+        audit(auth, "CLEANUP_EXPIRED_UPLOADS", "UPLOAD_TASK", "EXPIRED", "清理过期上传任务 " + cleaned + " 条");
         return R.ok(Map.of("cleaned", cleaned));
+    }
+
+    @PostMapping("/tasks/cleanup-stale")
+    public R<Map<String, Object>> cleanupStaleTasks(Authentication auth, @RequestParam(defaultValue = "15") int staleMinutes) {
+        int cleaned = uploadService.cleanStaleUploading(staleMinutes);
+        audit(auth, "CLEANUP_STALE_UPLOADS", "UPLOAD_TASK", "STALE", "清理停滞上传任务（>" + staleMinutes + " 分钟）" + cleaned + " 条");
+        return R.ok(Map.of("cleaned", cleaned));
+    }
+
+    @PostMapping("/tasks/{id}/cancel")
+    public R<Void> forceCancelTask(Authentication auth, @PathVariable long id) {
+        uploadService.adminForceCancel(id);
+        audit(auth, "FORCE_CANCEL_UPLOAD", "UPLOAD_TASK", String.valueOf(id), "管理员强制终止上传任务 #" + id);
+        return R.ok();
     }
 
     public record FilePolicyInput(
@@ -487,6 +788,8 @@ public class AdminController {
             @Min(1) @Max(64) Integer uploadChunkSizeMb,
             @Min(1) @Max(102400) Long uploadMaxFileMb,
             @Min(1) @Max(100) Integer uploadMaxConcurrentSessions,
+            @Min(1) @Max(6) Integer clientUploadConcurrency,
+            @Min(1) @Max(6) Integer clientDownloadConcurrency,
             @Min(1) @Max(168) Integer uploadSessionTtlHours,
             @Min(0) @Max(102400) Long userDefaultQuotaGb,
             @Min(16) @Max(512) Integer maxDirectoryDepth,
@@ -500,6 +803,8 @@ public class AdminController {
         data.put("uploadChunkSizeMb", policyService.uploadChunkSizeMb());
         data.put("uploadMaxFileMb", policyService.uploadMaxFileMb());
         data.put("uploadMaxConcurrentSessions", policyService.uploadMaxConcurrentSessions());
+        data.put("clientUploadConcurrency", policyService.clientUploadConcurrency());
+        data.put("clientDownloadConcurrency", policyService.clientDownloadConcurrency());
         data.put("uploadSessionTtlHours", policyService.uploadSessionTtlHours());
         data.put("userDefaultQuotaGb", policyService.userDefaultQuotaGb());
         data.put("maxDirectoryDepth", policyService.maxDirectoryDepth());
@@ -515,6 +820,8 @@ public class AdminController {
         if (input.uploadChunkSizeMb() != null) policyService.put("upload_chunk_size_mb", String.valueOf(input.uploadChunkSizeMb()));
         if (input.uploadMaxFileMb() != null) policyService.put("upload_max_file_mb", String.valueOf(input.uploadMaxFileMb()));
         if (input.uploadMaxConcurrentSessions() != null) policyService.put("upload_max_concurrent_sessions", String.valueOf(input.uploadMaxConcurrentSessions()));
+        if (input.clientUploadConcurrency() != null) policyService.put("client_upload_concurrency", String.valueOf(input.clientUploadConcurrency()));
+        if (input.clientDownloadConcurrency() != null) policyService.put("client_download_concurrency", String.valueOf(input.clientDownloadConcurrency()));
         if (input.uploadSessionTtlHours() != null) policyService.put("upload_session_ttl_hours", String.valueOf(input.uploadSessionTtlHours()));
         if (input.userDefaultQuotaGb() != null) policyService.put("user_default_quota_gb", String.valueOf(input.userDefaultQuotaGb()));
         if (input.maxDirectoryDepth() != null) policyService.put("max_directory_depth", String.valueOf(input.maxDirectoryDepth()));
@@ -523,6 +830,7 @@ public class AdminController {
         db.update("UPDATE user_version_policy SET max_versions=? WHERE max_versions > ?",
                 input.maxFileVersions(), input.maxFileVersions());
         policyService.invalidateCache();
+        audit(null, "UPDATE_FILE_POLICY", "SYSTEM_POLICY", "FILES", "更新文件、上传与并发传输策略");
         return filePolicy();
     }
 
@@ -559,6 +867,7 @@ public class AdminController {
         }
         upsertPolicy("site_logo_url", input.siteLogoUrl() == null ? "" : input.siteLogoUrl().strip());
         upsertPolicy("site_announcement", input.siteAnnouncement() == null ? "" : input.siteAnnouncement().strip());
+        audit(null, "UPDATE_SITE_SETTINGS", "SYSTEM_POLICY", "SITE", "更新站点品牌与公告配置");
         return siteSettings();
     }
 
@@ -566,6 +875,8 @@ public class AdminController {
             boolean allowRegister,
             boolean requireEmailVerify,
             boolean allowPasswordLogin,
+            @Min(3) @Max(20) Integer maxLoginFailures,
+            @Min(1) @Max(1440) Integer loginLockMinutes,
             @Size(max = 255) String smtpHost,
             @Min(1) @Max(65535) int smtpPort,
             @Size(max = 255) String smtpUsername,
@@ -586,6 +897,8 @@ public class AdminController {
         data.put("allowRegister", Boolean.parseBoolean(readPolicy("auth_allow_register", "true")));
         data.put("requireEmailVerify", Boolean.parseBoolean(readPolicy("auth_require_email_verify", "true")));
         data.put("allowPasswordLogin", Boolean.parseBoolean(readPolicy("auth_allow_password_login", "true")));
+        data.put("maxLoginFailures", policyService.maxLoginFailures());
+        data.put("loginLockMinutes", policyService.loginLockMinutes());
         data.put("smtpHost", readPolicy("smtp_host", ""));
         data.put("smtpPort", Integer.parseInt(readPolicy("smtp_port", "587")));
         data.put("smtpUsername", readPolicy("smtp_username", ""));
@@ -601,6 +914,12 @@ public class AdminController {
         upsertPolicy("auth_allow_register", String.valueOf(input.allowRegister()));
         upsertPolicy("auth_require_email_verify", String.valueOf(input.requireEmailVerify()));
         upsertPolicy("auth_allow_password_login", String.valueOf(input.allowPasswordLogin()));
+        if (input.maxLoginFailures() != null) {
+            upsertPolicy("auth_max_login_failures", String.valueOf(input.maxLoginFailures()));
+        }
+        if (input.loginLockMinutes() != null) {
+            upsertPolicy("auth_lock_minutes", String.valueOf(input.loginLockMinutes()));
+        }
         upsertPolicy("smtp_host", input.smtpHost() == null ? "" : input.smtpHost().strip());
         upsertPolicy("smtp_port", String.valueOf(input.smtpPort()));
         upsertPolicy("smtp_username", input.smtpUsername() == null ? "" : input.smtpUsername().strip());
@@ -608,7 +927,32 @@ public class AdminController {
         if (input.smtpPassword() != null && !input.smtpPassword().isBlank()) {
             upsertPolicy("smtp_password_cipher", cipher.encrypt(input.smtpPassword().strip()));
         }
+        policyService.invalidateCache();
+        audit(null, "UPDATE_AUTH_SETTINGS", "SYSTEM_POLICY", "AUTH", "更新认证与 SMTP 邮件配置");
         return authSettings();
+    }
+
+    public record TestSmtpInput(@NotBlank @Email @Size(max = 120) String to) {}
+
+    @PostMapping("/settings/auth/test-smtp")
+    public R<Map<String, Object>> testSmtp(Authentication auth, @Valid @RequestBody TestSmtpInput input) {
+        if (mailService == null) {
+            throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 503, "邮件服务未启用");
+        }
+        long start = System.currentTimeMillis();
+        try {
+            String from = readPolicy("smtp_from", "");
+            if (from.isBlank()) from = readPolicy("smtp_username", "noreply@localhost");
+            mailService.sendText(
+                    from,
+                    input.to().strip(),
+                    "【挽月云盘】SMTP 邮件连通性测试",
+                    "这是一封来自挽月云盘管理后台的 SMTP 测试邮件。收到此邮件说明您的发信配置已生效。");
+            audit(auth, "TEST_SMTP", "SYSTEM_POLICY", "SMTP", "发送 SMTP 测试邮件至 " + input.to().strip());
+            return R.ok(Map.of("ok", true, "elapsedMs", System.currentTimeMillis() - start));
+        } catch (Exception e) {
+            throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, 16004, "SMTP 发信失败：" + e.getMessage());
+        }
     }
 
     public record OAuthProviderInput(

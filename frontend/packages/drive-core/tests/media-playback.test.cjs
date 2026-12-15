@@ -27,7 +27,7 @@ async function fixture(mode = 'PROXY', onStartupTimeout, proxyBeforeStartupFallb
     schedule: (callback, ms) => { timers.set(++next, { callback, ms }); return next },
     cancel: id => timers.delete(id),
   })
-  const watchdog = () => [...timers.entries()].find(([, t]) => t.ms === 60_000)
+  const watchdog = () => [...timers.entries()].find(([, t]) => t.ms === 20_000)
   await session.start()
   return { session, requests, failures, watchdog, timers }
 }
@@ -92,31 +92,34 @@ test('direct playback retains automatic proxy fallback', async () => {
   f.session.dispose()
 })
 
-test('download progress cannot postpone the absolute startup deadline', async () => {
+test('progress renews inactivity but not the absolute transport budget', async () => {
   const f = await fixture('DIRECT')
-  const deadline = [...f.timers.entries()].find(([, t]) => t.ms === 20_000)
-  for (let i = 0; i < 100; i++) f.session.progress()
+  const deadline = [...f.timers.entries()].find(([, t]) => t.ms === 120_000)
+  const previous = f.watchdog()[0]
+  f.session.progress()
+  assert.notEqual(f.watchdog()[0], previous)
   assert.equal(f.timers.get(deadline[0]), deadline[1])
   f.timers.delete(deadline[0])
   deadline[1].callback()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(f.requests, [false, true])
   f.session.ready()
-  assert.equal([...f.timers.values()].some(t => t.ms === 20_000), false)
+  assert.equal([...f.timers.values()].some(t => t.ms === 120_000 || t.ms === 20_000), false)
   f.session.dispose()
 })
 
-test('native startup tries AUTO proxy before compatibility conversion', async () => {
+test('startup inactivity tries proxy and bounded retry, not transcoding', async () => {
   let preparations = 0
   const f = await fixture('DIRECT', () => { preparations++ }, true)
-  const deadline = [...f.timers.values()].find(t => t.ms === 20_000)
-  deadline.callback()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(f.requests, [false, true])
+  for (let i = 0; i < 3; i++) {
+    const [id, timer] = f.watchdog()
+    f.timers.delete(id)
+    timer.callback()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.deepEqual(f.requests, [false, true, true])
   assert.equal(preparations, 0)
-  const proxyDeadline = [...f.timers.values()].find(t => t.ms === 20_000)
-  proxyDeadline.callback()
-  assert.equal(preparations, 1)
+  assert.equal(f.failures.length, 1)
   f.session.dispose()
 })
 
@@ -147,12 +150,27 @@ test('successful native HEVC decoding stays on the original while fragmented MP4
   assert.equal(needsVideoCompatibility({ strategy: 'TRANSCODE', videoCodec: 'hevc', audioCodec: 'ac3' }, pausedHevcBrowser), true)
 })
 
-test('a stalled original can enter progressive preparation without repeating full startup waits', async () => {
-  let preparations = 0
-  const f = await fixture('DIRECT', () => { preparations++ })
-  const deadline = [...f.timers.values()].find(t => t.ms === 20_000)
-  deadline.callback()
-  assert.equal(preparations, 1)
+test('complete MP4 fallback rejects large and unknown versions', async () => {
+  const { canUseCompleteVideoFallback, COMPLETE_VIDEO_FALLBACK_MAX_BYTES } = await load()
+  assert.equal(canUseCompleteVideoFallback(2 * 1024 * 1024), true)
+  assert.equal(canUseCompleteVideoFallback(COMPLETE_VIDEO_FALLBACK_MAX_BYTES), true)
+  assert.equal(canUseCompleteVideoFallback(COMPLETE_VIDEO_FALLBACK_MAX_BYTES + 1), false)
+  assert.equal(canUseCompleteVideoFallback(1024 ** 3), false)
+  assert.equal(canUseCompleteVideoFallback(undefined), false)
+  assert.equal(canUseCompleteVideoFallback(NaN), false)
+  assert.equal(canUseCompleteVideoFallback(0), false)
+})
+
+test('actual decoder failures remain distinct from transport failures', async () => {
+  const { classifyMediaFailure } = await load()
+  assert.equal(classifyMediaFailure(3), 'media')
+  assert.equal(classifyMediaFailure(4), 'media')
+  assert.equal(classifyMediaFailure(2), 'network')
+  assert.equal(classifyMediaFailure(1), 'network')
+  assert.equal(classifyMediaFailure(undefined), 'network')
+  const f = await fixture()
+  await f.session.recover('media')
+  assert.equal(f.failures.length, 1)
   assert.deepEqual(f.requests, [false])
   f.session.dispose()
 })

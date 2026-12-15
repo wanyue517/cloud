@@ -61,9 +61,9 @@ watch(() => form.values.email?.trim().toLowerCase(), (email, previous) => {
 <template>
   <main
       class="flex min-h-screen items-center justify-center
-           bg-background px-5 py-12 text-foreground"
+           px-5 py-12 text-foreground"
   >
-    <div class="w-full max-w-[400px]">
+    <div class="luminous-surface-l2 w-full max-w-[420px] rounded-2xl p-8">
       <!-- 品牌与标题 -->
       <header class="mb-9">
         <RouterLink
@@ -73,7 +73,8 @@ watch(() => form.values.email?.trim().toLowerCase(), (email, previous) => {
         >
           <span
               class="flex size-8 items-center justify-center
-                   rounded-lg bg-primary text-primary-foreground overflow-hidden"
+                   rounded-lg overflow-hidden"
+              :class="siteConfig.siteLogoUrl ? '' : 'bg-primary text-primary-foreground'"
           >
             <img v-if="siteConfig.siteLogoUrl" :src="siteConfig.siteLogoUrl" :alt="siteConfig.siteName" class="size-full object-contain" />
             <svg

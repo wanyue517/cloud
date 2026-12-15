@@ -93,6 +93,7 @@ export interface PublicShareMeta {
   unlocked: boolean
   allowDownload: boolean
   expiresAt: string
+  livePhoto?: boolean
 }
 
 export interface PublicNode {
@@ -103,6 +104,7 @@ export interface PublicNode {
   size: number
   mimeType: string
   updatedAt: string
+  livePhoto?: boolean
 }
 
 export interface MessageItem {
@@ -177,12 +179,14 @@ export const mobileShareApi = {
       { password },
       { skipAuth: true, skipRefresh: true },
     ),
-  publicShareNodes: (token: string, password?: string, parentId?: string) =>
-    request.get<{ items: PublicNode[] }>(
+  publicShareNodes: (token: string, password?: string, parentId?: string, page = 1, pageSize = 60) =>
+    request.get<{ items: PublicNode[]; total: number; page: number; pageSize: number }>(
       `/v1/public/shares/${encodeURIComponent(token)}/nodes`,
       {
         ...(password ? { password } : {}),
         ...(parentId ? { parentId } : {}),
+        page,
+        pageSize,
       },
       { skipAuth: true, skipRefresh: true },
     ),
@@ -204,7 +208,7 @@ export const mobileShareApi = {
     ),
   savePublicShare: (
     token: string,
-    payload: { targetSpaceId: number; targetParentId: number; nodeId?: number; password?: string },
+    payload: { targetSpaceId: string | number; targetParentId: string | number; nodeId?: string | number; password?: string },
   ) =>
     request.post<{ id: string; spaceId: string; name: string }>(
       `/v1/public/shares/${encodeURIComponent(token)}/save`,

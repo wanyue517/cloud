@@ -72,6 +72,7 @@ class UploadCompletionTest {
     @BeforeEach
     void setup() {
         db.update("UPDATE storage_profile SET is_default=(id=1)");
+        storage.evictCache();
         user = IdWorker.getId(); space = IdWorker.getId();
         db.update("INSERT INTO sys_user(id,display_name,status) VALUES (?,'Upload test',1)", user);
         db.update("INSERT INTO auth_user_security(id,user_id) VALUES (?,?)", IdWorker.getId(), user);
@@ -83,6 +84,7 @@ class UploadCompletionTest {
         db.update("UPDATE storage_profile SET is_default=FALSE");
         db.update("INSERT INTO storage_profile(id,name,provider,root_path,endpoint,bucket,region,access_key,secret_cipher,is_default,upload_mode,direct_threshold_bytes,direct_fallback) VALUES (?,'Direct test','S3','s3://test','https://storage.invalid','test','auto','access',?,TRUE,?,5,?)",
                 profile, cipher.encrypt("secret"), mode, fallback);
+        storage.evictCache();
         var session = uploads.create(user, new DriveModels.UploadInput(space, 0, "direct.bin", 6, "application/octet-stream"));
         doReturn("multipart-id").when(s3).initiateMultipart(any(), anyString(), anyString(), anyString());
         doReturn(java.util.List.of()).when(s3).listParts(any(), anyString(), anyString(), anyString());

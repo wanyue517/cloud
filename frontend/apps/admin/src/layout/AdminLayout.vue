@@ -12,6 +12,7 @@ import {
   ListChecks,
   LogOut,
   PanelLeft,
+  Server,
   ShieldCheck,
   Users,
   X,
@@ -24,6 +25,7 @@ import ThemeSettings from '@repo/ui/ThemeSettings.vue'
 import { logout } from '@repo/session/session'
 import { loginUrl } from '@repo/session/navigation'
 import { request } from '@repo/session/request'
+import { clearAdminMeCache } from '@/router'
 import { ADMIN_NAV_GROUPS, ADMIN_NAV_ITEMS } from './navigation'
 
 const route = useRoute()
@@ -45,6 +47,7 @@ const iconMap: Record<string, LucideIcon> = {
   'admin-settings-files': FileSliders,
   'admin-tasks': ListChecks,
   'admin-logs': Activity,
+  'admin-monitor': Server,
 }
 
 const currentItem = computed(() =>
@@ -90,6 +93,7 @@ async function signOut() {
   signingOut.value = true
   error.value = ''
   try {
+    clearAdminMeCache()
     await logout()
     window.location.assign(loginUrl('/admin/'))
   } catch (e) {
@@ -114,31 +118,31 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 <template>
   <div
     class="min-h-screen flex text-foreground overflow-x-clip transition-colors duration-200"
-    :class="isIslands ? 'bg-[var(--island-canvas)] p-2 md:p-2.5 gap-2.5' : 'bg-muted/30'"
+    :class="isIslands ? 'p-2.5 md:p-3 gap-3' : ''"
   >
     <div
       v-if="mobileMenuOpen"
-      class="fixed inset-0 z-40 bg-black/50 md:hidden"
+      class="fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[4px] md:hidden"
       aria-hidden="true"
       @click="closeMobileMenu"
     />
 
     <aside
       aria-label="后台导航"
-      class="shrink-0 text-sidebar-foreground flex flex-col transition-all duration-200 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-64 max-md:bg-sidebar max-md:border-r max-md:border-sidebar-border"
+      class="luminous-surface-l1 shrink-0 text-sidebar-foreground flex flex-col transition-all duration-200 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-64 max-md:border-r"
       :class="[
         isIslands
-          ? 'md:rounded-[var(--island-radius)] md:border md:border-[var(--island-border)] md:bg-[var(--island-surface)] md:shadow-[var(--island-shadow)] md:h-[calc(100vh-20px)] md:sticky md:top-2.5'
-          : 'bg-sidebar border-r border-sidebar-border',
+          ? 'md:rounded-[var(--island-radius)] md:border md:shadow-[var(--island-shadow)] md:h-[calc(100vh-24px)] md:sticky md:top-3'
+          : 'border-r',
         sidebarCollapsed
-          ? (isIslands ? 'md:w-0 md:overflow-hidden md:border-0 md:opacity-0 md:pointer-events-none md:-mr-2.5' : 'md:w-0 md:overflow-hidden md:border-r-0 md:opacity-0 md:pointer-events-none')
+          ? (isIslands ? 'md:w-0 md:overflow-hidden md:border-0 md:opacity-0 md:pointer-events-none md:-mr-3' : 'md:w-0 md:overflow-hidden md:border-r-0 md:opacity-0 md:pointer-events-none')
           : 'md:w-60',
         mobileMenuOpen ? 'max-md:translate-x-0 max-md:shadow-xl' : 'max-md:-translate-x-full',
       ]"
     >
       <div class="h-14 px-4 border-b border-sidebar-border flex items-center justify-between gap-2 shrink-0">
         <RouterLink to="/" class="flex items-center gap-2.5 min-w-0 font-semibold text-base" @click="closeMobileMenu">
-          <span class="size-7 rounded-md bg-primary/10 text-primary flex items-center justify-center shrink-0 overflow-hidden">
+          <span class="size-7 rounded-md flex items-center justify-center shrink-0 overflow-hidden" :class="siteLogoUrl ? '' : 'bg-primary/10 text-primary'">
             <img v-if="siteLogoUrl" :src="siteLogoUrl" :alt="siteName" class="size-full object-contain" />
             <ShieldCheck v-else class="size-4" />
           </span>
@@ -157,7 +161,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
             :key="item.name"
             :to="item.to"
             :aria-current="isActive(item.to) ? 'page' : undefined"
-            class="flex items-center gap-2.5 px-2.5 py-2 rounded-md text-sm transition-colors"
+            class="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm transition-colors"
             :class="isActive(item.to)
               ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
               : 'text-sidebar-foreground/85 hover:bg-muted hover:text-foreground'"
@@ -176,11 +180,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 
     <div
       class="flex-1 min-w-0 flex flex-col"
-      :class="isIslands ? 'rounded-[var(--island-radius)] border border-[var(--island-border)] bg-[var(--island-surface)] shadow-[var(--island-shadow)] min-h-[calc(100vh-20px)] overflow-clip' : ''"
+      :class="isIslands ? 'luminous-surface-l2 rounded-[var(--island-radius)] min-h-[calc(100vh-24px)] overflow-clip' : ''"
     >
       <header
-        class="h-14 border-b border-border px-4 md:px-6 flex items-center justify-between gap-3 sticky top-0 z-30"
-        :class="isIslands ? 'bg-[var(--island-surface)]/95 backdrop-blur-xs' : 'bg-background'"
+        class="luminous-surface-l1 h-14 border-b px-4 md:px-6 flex items-center justify-between gap-3 sticky top-0 z-30"
       >
         <div class="flex items-center gap-2.5 min-w-0">
           <Button

@@ -231,14 +231,14 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   assert.match(shell, /mediaSiblings[\s\S]*mediaKindOf\(n\)\s*!==\s*''/)
 
   const video = read('../src/components/preview/MobileVideoPreviewer.vue')
-  for (const forbidden of ['轻点使用原生播放器播放', '解码失败', '兼容转码', '重试转码', '使用原生播放器', 'xgplayer']) {
+  for (const forbidden of ['轻点使用原生播放器播放', '解码失败', '兼容转码', '重试转码', '使用原生播放器', 'xgplayer', 'monitorPlaybackClock', 'waitForPlayable']) {
     assert.equal(video.includes(forbidden), false, `MobileVideoPreviewer should not include "${forbidden}"`)
   }
   assert.match(video, /handleFullscreen/)
   assert.match(video, /launchNativePlayback/)
-  assert.match(video, /waitForPlayable/)
-  assert.match(video, /requestVideoFrameCallback/)
-  assert.match(video, /commitSyncedStart/)
+  assert.match(video, /<video[^>]*preload="auto"/)
+  assert.match(video, /seekToTarget/)
+  assert.match(video, /onVideoSeeked/)
 
   assert.match(shell, /mediaSlides/)
   assert.match(shell, /trackOffsetForIndex/)
@@ -260,16 +260,26 @@ test('viewer UX polish: no nav arrows, unified photo/video swipe, clean video er
   const privateView = read('../src/views/private/index.vue')
   assert.equal(privateView.includes('私密空间与隐藏文件独立隔离，未解锁前绝不加载或缓存任何内容。'), false)
   assert.equal(privateView.includes('SkeletonList'), false)
+  assert.equal(privateView.includes('vault-idle-lock-select'), false)
   assert.match(privateView, /<DirectoryLoading/)
   assert.match(privateView, /<BottomSheet[^>]*createSpaceOpen/)
-  assert.match(privateView, /<select[^>]*idleMinutes/)
+  assert.match(privateView, /loadFileViewMode/)
+  assert.match(privateView, /preloadPrivateThumbnails/)
   assert.match(privateView, /m-icon-action-plain/)
-  assert.match(privateView, /返回上一级/)
+  assert.match(privateView, /<FileBrowserContent/)
+
+  const securityView = read('../src/views/settings/security.vue')
+  assert.match(securityView, /settings-vault-idle-select/)
 
   const filesView = read('../src/views/files/index.vue')
   assert.match(filesView, /m-icon-action-plain/)
-  assert.match(filesView, /goParentFolder/)
-  assert.match(filesView, /返回上一级/)
+  assert.match(filesView, /aria-label="目录路径"/)
+  assert.match(filesView, /@click="goBreadcrumb\(anc.id\)"/)
+  assert.match(filesView, /<FileBrowserContent/)
+
+  const sharedBrowser = read('../src/components/drive/FileBrowserContent.vue')
+  assert.match(sharedBrowser, /<ParentFolderIcon/)
+  assert.match(sharedBrowser, /返回上一级/)
 })
 
 test('persistent thumbnail store avoids redundant network fetches after memory eviction and clears on reset', async () => {
@@ -310,7 +320,8 @@ test('live photo blocks long-press until complete video loads, cache settings ro
   assert.match(router, /views\/settings\/cache\.vue/)
 
   const meView = read('../src/views/me/index.vue')
-  assert.match(meView, /to="\/settings\/cache"/)
+  assert.match(meView, /to="\/settings"/)
+  assert.match(read('../src/views/settings/index.vue'), /to: '\/settings\/cache'/)
 
   for (const rel of [
     '../src/views/search/index.vue',

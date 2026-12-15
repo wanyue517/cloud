@@ -46,6 +46,10 @@ test('M033: mapMessageActionUrlToMobile maps PC routes to mobile equivalents', a
   assert.equal(mapMessageActionUrlToMobile('/app/trash'), '/trash')
   assert.equal(mapMessageActionUrlToMobile('/m/messages'), '/messages')
   assert.equal(mapMessageActionUrlToMobile(''), '')
+  assert.equal(mapMessageActionUrlToMobile('https://example.com/news?id=1'), 'https://example.com/news?id=1')
+  assert.equal(mapMessageActionUrlToMobile('javascript:alert(1)'), '')
+  assert.equal(mapMessageActionUrlToMobile('//example.com'), '')
+  assert.equal(mapMessageActionUrlToMobile('/settings/profile'), '/settings/profile')
 })
 
 test('M032/M033: router wires /private, /messages, and /admin-overview to real views', () => {

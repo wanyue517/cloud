@@ -60,9 +60,16 @@ export function groupTimelineByDate(items: TimelineMediaItem[], nowDate?: Date):
     if (list) list.push(item)
     else map.set(key, [item])
   }
-  return Array.from(map.entries()).map(([date, list]) => ({
-    date,
-    label: formatTimelineDateLabel(date, nowDate),
-    items: list,
-  }))
+  return Array.from(map.entries())
+    .sort(([a], [b]) => {
+      if (a === b) return 0
+      if (a === '未知日期') return 1
+      if (b === '未知日期') return -1
+      return b.localeCompare(a)
+    })
+    .map(([date, list]) => ({
+      date,
+      label: formatTimelineDateLabel(date, nowDate),
+      items: list,
+    }))
 }

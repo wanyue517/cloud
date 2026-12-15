@@ -1,5 +1,36 @@
 export type UploadTaskStatus = 'queued' | 'uploading' | 'paused' | 'completed' | 'error' | 'cancelled'
 
+function createQueueSpeedMeter(windowMs = 3000) {
+  const samples: { t: number; bytes: number }[] = []
+  let lastSpeed = 0
+  return {
+    sample(loadedBytes: number, totalBytes: number, now = Date.now()) {
+      const clamped = Math.max(0, loadedBytes)
+      if (samples.length > 0 && clamped < samples[samples.length - 1]!.bytes) {
+        samples.length = 0
+        lastSpeed = 0
+      }
+      samples.push({ t: now, bytes: clamped })
+      const cutoff = now - windowMs
+      while (samples.length > 2 && samples[0]!.t < cutoff) samples.shift()
+      const first = samples[0]!
+      const dt = (now - first.t) / 1000
+      const dBytes = clamped - first.bytes
+      if (dt >= 0.25 && dBytes > 0) {
+        const instant = dBytes / dt
+        lastSpeed = lastSpeed > 0 ? lastSpeed * 0.4 + instant * 0.6 : instant
+      } else if (dt >= 3 && dBytes === 0) {
+        lastSpeed = 0
+      }
+      const remaining = Math.max(0, totalBytes - clamped)
+      return {
+        speedBps: Math.round(lastSpeed),
+        etaSeconds: lastSpeed > 0 && remaining > 0 ? remaining / lastSpeed : null,
+      }
+    },
+  }
+}
+
 export interface UploadQueueItem {
   id: string
   name: string
@@ -10,6 +41,9 @@ export interface UploadQueueItem {
   status: UploadTaskStatus
   message: string
   attempts: number
+  speedBps?: number
+  etaSeconds?: number | null
+  loadedBytes?: number
 }
 
 export interface RetryOptions {
@@ -100,7 +134,7 @@ export async function waitForUploadCompletion(deps: {
     if (deps.signal?.aborted) throw new Error('已停止等待上传处理')
     if (state.status === 'SKIPPED' && deps.allowSkipped) return ''
     if (state.status === 'COMPLETED') {
-      if (!state.fileId) throw new Error('上传已完成，但缺少文件标识')
+      if (!state.fileId) throw new Error('上传已完成，但获取文件信息失败，请刷新列表查看')
       return state.fileId
     }
     if (state.status === 'FAILED') throw new Error(state.errorMessage || '文件处理失败，请重试')
@@ -113,61 +147,127 @@ export async function waitForUploadCompletion(deps: {
 /**
  * 轻量任务队列状态机（类 Uppy Core 语义）：支持单任务暂停、继续、重试与取消。
  */
+export interface UploadQueueOptions {
+  concurrency?: number
+}
+
 export function createUploadQueue(
   executor: (item: UploadQueueItem, onProgress: (percent: number, message?: string) => void, signal: AbortSignal) => Promise<void>,
   onStateChange?: (items: UploadQueueItem[]) => void,
+  options?: UploadQueueOptions,
 ) {
   const items: UploadQueueItem[] = []
   const controllers = new Map<string, AbortController>()
-  let running = false
+  const meters = new Map<string, ReturnType<typeof createQueueSpeedMeter>>()
+  let maxConcurrent = Math.max(1, Math.min(6, Math.round(options?.concurrency ?? 3)))
+  let activeCount = 0
   let seq = 0
 
+  let lastProgressNotifyAt = 0
+  let progressNotifyTimer: ReturnType<typeof setTimeout> | undefined
+
   function notify() {
+    if (progressNotifyTimer !== undefined) {
+      clearTimeout(progressNotifyTimer)
+      progressNotifyTimer = undefined
+    }
+    lastProgressNotifyAt = Date.now()
     onStateChange?.(items.map(i => ({ ...i })))
   }
 
-  async function pump() {
-    if (running) return
-    running = true
-    try {
-      while (true) {
-        const next = items.find(i => i.status === 'queued')
-        if (!next) break
-        const ctrl = new AbortController()
-        controllers.set(next.id, ctrl)
-        next.status = 'uploading'
-        next.message = ''
-        next.attempts++
+  function notifyProgressThrottled() {
+    const now = Date.now()
+    const elapsed = now - lastProgressNotifyAt
+    if (elapsed >= 120) {
+      notify()
+      return
+    }
+    if (progressNotifyTimer === undefined) {
+      progressNotifyTimer = setTimeout(() => {
+        progressNotifyTimer = undefined
         notify()
-        try {
-          await executor(next, (percent, message) => {
-            next.percent = percent
-            if (message !== undefined) next.message = message
-            notify()
-          }, ctrl.signal)
-          if (next.status === 'uploading') {
-            next.percent = 100
-            next.status = 'completed'
-            next.message = ''
-          }
-        } catch (err) {
-          const currentStatus = next.status as UploadTaskStatus
-          if (currentStatus === 'paused' || currentStatus === 'cancelled') {
-            // 保持用户主动触发的状态
-          } else if (ctrl.signal.aborted) {
-            next.status = 'paused'
-            next.message = '已暂停，可点击继续续传'
-          } else {
-            next.status = 'error'
-            next.message = err instanceof Error ? err.message : '上传失败'
-          }
-        } finally {
-          controllers.delete(next.id)
-          notify()
-        }
+      }, 120 - elapsed)
+    }
+  }
+
+  let runSeq = 0
+  const runTokens = new Map<string, number>()
+
+  function runOne(next: UploadQueueItem) {
+    const token = ++runSeq
+    runTokens.set(next.id, token)
+    activeCount++
+    const ctrl = new AbortController()
+    controllers.set(next.id, ctrl)
+    const meter = createQueueSpeedMeter()
+    meters.set(next.id, meter)
+    next.status = 'uploading'
+    next.message = ''
+    next.speedBps = 0
+    next.etaSeconds = null
+    next.attempts++
+    notify()
+
+    void executor(next, (percent, message) => {
+      if (runTokens.get(next.id) !== token || next.status !== 'uploading') return
+      next.percent = percent
+      if (message !== undefined) next.message = message
+      const totalBytes = next.file?.size || 0
+      const loadedBytes = Math.round((Math.max(0, Math.min(100, percent)) / 100) * totalBytes)
+      next.loadedBytes = loadedBytes
+      if (percent >= 100 || (next.message && (next.message.includes('合并') || next.message.includes('完成处理')))) {
+        next.speedBps = 0
+        next.etaSeconds = null
+      } else if (totalBytes > 0) {
+        const sample = meter.sample(loadedBytes, totalBytes)
+        next.speedBps = sample.speedBps
+        next.etaSeconds = sample.etaSeconds
       }
-    } finally {
-      running = false
+      notifyProgressThrottled()
+    }, ctrl.signal)
+      .then(() => {
+        if (runTokens.get(next.id) !== token) return
+        if (next.status === 'uploading') {
+          next.percent = 100
+          next.status = 'completed'
+          next.message = ''
+          next.speedBps = 0
+          next.etaSeconds = null
+          next.loadedBytes = next.file?.size || 0
+        }
+      })
+      .catch(err => {
+        if (runTokens.get(next.id) !== token) return
+        next.speedBps = 0
+        next.etaSeconds = null
+        const currentStatus = next.status as UploadTaskStatus
+        if (currentStatus === 'paused' || currentStatus === 'cancelled') {
+          // 保持用户主动触发的状态
+        } else if (ctrl.signal.aborted) {
+          next.status = 'paused'
+          next.message = '已暂停，可点击继续续传'
+        } else {
+          next.status = 'error'
+          next.message = err instanceof Error ? err.message : '上传失败'
+        }
+      })
+      .finally(() => {
+        if (runTokens.get(next.id) === token) {
+          controllers.delete(next.id)
+          meters.delete(next.id)
+          runTokens.delete(next.id)
+        }
+        activeCount = Math.max(0, activeCount - 1)
+        notify()
+        pump()
+      })
+  }
+
+  function pump() {
+    while (activeCount < maxConcurrent) {
+      const next = items.find(i => i.status === 'queued')
+      if (!next) break
+      runOne(next)
     }
   }
 
@@ -194,7 +294,7 @@ export function createUploadQueue(
       if (!item) return
       if (item.status === 'uploading' || item.status === 'queued') {
         item.status = 'paused'
-        item.message = item.message === '正在合并与校验' ? '已停止等待，服务器仍在处理，可点击继续查看' : '已暂停，可点击继续续传'
+        item.message = (item.message === '正在完成处理' || item.message === '正在合并与校验') ? '已停止等待，云端仍在处理，可点击继续查看' : '已暂停，可点击继续上传'
         controllers.get(id)?.abort('paused')
         notify()
       }
@@ -227,11 +327,18 @@ export function createUploadQueue(
       for (const item of items) {
         if (item.status === 'uploading' || item.status === 'queued') {
           item.status = 'paused'
-          item.message = item.message === '正在合并与校验' ? '已停止等待，服务器仍在处理，可点击继续查看' : '已暂停，可点击继续续传'
+          item.message = (item.message === '正在完成处理' || item.message === '正在合并与校验') ? '已停止等待，云端仍在处理，可点击继续查看' : '已暂停，可点击继续上传'
           controllers.get(item.id)?.abort('paused')
         }
       }
       notify()
+    },
+    setConcurrency(n: number) {
+      const safe = Math.max(1, Math.min(6, Math.round(Number(n) || 3)))
+      if (safe !== maxConcurrent) {
+        maxConcurrent = safe
+        pump()
+      }
     },
     snapshot: () => items.map(i => ({ ...i })),
   }

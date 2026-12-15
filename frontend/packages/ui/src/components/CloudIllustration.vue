@@ -6,10 +6,11 @@ const props = withDefaults(
     kind?: string
     name?: string
     mimeType?: string
+    livePhoto?: boolean
     /** 'icon' for compact square icons (list/empty states); 'card' for 4:3 content-first grid previews */
     variant?: 'icon' | 'card'
   }>(),
-  { kind: 'file', name: '', mimeType: '', variant: 'icon' },
+  { kind: 'file', name: '', mimeType: '', livePhoto: false, variant: 'icon' },
 )
 
 const uid = useId()
@@ -21,6 +22,7 @@ const ext = computed(() => {
 
 const type = computed(() => {
   if (props.kind !== 'file') return props.kind
+  if (props.livePhoto) return 'live'
   const e = ext.value
   const mime = props.mimeType.toLowerCase()
   if (mime.startsWith('image/') || /^(png|jpe?g|gif|webp|heic|heif|avif|bmp|svg)$/.test(e)) return 'image'
@@ -64,6 +66,7 @@ const badgeLabel = computed(() => {
 
 // Vibrant, youthful soft-gradient palettes [topLeft, bottomRight, fold/accent]
 const palettes: Record<string, [string, string, string]> = {
+  live: ['#FBBF24', '#F97316', '#FEF3C7'],
   image: ['#34D399', '#0EA5E9', '#E0F7FA'],
   video: ['#818CF8', '#EC4899', '#FCE7F3'],
   audio: ['#A855F7', '#EC4899', '#F3E8FF'],
@@ -302,7 +305,19 @@ const bgGradId = computed(() => `ci-bg-${uid}`)
       <text x="22" y="21.5" text-anchor="middle" fill="#FFFFFF" font-size="8.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">{{ badgeLabel }}</text>
     </g>
 
-    <!-- 12. Image placeholder (when thumbnail is still loading or unavailable) -->
+    <!-- 12. Live Photo placeholder (when thumbnail is still loading or unavailable) -->
+    <g v-else-if="type === 'live'">
+      <rect width="160" height="120" :fill="`url(#${gradId})`" />
+      <circle cx="80" cy="60" r="42" fill="#FFFFFF" fill-opacity="0.14" />
+      <circle cx="80" cy="60" r="29" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="3.2" stroke-dasharray="4.5 4.8" stroke-linecap="round" />
+      <circle cx="80" cy="60" r="18" stroke="#FFFFFF" stroke-opacity="0.96" stroke-width="3" />
+      <circle cx="80" cy="60" r="6.5" fill="#FFFFFF" />
+      <!-- Top-left LIVE badge -->
+      <rect x="8" y="8" width="34" height="20" rx="10" fill="#111827" fill-opacity="0.34" />
+      <text x="25" y="21" text-anchor="middle" fill="#FFFFFF" font-size="8.5" font-weight="700" letter-spacing="0.4" font-family="system-ui, -apple-system, sans-serif">实况</text>
+    </g>
+
+    <!-- 13. Image placeholder (when thumbnail is still loading or unavailable) -->
     <g v-else-if="type === 'image'">
       <rect width="160" height="120" :fill="`url(#${gradId})`" />
       <circle cx="114" cy="34" r="14" fill="#FEF08A" fill-opacity="0.92" />
@@ -421,6 +436,15 @@ const bgGradId = computed(() => `ci-bg-${uid}`)
         <path d="M49 60C36 58 36 42 51 40C55 26 75 26 80 40C95 40 96 60 82 60Z" fill="#60A5FA" />
         <path d="M65 65V46M57 54L65 46L73 54" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
       </g>
+    </g>
+
+    <!-- 实况照片 -->
+    <g v-else-if="iconType === 'live'">
+      <rect x="10" y="12" width="76" height="72" rx="20" :fill="`url(#${gradId})`" />
+      <rect x="16" y="18" width="64" height="60" rx="14" fill="#FFFFFF" fill-opacity="0.16" />
+      <circle cx="48" cy="48" r="22" stroke="#FFFFFF" stroke-opacity="0.95" stroke-width="3.4" stroke-dasharray="4.2 4.6" stroke-linecap="round" />
+      <circle cx="48" cy="48" r="13.5" stroke="#FFFFFF" stroke-width="3.2" />
+      <circle cx="48" cy="48" r="5" fill="#FFFFFF" />
     </g>
 
     <!-- 图片 -->

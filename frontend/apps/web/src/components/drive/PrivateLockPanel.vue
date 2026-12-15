@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import CloudIllustration from '@repo/ui/CloudIllustration.vue'
+import { Select, type SelectOption } from '@repo/ui/select'
 import { nextTick, onMounted, ref } from 'vue'
 const props = defineProps<{ unlock: (password: string, minutes: number) => Promise<void>; leave: () => void }>()
 const password = ref('')
 const minutes = ref(15)
+const lockTimeoutOptions: SelectOption[] = [
+  { value: '15', label: '15 分钟' },
+  { value: '30', label: '30 分钟' },
+  { value: '60', label: '60 分钟' },
+]
 const busy = ref(false)
 const error = ref('')
 const input = ref<HTMLInputElement>()
@@ -32,7 +38,7 @@ onMounted(async () => { await nextTick(); input.value?.focus({ preventScroll: tr
     <h2>私密内容已锁定</h2>
     <p class="private-lock-description">请验证当前账号的登录密码，解锁后继续访问。</p>
     <label>账号密码<input ref="input" v-model="password" type="password" autocomplete="current-password" placeholder="输入登录密码" :disabled="busy" /></label>
-    <label>空闲自动锁定时间<select v-model.number="minutes" :disabled="busy"><option :value="15">15 分钟</option><option :value="30">30 分钟</option><option :value="60">60 分钟</option></select></label>
+    <label>空闲自动锁定时间<Select :model-value="String(minutes)" :options="lockTimeoutOptions" :disabled="busy" aria-label="空闲自动锁定时间" @update:model-value="v => { minutes = Number(v) || 15 }" /></label>
     <p v-if="error" class="private-lock-error" role="alert">{{ error }}</p>
     <button class="private-lock-unlock" type="submit" :disabled="busy">{{ busy ? '正在验证…' : '验证并解锁' }}</button>
     <button class="private-lock-leave" type="button" @click="props.leave">返回普通空间</button>

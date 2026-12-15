@@ -16,7 +16,7 @@ const items = useToastItems()
         v-for="item in items"
         :key="item.id"
         role="status"
-        class="pointer-events-auto flex items-start gap-2.5 rounded-lg border bg-popover px-3.5 py-2.5 text-sm text-popover-foreground shadow-lg transition-all"
+        class="luminous-surface-l3 pointer-events-auto flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-sm text-popover-foreground transition-all"
         :class="{
           'border-emerald-500/40': item.variant === 'success',
           'border-destructive/50': item.variant === 'error',

@@ -62,7 +62,8 @@ public class SearchQueryService {
 
         StringBuilder sql = new StringBuilder(
                 "SELECT n.id, n.space_id, s.name space_name, n.parent_id, n.name, n.node_type, "
-                        + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, n.updated_at ");
+                        + "COALESCE(b.size_bytes, 0) size_bytes, COALESCE(v.mime_type, '') mime_type, n.updated_at, "
+                        + "CASE WHEN n.node_type='FILE' AND n.current_version_id IS NOT NULL THEN (EXISTS(SELECT 1 FROM live_photo_pair lp WHERE lp.photo_version_id=n.current_version_id) OR EXISTS(SELECT 1 FROM media_asset_source ms WHERE ms.version_id=n.current_version_id AND ms.media_subtype='LIVE') OR EXISTS(SELECT 1 FROM preview_asset pa WHERE pa.version_id=n.current_version_id AND pa.asset_type='LIVE_PHOTO_MP4' AND pa.status='READY')) ELSE FALSE END is_live_photo ");
         List<Object> args = new ArrayList<>();
 
         if (!q.isEmpty() && includeContent) {
@@ -136,6 +137,8 @@ public class SearchQueryService {
             String matchSource = matchedChunk != null && !nameMatch ? "CONTENT" : (matchedChunk != null ? "BOTH" : "NAME");
             String snippet = buildSnippet(matchedChunk, q);
             String updatedAt = row.get("updated_at") instanceof LocalDateTime ldt ? ldt.toInstant(ZoneOffset.UTC).toString() : "";
+            Object liveObj = row.get("is_live_photo");
+            boolean livePhoto = Boolean.TRUE.equals(liveObj) || (liveObj instanceof Number num && num.intValue() != 0);
             authorized.add(new SearchHit(
                     String.valueOf(nid),
                     String.valueOf(sid),
@@ -148,7 +151,8 @@ public class SearchQueryService {
                     String.valueOf(row.get("mime_type")),
                     updatedAt,
                     matchSource,
-                    snippet));
+                    snippet,
+                    livePhoto));
         }
 
         long total = authorized.size();

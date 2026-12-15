@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import hljs from 'highlight.js'
+import hljs from '@/lib/hljs-lite'
 import katex from 'katex'
 import 'highlight.js/styles/github.css'
 import 'katex/dist/katex.min.css'

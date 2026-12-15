@@ -1,11 +1,16 @@
 @import "@repo/ui/styles.css";
 @source "../../../../packages/ui/src";
 
-/* Soft Minimalism 管理端画布与卡片轻浮层统一 */
+/* Luminous Glass v2 管理端画布与毛玻璃卡片统一（保留多色主题联动） */
 body {
   background: var(--soft-ambient-bg, var(--background));
+  background-attachment: fixed;
 }
 
 .bg-card {
+  background: var(--glass-l2-bg);
+  backdrop-filter: var(--glass-blur-l2);
+  -webkit-backdrop-filter: var(--glass-blur-l2);
+  border-color: var(--glass-border);
   box-shadow: var(--soft-shadow-card);
 }

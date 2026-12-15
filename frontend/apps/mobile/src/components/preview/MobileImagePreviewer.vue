@@ -71,26 +71,29 @@ function clearRetiring() {
   }
 }
 function seedThumbnail() {
-  if (imageUrl.value || props.privateMode || props.node.hidden || (props.versionId && props.versionId !== props.node.currentVersionId)) return
-  const version = props.versionId ?? props.node.currentVersionId ?? undefined
-  // If a higher-resolution preview is already cached for this neighbor/active page,
-  // bind it before the first paint so swiping lands on the crisp frame without swapping.
-  const origKey = cacheKey(props.node, version, 'original')
-  const cachedOrig = origKey ? originalImageCache.get(origKey) : undefined
-  if (cachedOrig) {
-    imageUrl.value = URL.createObjectURL(cachedOrig)
-    displayedQuality = 'original'
-    originalReady.value = true
-    return
+  if (imageUrl.value || (props.versionId && props.versionId !== props.node.currentVersionId)) return
+  const isPrivate = Boolean(props.privateMode || props.node.hidden)
+  if (!isPrivate) {
+    const version = props.versionId ?? props.node.currentVersionId ?? undefined
+    // If a higher-resolution preview is already cached for this neighbor/active page,
+    // bind it before the first paint so swiping lands on the crisp frame without swapping.
+    const origKey = cacheKey(props.node, version, 'original')
+    const cachedOrig = origKey ? originalImageCache.get(origKey) : undefined
+    if (cachedOrig) {
+      imageUrl.value = URL.createObjectURL(cachedOrig)
+      displayedQuality = 'original'
+      originalReady.value = true
+      return
+    }
+    const scrKey = cacheKey(props.node, version, 'screen')
+    const cachedScr = scrKey ? imagePreviewCache.get(scrKey) : undefined
+    if (cachedScr) {
+      imageUrl.value = URL.createObjectURL(cachedScr)
+      displayedQuality = 'screen'
+      return
+    }
   }
-  const scrKey = cacheKey(props.node, version, 'screen')
-  const cachedScr = scrKey ? imagePreviewCache.get(scrKey) : undefined
-  if (cachedScr) {
-    imageUrl.value = URL.createObjectURL(cachedScr)
-    displayedQuality = 'screen'
-    return
-  }
-  const thumbnail = cachedNodeThumbnail(props.node)
+  const thumbnail = cachedNodeThumbnail(props.node, isPrivate)
   if (!thumbnail) return
   // Bind the already-loaded list resource before the first paint; the next
   // quality layer is decoded without removing this image.
@@ -205,8 +208,13 @@ async function replaceImage(blob: Blob, seq: number, signal: AbortSignal) {
     if (imageUrl.value !== url && retiringUrl.value !== url) URL.revokeObjectURL(url)
   }
 }
+function isHeif(node: DriveNode): boolean {
+  const name = (node.name || '').toLowerCase()
+  const mime = (node.mimeType || '').toLowerCase()
+  return name.endsWith('.heic') || name.endsWith('.heif') || mime.includes('heic') || mime.includes('heif')
+}
 async function fetchScreen(node: DriveNode, version: string | undefined, signal: AbortSignal): Promise<Blob> {
-  return isJpeg(node) ? mobileDriveApi.screenImage(node, version, signal) : mobileDriveApi.imagePreview(node, version, signal)
+  return (isJpeg(node) || isHeif(node)) ? mobileDriveApi.screenImage(node, version, signal) : mobileDriveApi.imagePreview(node, version, signal)
 }
 async function prefetchNeighbors() {
   prefetchAbort?.abort()
@@ -335,7 +343,7 @@ async function loadImage(original = false) {
   try {
     seedThumbnail()
     if (!startedActive) {
-      if (!imageUrl.value && networkStatus.online && !props.privateMode && !node.hidden && !props.versionId) {
+      if (!imageUrl.value && networkStatus.online && !props.versionId) {
         const blob = await mobileDriveApi.thumbnail(node.spaceId, node.id, getMobileThumbWidth(networkPrefs, networkStatus), version, abort.signal)
         if (!stale() && blob.size && await replaceImage(blob, seq, abort.signal)) displayedQuality = 'thumbnail'
       }
@@ -344,21 +352,25 @@ async function loadImage(original = false) {
     // Cache authorization is separate from bytes. Never treat a cached blob
     // as proof that a previously shared/hidden resource is still accessible.
     let allowed = false
+    let offlineCacheHit = false
     if (screenKey && originalKey) {
       try { allowed = await mobileDriveApi.imageCacheAllowed(node, version, abort.signal) }
       catch (err) {
         if (stale()) return
         if (err instanceof RequestError && [401, 403, 404].some(status => status === err.httpStatus || status === err.code)) throw err
-        // If authorization cannot be revalidated, fetch a fresh resource instead.
+        // 网络不可用时保留本地已缓存的非私密图片，允许离线查看
+        if (displayedQuality === 'screen' || displayedQuality === 'original') {
+          offlineCacheHit = true
+        }
       }
       if (stale()) return
-      if (!allowed) {
+      if (!allowed && !offlineCacheHit) {
         imagePreviewCache.remove(screenKey)
         originalImageCache.remove(originalKey)
         if (displayedQuality === 'screen' || displayedQuality === 'original') revokeCurrentUrl()
       }
     }
-    if (allowed && (displayedQuality === 'original' || !original && displayedQuality === 'screen')) {
+    if (offlineCacheHit || (allowed && (displayedQuality === 'original' || !original && displayedQuality === 'screen'))) {
       liveInspectReady.value = true
       if (!props.versionId) void prefetchNeighbors()
       return
@@ -775,6 +787,16 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
           draggable="false"
           @error="onImageElementError(url)"
         />
+      <LivePhotoOverlay
+        v-if="active"
+        :enabled="liveInspectReady"
+        :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
+        :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
+        :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"
+        :load-video-blob="loadLiveVideoBlob"
+        controls-offset="0.5rem"
+        @gesture="(until) => { liveGestureUntil = until; clearSingleTapTimer() }"
+      />
     </div>
 
     <button v-if="active && canViewOriginal && imageUrl && chromeVisible && !errorText"
@@ -783,16 +805,6 @@ defineExpose({ rotateLeft, rotateRight, toggleZoom, canPage, cancelPagingGesture
       @click.stop="loadImage(true)" @touchstart.stop @touchend.stop>
       {{ loading && originalRequested ? '正在加载原图…' : '查看原图' }}
     </button>
-    <LivePhotoOverlay
-      v-if="active"
-      :enabled="liveInspectReady"
-      :identity="`${props.node.spaceId}:${props.node.id}:${props.versionId ?? props.node.currentVersionId}`"
-      :inspect="(retry) => mobileDriveApi.livePhoto(props.node, props.versionId ?? props.node.currentVersionId ?? undefined, retry)"
-      :address="() => mobileDriveApi.livePhotoAddress(props.node, props.versionId ?? props.node.currentVersionId ?? undefined)"
-      :load-video-blob="loadLiveVideoBlob"
-      controls-offset="calc(var(--safe-top) + 4rem)"
-      @gesture="(until) => { liveGestureUntil = until; clearSingleTapTimer() }"
-    />
 
   </div>
 </template>

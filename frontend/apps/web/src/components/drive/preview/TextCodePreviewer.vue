@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import hljs from 'highlight.js'
+import hljs from '@/lib/hljs-lite'
 import 'highlight.js/styles/github.css'
 import { ChevronDown, ChevronUp, Code2, Eye, Search, WrapText } from '@lucide/vue'
 import { Button } from '@repo/ui/button'

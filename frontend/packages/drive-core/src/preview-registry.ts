@@ -18,7 +18,12 @@ export interface TocHeading {
   text: string
 }
 
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg', 'heic', 'heif'])
+const IMAGE_EXTS = new Set([
+  'png', 'jpg', 'jpeg', 'jpe', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg',
+  'heic', 'heif', 'hif', 'heics',
+  'dng', 'raw', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2', 'raf',
+  'tif', 'tiff', 'jp2',
+])
 const PDF_EXTS = new Set(['pdf'])
 const WORD_EXTS = new Set(['doc', 'docx', 'odt', 'rtf'])
 const PPT_EXTS = new Set(['ppt', 'pptx', 'odp'])
@@ -26,7 +31,7 @@ const EXCEL_EXTS = new Set(['xls', 'xlsx', 'ods', 'csv'])
 const ARCHIVE_EXTS = new Set(['zip', 'tar', 'tgz', 'gz'])
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx'])
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'opus'])
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv', 'avi', 'flv', 'f4v',
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'qt', 'm4v', 'ogv', 'mkv', 'avi', 'flv', 'f4v',
   'wmv', 'asf', 'mts', 'm2ts', 'mpg', 'mpeg', 'vob', '3gp', '3g2', 'mxf', 'rm', 'rmvb',
   'divx', 'm2v', 'h264', 'hevc', 'av1'])
 const PLAIN_TEXT_EXTS = new Set(['txt', 'log', 'tsv', 'env', 'gitignore', 'editorconfig'])

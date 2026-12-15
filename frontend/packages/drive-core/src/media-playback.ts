@@ -14,8 +14,9 @@ export function createMediaPlaybackSession(deps: {
   getPosition: () => number
   isPlaying: () => boolean
   onFailure: (message: string, reason?: 'network' | 'media' | 'timeout') => void
+  /** @deprecated Network startup expiration must not trigger transcoding. */
   onStartupTimeout?: () => void
-  /** Native clients may try the proxy before falling back to a compatibility asset. */
+  /** @deprecated AUTO recovery always tries its permitted proxy. */
   proxyBeforeStartupFallback?: boolean
   directStartupMs?: number
   now?: () => number
@@ -39,7 +40,8 @@ export function createMediaPlaybackSession(deps: {
   let directDeadline: unknown
   let receivedProgress = false
   let stallDeadline: unknown
-  const startupIdleMs = 60_000
+  const startupIdleMs = 20_000
+  const startupBudgetMs = 120_000
   const maxRetries = 1
 
   function clearTimers() {
@@ -76,15 +78,12 @@ export function createMediaPlaybackSession(deps: {
       const playing = deps.isPlaying()
       // Register before applying: a cached media source can become ready immediately.
       armWatchdog()
-      // Download progress does not prove that metadata or a picture can be decoded.
+      // A bounded transport budget prevents endless progress events from hiding
+      // a broken source. Neither timeout is evidence of codec incompatibility.
       startupDeadline = schedule(() => {
         startupDeadline = undefined
-        if (disposed || failed) return
-        if (deps.proxyBeforeStartupFallback && current?.mode === 'DIRECT' && current.proxyFallbackAllowed && !forceProxy) {
-          void recover('timeout')
-        } else if (deps.onStartupTimeout) deps.onStartupTimeout()
-        else void recover('timeout')
-      }, 20_000)
+        void recover('timeout')
+      }, startupBudgetMs)
       if (deps.directStartupMs && address.mode === 'DIRECT' && address.proxyFallbackAllowed && !forceProxy) {
         directDeadline = schedule(() => {
           directDeadline = undefined
@@ -131,7 +130,7 @@ export function createMediaPlaybackSession(deps: {
       await load()
       return
     }
-    fail(reason === 'media' ? '视频加载或解码失败，请重试；也可尝试兼容转码或下载原件' : '视频数据长时间未到达，请检查网络或存储连接后重试', reason)
+    fail(reason === 'media' ? '视频暂时无法播放，请重试、切换兼容模式或下载原件观看' : '视频加载超时，请检查网络后重试', reason)
   }
 
   return {
@@ -144,7 +143,7 @@ export function createMediaPlaybackSession(deps: {
     progress() {
       receivedProgress = true
       if (stallDeadline !== undefined) { cancel(stallDeadline); stallDeadline = undefined }
-      // Only extend the startup deadline while real media progress is being reported.
+      // Extend only the inactivity timer; keep a bounded transport budget.
       if (!disposed && !failed && watchdog !== undefined) armWatchdog()
     },
     ready() {
@@ -222,4 +221,16 @@ export function needsVideoCompatibility(probe: { strategy: string; videoCodec: s
   if (media && hasDecodedVideoFrame(media)) return false
   if ((probe.videoCodec === 'hevc' || probe.videoCodec === 'hvc1') && canBrowserDecodeHevc(media)) return false
   return true
+}
+
+/** A complete MP4 preview downloads/materializes the source before playback. */
+export const COMPLETE_VIDEO_FALLBACK_MAX_BYTES = 200 * 1024 * 1024
+export function canUseCompleteVideoFallback(size: number | null | undefined): boolean {
+  return typeof size === 'number' && Number.isFinite(size) && size > 0 && size <= COMPLETE_VIDEO_FALLBACK_MAX_BYTES
+}
+export const COMPLETE_VIDEO_FALLBACK_MESSAGE = '兼容播放暂不可用。该视频体积较大，暂不支持在线转换播放，请尝试播放原件或下载后观看。'
+
+/** An unspecified player error is not enough to conclude that decoding failed. */
+export function classifyMediaFailure(code?: number): 'media' | 'network' {
+  return code === 3 || code === 4 ? 'media' : 'network'
 }

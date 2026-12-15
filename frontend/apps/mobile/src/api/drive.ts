@@ -14,6 +14,7 @@ export type DriveNode = Omit<Required<ApiSchemas['DriveModels_Node']>, 'nodeType
   nodeType: 'FILE' | 'FOLDER'
   currentVersionId: ResourceId | null
   hasContent?: boolean
+  livePhoto?: boolean
 }
 export type NodePage = Omit<Required<ApiSchemas['DriveModels_Page']>, 'items'> & { items: DriveNode[] }
 export type FileVersion = Required<ApiSchemas['DriveModels_Version']>
@@ -32,6 +33,7 @@ export interface SearchHit {
   updatedAt: string
   matchSource: 'NAME' | 'CONTENT' | 'BOTH'
   snippet: string
+  livePhoto?: boolean
 }
 
 export interface SearchResponse {
@@ -93,6 +95,14 @@ export interface UnlockPrivateResult {
   idleMinutes: number
 }
 
+export interface VaultPasswordStatus {
+  configured: boolean
+  failedAttempts: number
+  maxAttempts: number
+  locked: boolean
+  lockedUntil: string | null
+}
+
 export interface PrivateSpaceItem {
   id: string
   name: string
@@ -114,6 +124,7 @@ export interface PrivateNodeItem {
   size: number
   mimeType: string
   updatedAt: string
+  livePhoto?: boolean
 }
 
 export interface PrivateOverview {
@@ -125,16 +136,31 @@ export interface UploadSession {
   uploadMode?: string
   id: string
   spaceId: string
-  parentId: string
+  parentId?: string
   name: string
-  size: number
+  size?: number
+  sizeBytes?: number
   chunkSize: number
   chunkCount: number
   received?: number[]
+  receivedCount?: number
   status: string
+  isStale?: boolean
+  clientType?: string | null
+  completionError?: string | null
   fileId?: string | null
+  createdAt?: string
+  lastActivityAt?: string | null
   expiresAt?: string
   errorMessage?: string | null
+}
+
+export interface UploadSessionPagedResult {
+  summary: Record<string, number>
+  total: number
+  page: number
+  pageSize: number
+  items: UploadSession[]
 }
 
 export interface TextChunk {
@@ -351,11 +377,23 @@ export const mobileDriveApi = {
   downloadZipBatch: (jobId: string) => request.download(`/v1/batch/jobs/${jobId}/download`),
 
   // Content & thumbnail
-  downloadContent: (spaceId: string, nodeId: string, versionId?: string) =>
+  downloadContent: (
+    spaceId: string,
+    nodeId: string,
+    versionId?: string,
+    options?: {
+      signal?: AbortSignal
+      onDownloadProgress?: (event: { loaded: number; total?: number }) => void
+    },
+  ) =>
     request.download(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/content`,
       versionId ? { versionId } : undefined,
-      { timeout: 180_000 },
+      {
+        timeout: 300_000,
+        signal: options?.signal,
+        onDownloadProgress: options?.onDownloadProgress,
+      },
     ),
   textChunk: (
     spaceId: string,
@@ -395,15 +433,21 @@ export const mobileDriveApi = {
       { timeout: 180_000 },
     ),
   excelSheets: (spaceId: string, nodeId: string, versionId?: string) =>
-    request.get<ExcelMetadata>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/sheets`, {
-      versionId,
-    }),
+    request.get<ExcelMetadata>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/sheets`,
+      { versionId },
+      { timeout: 120_000 },
+    ),
   excelRows: (
     spaceId: string,
     nodeId: string,
     params: { versionId?: string; sheetIndex?: number; rowOffset?: number; rowLimit?: number } = {},
   ) =>
-    request.get<ExcelRowsPage>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/rows`, params),
+    request.get<ExcelRowsPage>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/excel/rows`,
+      params,
+      { timeout: 120_000 },
+    ),
   videoProbe: (spaceId: string, nodeId: string, versionId?: string) =>
     request.get<VideoProbe>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/video/probe`, {
       versionId,
@@ -414,7 +458,7 @@ export const mobileDriveApi = {
   streamTicket: async (
     spaceId: string,
     nodeId: string,
-    params: { versionId?: string; assetType?: 'ORIGINAL' | 'VIDEO_MP4' | 'VIDEO_HLS'; forceProxy?: boolean } = {},
+    params: { versionId?: string; assetType?: 'ORIGINAL' | 'VIDEO_MP4' | 'VIDEO_HLS'; forceProxy?: boolean; quality?: 'AUTO' | 'ORIGINAL' } = {},
   ) => {
     const ticket = await request.post<StreamTicket>(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/stream-ticket`,
@@ -424,14 +468,17 @@ export const mobileDriveApi = {
     return { ...ticket, streamUrl: resolveServerAssetUrl(ticket.streamUrl) }
   },
   archiveEntries: (spaceId: string, nodeId: string, versionId?: string) =>
-    request.get<ArchiveListing>(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/entries`, {
-      versionId,
-    }),
+    request.get<ArchiveListing>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/entries`,
+      { versionId },
+      { timeout: 120_000 },
+    ),
   archiveExtract: (spaceId: string, nodeId: string, entryPath: string, versionId?: string) =>
-    request.download(`/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/extract`, {
-      entryPath,
-      versionId,
-    }),
+    request.download(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/archive/extract`,
+      { entryPath, versionId },
+      { timeout: 120_000 },
+    ),
   thumbnail: (spaceId: string, nodeId: string, width = 240, versionId?: string, signal?: AbortSignal) =>
     request.download(
       `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/thumbnail`,
@@ -466,6 +513,14 @@ export const mobileDriveApi = {
   ) => request.get<SearchResponse>('/v1/search', params, { signal }),
 
   // Private / hidden unlock & Vault
+  vaultPasswordStatus: () =>
+    request.get<VaultPasswordStatus>('/v1/me/private/password/status', undefined, { silent: true }),
+  setupVaultPassword: (password: string) =>
+    request.post<VaultPasswordStatus>('/v1/me/private/password/setup', { password }),
+  changeVaultPassword: (currentPassword: string, newPassword: string) =>
+    request.put<VaultPasswordStatus>('/v1/me/private/password', { currentPassword, newPassword }),
+  resetVaultPassword: (loginPassword: string, newPassword: string) =>
+    request.post<VaultPasswordStatus>('/v1/me/private/password/reset', { loginPassword, newPassword }),
   unlockPrivateSpace: (spaceId: string, password: string, idleMinutes = 15) =>
     request.post<UnlockPrivateResult>(`/v1/spaces/${spaceId}/private/unlock`, { password, idleMinutes }),
   lockPrivateSpace: (spaceId: string) =>
@@ -493,7 +548,7 @@ export const mobileDriveApi = {
     request.post<void>('/v1/media/source', payload, { signal, silent: true }),
 
   // Media timeline (M039 / M041)
-  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; page?: number; pageSize?: number } = {}) =>
+  mediaTimeline: (params: { spaceId?: string; mediaType?: 'ALL' | 'IMAGE' | 'VIDEO'; sortBy?: 'TAKEN' | 'UPLOADED'; page?: number; pageSize?: number } = {}) =>
     request.get<{
       items: Array<{
         id: string
@@ -529,7 +584,16 @@ export const mobileDriveApi = {
       presign: (id, index, sig) => request.get(`/v1/uploads/${id}/direct/parts/${index}`, undefined, { signal: sig }),
       fallback: (id, sig) => request.post(`/v1/uploads/${id}/fallback`, undefined, { signal: sig }),
     }, session, file, progress, signal, undefined, readPart, sendRange),
+  downloadUrl: (spaceId: string, nodeId: string, versionId?: string) =>
+    request.post<{ mode: 'DIRECT' | 'PROXY'; url: string; filename: string; size: number; expiresInSeconds: number }>(
+      `/v1/spaces/${spaceId}/nodes/${nodeId}/preview/download-url`,
+      undefined,
+      { params: versionId ? { versionId } : undefined },
+    ),
+
   listUploads: () => request.get<UploadSession[]>('/v1/uploads'),
+  listUploadsPaged: (params: { status?: string; page?: number; pageSize?: number } = {}) =>
+    request.get<UploadSessionPagedResult>('/v1/uploads/paged', params),
   getUploadSession: (uploadId: string, signal?: AbortSignal) =>
     request.get<UploadSession>(`/v1/uploads/${uploadId}`, undefined, { signal, silent: true }),
   createUploadSession: (
@@ -537,7 +601,11 @@ export const mobileDriveApi = {
     signal?: AbortSignal,
     requestId?: string,
     backupConflict?: UploadBackupConflict,
-  ) => request.post<UploadSession>('/v1/uploads', payload, { signal, params: { ...(requestId ? { requestId } : {}), ...(backupConflict ? { backupConflict } : {}) } }),
+  ) => request.post<UploadSession>('/v1/uploads', payload, {
+    signal,
+    privateSpaceId: payload.spaceId,
+    params: { ...(requestId ? { requestId } : {}), ...(backupConflict ? { backupConflict } : {}) },
+  }),
   uploadChunk: (
     uploadId: string,
     chunkIndex: number,
