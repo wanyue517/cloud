@@ -65,10 +65,10 @@ test('fallback waits for workers to stop and requires administrator opt-in', asy
     presign: async () => { throw new Error('storage inaccessible') },
     fallback: async () => { fallback++; return { ...session, uploadMode: 'PROXY', received: [] } },
   }
-  const result = await executeDirectUpload(api, session, file, (_, message) => messages.push(message))
+  const result = await executeDirectUpload(api, session, file, (progress, message) => messages.push({ progress, message }))
   assert.equal(result.uploadMode, 'PROXY')
   assert.equal(fallback, 1)
-  assert.ok(messages.some(message => message.includes('重新上传')))
+  assert.deepEqual(messages.at(-1), { progress: 0, message: '上传通道异常，正在自动切换线路重试…' })
   api.info = async () => ({ received: [], concurrency: 1, fallbackAllowed: false })
   await assert.rejects(executeDirectUpload(api, session, file))
   assert.equal(fallback, 1)
