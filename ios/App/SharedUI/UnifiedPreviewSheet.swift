@@ -608,11 +608,7 @@ struct TextCodePreviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             if isMarkdown {
-                Picker("视图", selection: $renderMarkdown) {
-                    Text("排版预览").tag(true)
-                    Text("源码").tag(false)
-                }
-                .pickerStyle(.segmented)
+                MoonlightSegmentedControl(items: [(true, "排版预览"), (false, "源码")], selection: $renderMarkdown)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
             }
@@ -801,10 +797,7 @@ struct ExcelPreviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             if sheets.count > 1 {
-                Picker("工作表", selection: $selectedSheet) {
-                    ForEach(sheets) { s in Text(s.name).tag(s.index) }
-                }
-                .pickerStyle(.segmented)
+                MoonChoice(title: "工作表", selection: $selectedSheet, choices: sheets.map { ($0.index, $0.name) })
                 .padding()
                 .onChange(of: selectedSheet) { _, idx in
                     rows = []

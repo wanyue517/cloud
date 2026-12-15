@@ -5,6 +5,7 @@ import SwiftUI
 struct ServerConfigView: View {
     @Environment(\.colorScheme) private var scheme
     var onConfigured: (() -> Void)?
+    var pushed = false
 
     @State private var inputURL: String = ServerConfigStore.shared.serverBaseURL?.absoluteString ?? ""
     @State private var errorMessage: String?
@@ -102,6 +103,7 @@ struct ServerConfigView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
         }
+        .moonHeader("", back: pushed)
     }
 
     private func saveAndContinue() async {

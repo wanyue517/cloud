@@ -41,7 +41,7 @@ struct CloudlaneApp: App {
             }
             .onChange(of: SessionManager.shared.currentUser?.id) { _, _ in
                 PhotoBackupEngine.shared.bootstrapIfNeeded()
-                PhotoBackupEngine.shared.triggerAutoBackupIfEnabled()
+                if scenePhase == .active { PhotoBackupEngine.shared.triggerAutoBackupIfEnabled() }
             }
             .onChange(of: scenePhase) { _, phase in
                 PhotoBackupEngine.shared.inBackground = phase != .active

@@ -261,10 +261,7 @@ struct FolderShareMemberSheet: View {
                     TextField("对方邮箱或用户名", text: $target)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Picker("权限", selection: $permission) {
-                        Text("仅查看").tag("VIEWER")
-                        Text("可编辑").tag("EDITOR")
-                    }
+                    MoonChoice(title: "权限", selection: $permission, choices: [("VIEWER", "仅查看"), ("EDITOR", "可编辑")])
                 }
                 Button {
                     Task {
@@ -283,6 +280,7 @@ struct FolderShareMemberSheet: View {
                 }
                 .disabled(loading || target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .toggleStyle(MoonSwitch())
             .moonHeader("共享给成员", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
@@ -328,12 +326,7 @@ struct CreateShareLinkSheet: View {
                 } else {
                     Section("分享设置 · \(node.name)") {
                         TextField("提取码（留空为公开访问）", text: $password)
-                        Picker("有效期", selection: $expireDays) {
-                            Text("1 天").tag(1)
-                            Text("7 天").tag(7)
-                            Text("30 天").tag(30)
-                            Text("永久有效").tag(0)
-                        }
+                        MoonChoice(title: "有效期", selection: $expireDays, choices: [(1, "1 天"), (7, "7 天"), (30, "30 天"), (0, "永久有效")])
                         Toggle("允许下载", isOn: $allowDownload)
                     }
                     Section {
@@ -350,6 +343,7 @@ struct CreateShareLinkSheet: View {
                     }
                 }
             }
+            .toggleStyle(MoonSwitch())
             .moonHeader("创建公开分享", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -430,6 +424,7 @@ struct FileVersionsSheet: View {
                     }
                 }
             }
+            .toggleStyle(MoonSwitch())
             .moonHeader("历史版本", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -472,6 +467,7 @@ struct NodeDetailSheet: View {
                     LabeledContent("置顶", value: node.pinned ? "是" : "否")
                 }
             }
+            .toggleStyle(MoonSwitch())
             .moonHeader("文件详情", back: false)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

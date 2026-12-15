@@ -187,3 +187,29 @@ struct MoonSettingLink: View {
         }.frame(minHeight: 44).contentShape(Rectangle())
     }
 }
+
+struct MoonChoice<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let choices: [(Value, String)]
+    @State private var opened = false
+    var body: some View {
+        Button { opened = true } label: {
+            MoonSettingLink(title: title, value: choices.first { $0.0 == selection }?.1 ?? "请选择")
+        }
+        .buttonStyle(.plain)
+        .moonPrompt(title, isPresented: $opened) {
+            ForEach(choices.indices, id: \.self) { i in
+                Button {
+                    selection = choices[i].0
+                } label: {
+                    HStack {
+                        Text(choices[i].1)
+                        if selection == choices[i].0 { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}

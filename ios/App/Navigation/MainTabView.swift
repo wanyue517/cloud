@@ -1006,7 +1006,12 @@ struct MeHubView: View {
                                 NavigationLink { CacheSettingsView() } label: {
                                     MoonlightMenuRow(title: "存储与缓存", icon: "internaldrive", iconColor: .cyan)
                                 }
-                                NavigationLink { ServerConfigView() } label: {
+                                if user?.admin == true {
+                                    NavigationLink { AdminOverviewView() } label: {
+                                        MoonlightMenuRow(title: "系统概览", icon: "chart.bar", iconColor: .teal)
+                                    }
+                                }
+                                NavigationLink { ServerConfigView(pushed: true) } label: {
                                     MoonlightMenuRow(title: "服务器配置", icon: "server.rack", iconColor: .purple)
                                 }
                                 Button { showLogoutConfirm = true } label: {

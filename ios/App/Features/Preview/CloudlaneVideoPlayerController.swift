@@ -620,8 +620,7 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         qualityButton.addTarget(self, action: #selector(toggleQualityTapped), for: .touchUpInside)
 
         configurePillButton(speedButton, title: formatSpeedLabel(requestedRate))
-        speedButton.showsMenuAsPrimaryAction = true
-        speedButton.menu = buildSpeedMenu()
+        speedButton.addTarget(self, action: #selector(showSpeedChoices), for: .touchUpInside)
 
         configureIconButton(muteButton, symbol: "speaker.wave.2.fill", pointSize: 16)
         muteButton.addTarget(self, action: #selector(muteTapped), for: .touchUpInside)
@@ -776,24 +775,48 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
 
     // MARK: - Controls & Actions
 
-    private func buildSpeedMenu() -> UIMenu {
-        let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-        let actions = rates.map { rate -> UIAction in
-            let title = formatSpeedLabel(rate)
-            let state: UIMenuElement.State = abs(rate - requestedRate) < 0.01 ? .on : .off
-            return UIAction(title: title, state: state) { [weak self] _ in
-                guard let self = self else { return }
-                self.requestedRate = rate
-                self.speedButton.setTitle(self.formatSpeedLabel(rate), for: .normal)
-                self.speedButton.menu = self.buildSpeedMenu()
-                if let p = self.player, p.timeControlStatus == .playing {
-                    p.rate = rate
-                }
-                self.showHud("倍速 \(title)")
-                self.scheduleHideControls()
+    @objc private func showSpeedChoices() {
+        let cover = UIControl()
+        cover.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+        cover.frame = view.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.addAction(UIAction { [weak cover] _ in cover?.removeFromSuperview() }, for: .touchUpInside)
+        let panel = UIStackView()
+        panel.axis = .vertical
+        panel.backgroundColor = UIColor(white: 0.12, alpha: 0.98)
+        panel.layer.cornerRadius = 24
+        panel.isLayoutMarginsRelativeArrangement = true
+        panel.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(panel)
+        view.addSubview(cover)
+        NSLayoutConstraint.activate([
+            panel.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+            panel.widthAnchor.constraint(equalToConstant: 288),
+            panel.bottomAnchor.constraint(equalTo: cover.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        ])
+        for rates: [Float] in [[0.5, 0.75, 1], [1.25, 1.5, 2]] {
+            let row = UIStackView()
+            row.distribution = .fillEqually
+            for rate in rates {
+                let title = formatSpeedLabel(rate)
+                let button = UIButton(type: .system)
+                button.setTitle(title, for: .normal)
+                button.tintColor = abs(rate - requestedRate) < 0.01 ? .systemTeal : .white
+                button.heightAnchor.constraint(equalToConstant: 48).isActive = true
+                button.addAction(UIAction { [weak self, weak cover] _ in
+                    cover?.removeFromSuperview()
+                    guard let self else { return }
+                    self.requestedRate = rate
+                    self.speedButton.setTitle(title, for: .normal)
+                    if let player = self.player, player.timeControlStatus == .playing { player.rate = rate }
+                    self.showHud("倍速 \(title)")
+                    self.scheduleHideControls()
+                }, for: .touchUpInside)
+                row.addArrangedSubview(button)
             }
+            panel.addArrangedSubview(row)
         }
-        return UIMenu(title: "播放倍速", children: actions)
     }
 
     private func formatSpeedLabel(_ rate: Float) -> String {

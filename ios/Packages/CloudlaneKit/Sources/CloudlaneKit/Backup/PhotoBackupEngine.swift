@@ -78,6 +78,10 @@ public final class PhotoBackupEngine {
 
 
     public var inBackground = true
+    public struct CheckItem: Identifiable {
+        public let id, name, reason: String
+    }
+    public private(set) var checkItems: [CheckItem] = []
     public private(set) var found = 0
     public private(set) var pending = 0
     public private(set) var unresolved = 0
@@ -108,6 +112,7 @@ public final class PhotoBackupEngine {
             stopBackup()
             changingAccount = true
             owner = account
+            checkItems = []
             pending = 0
             unresolved = 0
             found = 0
@@ -149,6 +154,7 @@ public final class PhotoBackupEngine {
         previous.lastRunAt = newValue.lastRunAt
         guard previous != newValue else { return }
         stopBackup()
+        checkItems = []
         found = 0
         pending = 0
         unresolved = 0
@@ -180,7 +186,7 @@ public final class PhotoBackupEngine {
                 let wasWiFi = self?.isOnWiFi ?? false
                 self?.isOnline = online
                 self?.isOnWiFi = wifi
-                if online && (wifi || !wasWiFi) {
+                if online && (wifi || !wasWiFi) && self?.inBackground == false {
                     self?.triggerAutoBackupIfEnabled()
                 }
             }
@@ -230,13 +236,28 @@ public final class PhotoBackupEngine {
 
     // MARK: - Background Tasks & Albums
 
+    private func prepareBackgroundAccount() async {
+        let session = SessionManager.shared
+        let origin = ServerConfigStore.shared.serverBaseURL
+        if session.authState == .authenticated, session.currentUser == nil,
+           let user = try? await AccountAPI.me(), session.authState == .authenticated,
+           session.currentUser == nil, ServerConfigStore.shared.serverBaseURL == origin {
+            session.currentUser = user
+        }
+        bootstrapIfNeeded()
+        // 等待 NWPathMonitor 首次回调，未知网络不能视为 Wi-Fi。
+        for _ in 0..<10 where !isOnline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     public func registerBackgroundTasks() {
         guard !hasRegisteredBgTasks else { return }
         hasRegisteredBgTasks = true
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupProcessingTaskId, using: nil) { task in
             guard let processing = task as? BGProcessingTask else { return }
             Task { @MainActor in
-                self.bootstrapIfNeeded()
+                await self.prepareBackgroundAccount()
                 guard self.config.enabled, !self.isRunning else { task.setTaskCompleted(success: false); return }
                 self.scheduleNextBackgroundRun()
                 processing.expirationHandler = {
@@ -249,7 +270,7 @@ public final class PhotoBackupEngine {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupRefreshTaskId, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else { return }
             Task { @MainActor in
-                self.bootstrapIfNeeded()
+                await self.prepareBackgroundAccount()
                 guard self.config.enabled, !self.isRunning else { task.setTaskCompleted(success: false); return }
                 self.scheduleNextBackgroundRun()
                 refresh.expirationHandler = {
@@ -380,6 +401,7 @@ public final class PhotoBackupEngine {
                   self.checkBackupConditions().allowed else { throw CancellationError() }
         }
         try validate()
+        checkItems = []
         found = 0
         pending = 0
         unresolved = 0
@@ -399,15 +421,18 @@ public final class PhotoBackupEngine {
         try validate()
         var queue: [(PHAsset,String)] = []
         var deferred = 0
+        var resumable: [(PHAsset,String)] = []
         for asset in assets {
             let key = Self.backupKey(for: asset)
             if let row = records[key], !preview {
                 if row.state == "done" { found += 1; continue }
                 if row.state == "skipped" && options.conflictPolicy == "SKIP" { continue }
                 if let date = row.retryAt, date > Date() { deferred += 1; continue }
+                if !row.tracks.isEmpty { resumable.append((asset,key)); continue }
             }
             queue.append((asset,key))
         }
+        queue = resumable + queue
         batchTotal = queue.count
         unresolved = deferred
         let limit = min(maxBatch, queue.count)
@@ -441,6 +466,7 @@ public final class PhotoBackupEngine {
                 }
                 guard let (key, result) = try await group.next() else { break }
                 try validate()
+                let display = activeTasks.first(where: { $0.id == key })?.name ?? "相册项目"
                 activeTasks.removeAll { $0.id == key }
                 batchCompleted += 1
                 activeTaskProgress = Double(batchCompleted) / Double(max(1,batchTotal))
@@ -450,8 +476,12 @@ public final class PhotoBackupEngine {
                 case .success(.existing):
                     found += 1
                     if records[key]?.state != "done" { try await BackupStore.shared.save(done, scope: id, key: key) }
-                case .success(.pending): pending += 1
-                case .success(.review): unresolved += 1
+                case .success(.pending):
+                    pending += 1
+                    checkItems.append(.init(id: key, name: display, reason: "待备份或继续未完成任务"))
+                case .success(.review):
+                    unresolved += 1
+                    checkItems.append(.init(id: key, name: display, reason: "云端实况资源不完整，暂缓上传"))
                 case .success(.skipped):
                     done.state = "skipped"
                     try await BackupStore.shared.save(done, scope: id, key: key)
@@ -461,6 +491,7 @@ public final class PhotoBackupEngine {
                     completed += 1
                 case .failure(let error):
                     if error is CancellationError { throw CancellationError() }
+                    checkItems.append(.init(id: key, name: display, reason: error.localizedDescription))
                     lastError = error.localizedDescription
                     unresolved += 1
                     if !preview {
@@ -499,7 +530,7 @@ public final class PhotoBackupEngine {
     private func sendCompletionNotification(uploaded: Int) {
         let content = UNMutableNotificationContent()
         content.title = "挽月云盘"
-        content.body = "照片自动备份已完成，本次上传 \(uploaded) 项。"
+        content.body = "本轮相册备份已提交 \(uploaded) 项。"
         content.sound = .default
         let req = UNNotificationRequest(identifier: "cloudlane.backup.\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
@@ -526,7 +557,7 @@ public final class PhotoBackupEngine {
             var list: [PHAsset] = []
             list.reserveCapacity(fetched.count)
             fetched.enumerateObjects { asset, _, _ in list.append(asset) }
-            return list
+            return ordered(list, newest: config.order == "NEWEST")
         }
 
         let ids = config.selectedAlbumIds.compactMap { raw -> String? in
@@ -545,12 +576,18 @@ public final class PhotoBackupEngine {
                 }
             }
         }
-        combined.sort { a, b in
-            let da = a.creationDate ?? .distantPast
-            let db = b.creationDate ?? .distantPast
-            return config.order == "OLDEST" ? da < db : da > db
+        return ordered(combined, newest: config.order == "NEWEST")
+    }
+
+    private nonisolated static func ordered(_ assets: [PHAsset], newest: Bool) -> [PHAsset] {
+        assets.sorted { a, b in
+            switch (a.creationDate, b.creationDate) {
+            case let (a?, b?) where a != b: return newest ? a > b : a < b
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.localIdentifier < b.localIdentifier
+            }
         }
-        return combined
     }
 
     // MARK: - Asset Export & Live Photo Pairing

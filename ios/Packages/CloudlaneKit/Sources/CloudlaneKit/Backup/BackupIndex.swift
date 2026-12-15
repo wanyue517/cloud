@@ -45,6 +45,8 @@ struct BackupIndex {
             identities.insert(Identity(id: id, modified: time, kind: kind))
         }
         guard let hash = row.sha256, hash.count == 64 else { return }
+        // 旧版可能只上传了静态原件，未创建实况关联。不能仅凭静图认定整组完成。
+        if kind == "IMAGE" { incomplete.insert(hash.lowercased()) }
         var key = Content(hash: hash.lowercased(), size: row.size, kind: kind)
         if row.livePhoto {
             guard let video = row.videoSha256, video.count == 64, let bytes = row.videoSize else {
@@ -160,7 +162,16 @@ actor BackupStore {
     }
 
     func delay(scope: String, key: String) throws {
-        var row = try load(scope)[key] ?? Entry()
+        let stmt = try statement("SELECT data FROM records WHERE scope=? AND asset=?", [scope,key])
+        defer { sqlite3_finalize(stmt) }
+        var row = Entry()
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW:
+            guard let json = sqlite3_column_text(stmt, 0) else { throw CloudlaneError.fileSystemError("备份记录异常") }
+            row = try JSONDecoder().decode(Entry.self, from: Data(String(cString: json).utf8))
+        case SQLITE_DONE: break
+        default: throw CloudlaneError.fileSystemError("重试记录读取失败")
+        }
         row.failures += 1
         row.retryAt = Date().addingTimeInterval(row.failures == 1 ? 60 : (row.failures == 2 ? 300 : 1800))
         try save(row, scope: scope, key: key)
