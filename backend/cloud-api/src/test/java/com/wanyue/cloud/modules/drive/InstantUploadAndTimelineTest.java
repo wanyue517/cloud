@@ -36,6 +36,30 @@ class InstantUploadAndTimelineTest {
     @Autowired com.wanyue.cloud.modules.drive.preview.LivePhotoService livePhotos;
 
     @Test
+    void mobileBackupContractHonorsScopeAndConditionalRead() throws Exception {
+        String path = "/api/v1/media/backup/changes";
+        String space = Long.toString(aliceSpaceId);
+        String data = mvc.perform(get(path).header("Authorization","Bearer "+aliceToken).param("spaceId",space))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.snapshotVersion").value(2))
+                .andExpect(jsonPath("$.data.unchanged").value(false)).andExpect(jsonPath("$.data.items").isArray())
+                .andReturn().getResponse().getContentAsString();
+        String revision = new tools.jackson.databind.json.JsonMapper().readTree(data).get("data").get("revision").asString();
+        mvc.perform(get(path).header("Authorization","Bearer "+aliceToken).param("spaceId",space).param("revision",revision))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.unchanged").value(true))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mvc.perform(get("/api/v1/media/backup/duplicates").header("Authorization","Bearer "+bobToken).param("spaceId",space))
+                .andExpect(jsonPath("$.code").value(not(0)));
+        String hash = "d".repeat(64);
+        String proof = """
+                {"spaceId":"%s","parentId":"0","kind":"IMAGE","sha256":"%s","size":80,
+                 "assetId":"%s","deviceId":"phone","modifiedAtMs":123,"originalFilename":"photo.jpg"}
+                """.formatted(space,hash,hash);
+        mvc.perform(post("/api/v1/media/backup/reconcile").header("Authorization","Bearer "+aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(proof))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("MISSING"));
+    }
+
+    @Test
     void bindingConsumesReservationAndBothTracksMustMatch() throws Exception {
         byte[] still = {1,2,3}, video = {4,5,6};
         String photoHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(still));

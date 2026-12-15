@@ -94,7 +94,20 @@ public class UploadService {
                 // before it durably recorded the response. Keep the replay idempotent.
                 if (("COMPLETED".equals(row.get("status")) || "EXPIRED".equals(row.get("status"))) && row.get("file_id") != null) {
                     drive.resolveNodeAccess(user, input.spaceId(), ((Number) row.get("file_id")).longValue(), false, false);
-                    drive.getNode(input.spaceId(), ((Number) row.get("file_id")).longValue(), false);
+                    long fileId = number(row,"file_id");
+                    drive.getNode(input.spaceId(), fileId, false);
+                    if (protocol == 2) {
+                        drive.lockBackupDirectory(user,input.spaceId(),input.parentId());
+                        if (db.queryForList("""
+                                SELECT n.id FROM file_node n
+                                JOIN file_version v ON v.id=n.current_version_id AND v.file_id=n.id
+                                JOIN blob_object b ON b.id=v.blob_id
+                                WHERE n.id=? AND n.space_id=? AND n.parent_id=? AND n.deleted_at IS NULL
+                                  AND n.hidden=FALSE AND n.live_photo_owner_id IS NULL
+                                  AND b.sha256=? AND b.size_bytes=? FOR UPDATE
+                                """,fileId,input.spaceId(),input.parentId(),input.expectedSha256(),input.size()).isEmpty())
+                            throw BizException.notFound("原备份已移出目录或内容发生变化，请重新核验");
+                    }
                     int parts = (int) number(row, "chunk_count");
                     return new Upload(row.get("id").toString(), (int) number(row, "chunk_size"), parts,
                             java.util.stream.IntStream.range(0, parts).boxed().toList(), List.of(), "COMPLETED", row.get("file_id").toString(), false,null,"PROXY",protocol==2 ? "REUSED" : null);
