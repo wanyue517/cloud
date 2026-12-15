@@ -12,6 +12,20 @@ final class BackupRecoveryTests: XCTestCase {
                    mediaType: "IMAGE", livePhoto: live, livePhotoComplete: paired)
     }
 
+    func testSpaceRoleFromMainBackend() throws {
+        let json = #"{"id":"17","name":"相册","kind":"SHARED","role":"EDITOR"}"#
+        let space = try JSONDecoder().decode(Space.self, from: Data(json.utf8))
+        XCTAssertEqual(space.myRole, "EDITOR")
+    }
+
+    func testUnboundLiveStillRequiresReview() {
+        var index = BackupIndex()
+        index.add(row())
+        let key = BackupIndex.Content(hash: still, size: 80, kind: "LIVE", videoHash: video, videoSize: 200)
+        XCTAssertTrue(index.needsReview(key))
+        XCTAssertFalse(index.contains(key))
+    }
+
     func testExactIdentityAndHistoricalContent() {
         var index = BackupIndex()
         index.add(row())

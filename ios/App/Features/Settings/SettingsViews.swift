@@ -47,6 +47,7 @@ struct SettingsHomeView: View {
 
 struct PhotoBackupSettingsView: View {
     @State private var showFolderPicker = false
+    @State private var chosen: [PhotosPickerItem] = []
     @State private var showPolicySheet = false
     @State private var showAlbumsSheet = false
     @State private var showResetConfirm = false
@@ -192,6 +193,24 @@ struct PhotoBackupSettingsView: View {
                     .buttonStyle(MoonPrimaryButton())
                     .disabled(engine.config.targetSpaceId.isEmpty)
 
+                    PhotosPicker(selection: $chosen, matching: engine.config.includeVideos ? .any(of: [.images, .videos]) : .images, photoLibrary: .shared()) {
+                        Label("选择照片备份", systemImage: "photo.on.rectangle")
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(engine.isRunning || engine.config.targetSpaceId.isEmpty)
+                    .onChange(of: chosen) { _, items in
+                        guard !items.isEmpty else { return }
+                        chosen = []
+                        let identifiers = Set(items.compactMap { $0.itemIdentifier })
+                        guard identifiers.count == items.count else {
+                            ToastCenter.shared.show("无法识别部分原件，请检查相册权限", isError: true)
+                            return
+                        }
+                        Task {
+                            _ = await engine.requestPermissionAndLoadAlbums()
+                            _ = await engine.runBackupPass(maxBatch: .max, selected: identifiers)
+                        }
+                    }
                     Button("同步增量记录 · 只读预检") {
                         Task {
                             _ = await engine.requestPermissionAndLoadAlbums()
@@ -216,7 +235,7 @@ struct PhotoBackupSettingsView: View {
         .toggleStyle(MoonSwitch())
         .moonHeader("照片备份", back: true)
         .sheet(isPresented: $showFolderPicker) {
-            FolderPickerSheet(title: "选择备份目录", confirmLabel: "设为备份目录") { spaceId, parentId, folderName in
+            FolderPickerSheet(title: "选择备份目录", confirmLabel: "设为备份目录", backupOnly: true) { spaceId, parentId, folderName in
                 var target = engine.config
                 target.targetSpaceId = spaceId
                 target.targetParentId = parentId.isEmpty ? "0" : parentId

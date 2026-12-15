@@ -369,7 +369,7 @@ public final class PhotoBackupEngine {
 
 
     @discardableResult
-    public func runBackupPass(maxBatch: Int, preview: Bool = false) async -> Bool {
+    public func runBackupPass(maxBatch: Int, preview: Bool = false, selected: Set<String>? = nil) async -> Bool {
         bootstrapIfNeeded()
         guard !isRunning, !owner.isEmpty, owner == account else { return false }
         let condition = checkBackupConditions()
@@ -378,7 +378,7 @@ public final class PhotoBackupEngine {
         isPreview = preview
         rescan = false
         let job = Task { () -> Bool in
-            do { return try await self.scan(maxBatch: maxBatch, preview: preview) }
+            do { return try await self.scan(maxBatch: maxBatch, preview: preview, selected: selected) }
             catch is CancellationError { statusText = "已暂停"; return false }
             catch { statusText = error.localizedDescription; return false }
         }
@@ -393,7 +393,7 @@ public final class PhotoBackupEngine {
         return ok
     }
 
-    private func scan(maxBatch: Int, preview: Bool) async throws -> Bool {
+    private func scan(maxBatch: Int, preview: Bool, selected: Set<String>?) async throws -> Bool {
         let id = scope, options = config
         let validate: @MainActor () throws -> Void = { [weak self] in
             try Task.checkCancellation()
@@ -417,7 +417,10 @@ public final class PhotoBackupEngine {
         defaults.set(device, forKey: "cloudlane.native.mediaSourceDevice")
         let worker = BackupWorker(config: options, scope: id, deviceID: device, snapshot: index,
                                   preview: preview, validate: validate)
-        let assets = await Self.fetchSelectedAssets(options)
+        let assets = await Self.fetchSelectedAssets(options, selected: selected)
+        if let selected, selected.count != assets.count {
+            throw CloudlaneError.networkError("部分项目无访问权限或被备份设置过滤，请重新选择")
+        }
         try validate()
         var queue: [(PHAsset,String)] = []
         var deferred = 0
@@ -477,6 +480,10 @@ public final class PhotoBackupEngine {
                     found += 1
                     if records[key]?.state != "done" { try await BackupStore.shared.save(done, scope: id, key: key) }
                 case .success(.pending):
+                    // 用户主动复核时，云端已找不到的旧完成记录不能再遮蔽待备份项。
+                    if records[key]?.state == "done" {
+                        try await BackupStore.shared.save(BackupStore.Entry(), scope: id, key: key)
+                    }
                     pending += 1
                     checkItems.append(.init(id: key, name: display, reason: "待备份或继续未完成任务"))
                 case .success(.review):
@@ -507,7 +514,7 @@ public final class PhotoBackupEngine {
         try validate()
         count(all)
         let remaining = queue.count - batchCompleted
-        if remaining == 0 && unresolved == 0 {
+        if selected == nil && remaining == 0 && unresolved == 0 {
             lastSync = Date()
             defaults.set(lastSync, forKey: "sync." + id)
         }
@@ -550,10 +557,11 @@ public final class PhotoBackupEngine {
         return options
     }
 
-    private nonisolated static func fetchSelectedAssets(_ config: PhotoBackupConfig) async -> [PHAsset] {
+    private nonisolated static func fetchSelectedAssets(_ config: PhotoBackupConfig, selected: Set<String>?) async -> [PHAsset] {
         let options = buildBaseFetchOptions(config)
-        if config.selectedAlbumIds.isEmpty || config.selectedAlbumIds.contains("Camera") {
-            let fetched = PHAsset.fetchAssets(with: options)
+        if selected != nil || config.selectedAlbumIds.contains("Camera") {
+            let fetched = selected.map { PHAsset.fetchAssets(withLocalIdentifiers: Array($0), options: options) }
+                ?? PHAsset.fetchAssets(with: options)
             var list: [PHAsset] = []
             list.reserveCapacity(fetched.count)
             fetched.enumerateObjects { asset, _, _ in list.append(asset) }

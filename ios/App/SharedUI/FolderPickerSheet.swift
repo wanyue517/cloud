@@ -5,6 +5,7 @@ import SwiftUI
 struct FolderPickerSheet: View {
     let title: String
     let confirmLabel: String
+    var backupOnly = false
     let onConfirm: (_ spaceId: String, _ parentId: String, _ folderName: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -13,6 +14,7 @@ struct FolderPickerSheet: View {
     @State private var breadcrumbs: [(id: String, name: String)] = [("0", "根目录")]
     @State private var folders: [DriveNode] = []
     @State private var loading = false
+    @State private var generation = 0
     @State private var errorMessage: String?
 
     private var currentParentId: String { breadcrumbs.last?.id ?? "0" }
@@ -116,7 +118,7 @@ struct FolderPickerSheet: View {
                         onConfirm(spaceId, currentParentId, currentFolderName)
                         dismiss()
                     }
-                    .disabled(selectedSpace == nil)
+                    .disabled(selectedSpace == nil || loading || errorMessage != nil)
                 }
             }
             .task {
@@ -130,8 +132,11 @@ struct FolderPickerSheet: View {
         defer { loading = false }
         do {
             let list = try await DriveAPI.spaces()
-            spaces = list
-            if let first = list.first {
+            spaces = backupOnly ? list.filter {
+                !$0.isPrivate && ["OWNER", "MANAGER", "EDITOR"].contains($0.myRole ?? "")
+            } : list
+            if spaces.isEmpty { errorMessage = "暂无可用空间" }
+            if let first = spaces.first {
                 selectedSpace = first
                 breadcrumbs = [("0", first.name)]
                 await loadFolders()
@@ -142,15 +147,28 @@ struct FolderPickerSheet: View {
     }
 
     private func loadFolders() async {
-        guard let spaceId = selectedSpace?.id else { return }
+        guard let spaceId = selectedSpace?.id else { await bootstrap(); return }
+        generation += 1
+        let current = generation, parent = currentParentId
         loading = true
         errorMessage = nil
-        defer { loading = false }
+        defer { if generation == current { loading = false } }
         do {
-            let page = try await DriveAPI.nodes(spaceId: spaceId, parentId: currentParentId, page: 1, pageSize: 200, sort: "name", order: "asc")
-            folders = page.items.filter(\.isFolder)
+            var pageNo = 1
+            var result: [DriveNode] = []
+            repeat {
+                let page = try await DriveAPI.nodes(spaceId: spaceId, parentId: parent, page: pageNo,
+                                                    pageSize: 200, sort: "name", order: "asc")
+                guard generation == current, selectedSpace?.id == spaceId, parent == currentParentId else { return }
+                result.append(contentsOf: page.items.filter(\.isFolder))
+                if !page.hasMore || page.items.isEmpty { break }
+                guard page.page == pageNo else { throw CloudlaneError.networkError("目录分页异常") }
+                pageNo += 1
+            } while !Task.isCancelled
+            try Task.checkCancellation()
+            folders = result
         } catch {
-            errorMessage = error.localizedDescription
+            if current == generation { errorMessage = error.localizedDescription }
         }
     }
 }

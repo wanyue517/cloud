@@ -136,6 +136,8 @@ public enum SpaceKind: String, Codable, Sendable, Hashable {
     case `private` = "PRIVATE"
 }
 
+private enum LegacySpaceKeys: String, CodingKey { case role }
+
 public struct Space: Codable, Sendable, Identifiable, Hashable {
     public let id: String
     public let name: String
@@ -184,7 +186,8 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
         icon = try? c.decodeIfPresent(String.self, forKey: .icon)
         sortOrder = try? c.decodeIfPresent(Int.self, forKey: .sortOrder)
         privateEnabled = try? c.decodeIfPresent(Bool.self, forKey: .privateEnabled)
-        myRole = try? c.decodeIfPresent(String.self, forKey: .myRole)
+        let legacy = try decoder.container(keyedBy: LegacySpaceKeys.self)
+        myRole = (try? c.decode(String.self, forKey: .myRole)) ?? (try? legacy.decode(String.self, forKey: .role))
     }
 
     public var isPrivate: Bool {
