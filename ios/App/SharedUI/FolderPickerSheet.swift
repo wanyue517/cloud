@@ -79,30 +79,34 @@ struct FolderPickerSheet: View {
                 if loading {
                     MoonLoading("加载目录中...")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let errorMessage {
-                    EmptyStateView(icon: "exclamationmark.triangle", title: "加载失败", subtitle: errorMessage, actionTitle: "重试") {
-                        Task { await loadFolders() }
-                    }
-                } else if folders.isEmpty {
-                    EmptyStateView(icon: "folder", title: "当前目录无子文件夹", subtitle: "可直接选择当前位置")
                 } else {
-                    MoonRows {
-                        ForEach(folders) { folder in
-                            Button {
-                                breadcrumbs.append((folder.id, folder.name))
+                    FileRefreshScroll(refresh: { await loadFolders(silent: true) }) {
+                        if let errorMessage {
+                            EmptyStateView(icon: "exclamationmark.triangle", title: "加载失败", subtitle: errorMessage, actionTitle: "重试") {
                                 Task { await loadFolders() }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "folder.fill")
-                                        .foregroundStyle(.blue)
-                                    Text(folder.name)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                }.moonRow()
                             }
+                        } else if folders.isEmpty {
+                            EmptyStateView(icon: "folder", title: "当前目录无子文件夹", subtitle: "可直接选择当前位置")
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(folders) { folder in
+                                    Button {
+                                        breadcrumbs.append((folder.id, folder.name))
+                                        Task { await loadFolders() }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: "folder.fill")
+                                                .foregroundStyle(.blue)
+                                            Text(folder.name)
+                                                .foregroundStyle(.primary)
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption)
+                                                .foregroundStyle(.tertiary)
+                                        }.moonRow()
+                                    }
+                                }
+                            }.padding(16).buttonStyle(.plain)
                         }
                     }
 
@@ -143,11 +147,11 @@ struct FolderPickerSheet: View {
         }
     }
 
-    private func loadFolders() async {
+    private func loadFolders(silent: Bool = false) async {
         guard let spaceId = selectedSpace?.id else { await bootstrap(); return }
         generation += 1
         let current = generation, parent = currentParentId
-        loading = true
+        loading = !silent
         errorMessage = nil
         defer { if generation == current { loading = false } }
         do {

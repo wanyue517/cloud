@@ -173,7 +173,10 @@ struct SharedCenterView: View {
             FileBrowserView(source: .directory(spaceId: item.spaceId, parentId: item.nodeId, title: item.nodeName))
         }
         .fullScreenCover(item: $previewReceivedFile) { node in
-            UnifiedPreviewSheet(node: node)
+            UnifiedPreviewSheet(node: node, siblings: received.filter { $0.nodeType != "FOLDER" }.map { item in
+                DriveNode(id: item.nodeId, spaceId: item.spaceId, name: item.nodeName,
+                          nodeType: .file, spaceName: item.spaceName)
+            })
         }
         .sheet(item: $inspectingLink) { link in
             RecoverShareLinkSheet(link: link)

@@ -242,6 +242,7 @@ struct FloatingAudioMiniBar: View {
                             Button("收起") { showFullPlayer = false }
                         })
                 }
+                .previewSwipeDismiss { showFullPlayer = false }
             }
         }
     }
