@@ -42,7 +42,7 @@ struct SharedCenterView: View {
                 .padding(.bottom, 12)
 
                 if loading && received.isEmpty && sent.isEmpty && links.isEmpty {
-                    ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    MoonLoading("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 12) {
@@ -60,21 +60,29 @@ struct SharedCenterView: View {
                                             HStack(spacing: 10) {
                                                 Button("接受邀请") {
                                                     Task {
-                                                        try? await ShareAPI.acceptInvitation(id: inv.id)
-                                                        ToastCenter.shared.show("已接受共享邀请")
-                                                        await reload()
+                                                        do {
+                                                            try await ShareAPI.acceptInvitation(id: inv.id)
+                                                            ToastCenter.shared.show("已接受共享邀请")
+                                                            await reload()
+                                                        } catch {
+                                                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                                        }
                                                     }
                                                 }
-                                                .buttonStyle(.borderedProminent)
+                                                .buttonStyle(MoonAction(prominent: true))
                                                 .controlSize(.small)
                                                 Button("拒绝", role: .destructive) {
                                                     Task {
-                                                        try? await ShareAPI.rejectInvitation(id: inv.id)
-                                                        ToastCenter.shared.show("已拒绝邀请")
-                                                        await reload()
+                                                        do {
+                                                            try await ShareAPI.rejectInvitation(id: inv.id)
+                                                            ToastCenter.shared.show("已拒绝邀请")
+                                                            await reload()
+                                                        } catch {
+                                                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                                        }
                                                     }
                                                 }
-                                                .buttonStyle(.bordered)
+                                                .buttonStyle(MoonAction())
                                                 .controlSize(.small)
                                             }
                                         }
@@ -142,7 +150,7 @@ struct SharedCenterView: View {
                                                         Button("停用", role: .destructive) {
                                                             disablingLink = link
                                                         }
-                                                        .buttonStyle(.bordered)
+                                                        .buttonStyle(MoonAction())
                                                         .controlSize(.small)
                                                     }
                                                 }
@@ -178,9 +186,13 @@ struct SharedCenterView: View {
                 guard let target = revokingShare else { return }
                 revokingShare = nil
                 Task {
-                    try? await ShareAPI.revokeResourceShare(id: target.id)
-                    ToastCenter.shared.show("已撤销共享")
-                    await reload()
+                    do {
+                        try await ShareAPI.revokeResourceShare(id: target.id)
+                        ToastCenter.shared.show("已撤销共享")
+                        await reload()
+                    } catch {
+                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                    }
                 }
             }
             Button("取消", role: .cancel) { revokingShare = nil }
@@ -193,9 +205,13 @@ struct SharedCenterView: View {
                 guard let target = disablingLink else { return }
                 disablingLink = nil
                 Task {
-                    try? await ShareAPI.disableShareLink(id: target.id)
-                    ToastCenter.shared.show("已停用分享链接")
-                    await reload()
+                    do {
+                        try await ShareAPI.disableShareLink(id: target.id)
+                        ToastCenter.shared.show("已停用分享链接")
+                        await reload()
+                    } catch {
+                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                    }
                 }
             }
             Button("取消", role: .cancel) { disablingLink = nil }
@@ -224,7 +240,7 @@ struct SharedCenterView: View {
                     Button("撤销", role: .destructive) {
                         revokingShare = item
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(MoonAction())
                     .controlSize(.small)
                 } else {
                     Image(systemName: "chevron.right")
@@ -242,10 +258,14 @@ struct SharedCenterView: View {
         async let s = try? ShareAPI.sharedByMe()
         async let l = try? ShareAPI.myShareLinks()
         async let i = try? ShareAPI.receivedInvitations()
-        received = await r ?? []
-        sent = await s ?? []
-        links = await l ?? []
-        invitations = await i ?? []
+        let (incoming, outgoing, publicLinks, pending) = await (r, s, l, i)
+        if let incoming { received = incoming }
+        if let outgoing { sent = outgoing }
+        if let publicLinks { links = publicLinks }
+        if let pending { invitations = pending }
+        if !Task.isCancelled && (incoming == nil || outgoing == nil || publicLinks == nil || pending == nil) {
+            ToastCenter.shared.show("部分共享内容未能刷新，请下拉重试", isError: true)
+        }
     }
 }
 
@@ -261,7 +281,7 @@ private struct RecoverShareLinkSheet: View {
         NavigationStack {
             VStack(spacing: 20) {
                 if loading {
-                    ProgressView("加载中…")
+                    MoonLoading("加载中…")
                 } else if let errorMessage {
                     Text(errorMessage).foregroundStyle(.secondary)
                 } else {
@@ -284,11 +304,11 @@ private struct RecoverShareLinkSheet: View {
                             UIPasteboard.general.string = fullURL
                             ToastCenter.shared.show("已复制链接")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(MoonAction(prominent: true))
                         ShareLink(item: fullURL) {
                             Label("系统分享", systemImage: "square.and.arrow.up")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(MoonAction())
                     }
                 }
             }
@@ -331,7 +351,7 @@ struct MessagesInboxView: View {
         ZStack {
             MoonlightPageBackground()
             if loading && messages.isEmpty {
-                ProgressView("加载中…")
+                MoonLoading("加载中…")
             } else if messages.isEmpty {
                 EmptyStateView(icon: "bell", title: "暂无消息", subtitle: "共享邀请、系统通知与传输事件会实时推送到这里")
             } else {
@@ -360,8 +380,12 @@ struct MessagesInboxView: View {
                             .onTapGesture {
                                 guard !msg.read else { return }
                                 Task {
-                                    try? await ShareAPI.markMessageRead(id: msg.id)
-                                    await reload()
+                                    do {
+                                        try await ShareAPI.markMessageRead(id: msg.id)
+                                        await reload()
+                                    } catch {
+                                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                    }
                                 }
                             }
                         }
@@ -378,8 +402,12 @@ struct MessagesInboxView: View {
                 if messages.contains(where: { !$0.read }) {
                     Button("全部已读") {
                         Task {
-                            try? await ShareAPI.markAllMessagesRead()
-                            await reload()
+                            do {
+                                try await ShareAPI.markAllMessagesRead()
+                                await reload()
+                            } catch {
+                                ToastCenter.shared.show(error.localizedDescription, isError: true)
+                            }
                         }
                     }
                 }

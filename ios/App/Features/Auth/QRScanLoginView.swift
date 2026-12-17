@@ -30,7 +30,7 @@ struct QRScanLoginView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            if confirming { ProgressView().tint(.white) }
+                            if confirming { MoonLoading("").foregroundStyle(.white) }
                             else { Text("确认登录").fontWeight(.semibold).foregroundStyle(.white) }
                             Spacer()
                         }

@@ -7,29 +7,30 @@ struct SettingsHomeView: View {
     @State private var showLogoutConfirm = false
 
     var body: some View {
-        List {
-            Section("云盘与备份") {
+        MoonPage {
+            MoonSettingsGroup("云盘与备份") {
                 NavigationLink { PhotoBackupSettingsView() } label: {
                     Label("相册自动备份", systemImage: "photo.badge.arrow.down")
-                }
+                }.buttonStyle(MoonRowAction())
                 NavigationLink { CacheSettingsView() } label: {
                     Label("存储与缓存清理", systemImage: "internaldrive")
-                }
+                }.buttonStyle(MoonRowAction())
                 NavigationLink { ServerConfigView(pushed: true) } label: {
                     Label("服务器地址配置", systemImage: "server.rack")
                 }
+                .buttonStyle(MoonRowAction())
             }
 
-            Section("账户与安全") {
+            MoonSettingsGroup("账户与安全") {
                 NavigationLink { SecuritySettingsView() } label: {
                     Label("安全锁与登录设备", systemImage: "faceid")
-                }
+                }.buttonStyle(MoonRowAction())
             }
 
-            Section {
+            MoonSettingsGroup("") {
                 Button("退出登录", role: .destructive) {
                     showLogoutConfirm = true
-                }
+                }.buttonStyle(MoonRowAction())
             }
         }
         .toggleStyle(MoonSwitch())
@@ -79,10 +80,12 @@ struct PhotoBackupSettingsView: View {
                 BackupSummaryCard(engine: engine, fallback: cond.reason)
                 if !engine.checkItems.isEmpty {
                     NavigationLink {
-                        List(engine.checkItems) { item in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(item.name).font(.body.weight(.medium))
-                                Text(item.reason).font(.subheadline).foregroundStyle(.secondary)
+                        MoonRows {
+                            ForEach(engine.checkItems) { item in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(item.name).font(.body.weight(.medium))
+                                    Text(item.reason).font(.subheadline).foregroundStyle(.secondary)
+                                }.moonRow()
                             }
                         }.moonHeader("核验明细")
                     } label: {
@@ -100,37 +103,26 @@ struct PhotoBackupSettingsView: View {
                         } else { engine.config.enabled = false }
                     })).disabled(engine.config.targetSpaceId.isEmpty || engine.isPreview)
                     if engine.isRunning && engine.batchTotal > 0 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("本批进度")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("\(engine.batchCompleted) / \(engine.batchTotal)")
-                                    .font(.caption.monospacedDigit().weight(.medium))
-                            }
-                            ProgressView(value: Double(engine.batchCompleted), total: Double(max(1, engine.batchTotal)))
-                        }
+                        HStack {
+                            Text("本批进度")
+                            Spacer()
+                            Text("\(engine.batchCompleted) / \(engine.batchTotal)").monospacedDigit()
+                        }.font(.subheadline).foregroundStyle(.secondary)
                     }
-                    if !engine.activeTasks.isEmpty {
-                        VStack(spacing: 10) {
-                            ForEach(engine.activeTasks) { task in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(task.name)
-                                            .font(.caption)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        Text(task.phaseText)
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    ProgressView(value: min(1.0, max(0.02, task.progress)))
-                                        .tint(.blue)
-                                }
-                            }
+                    ForEach(engine.activeTasks) { task in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(task.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1).truncationMode(.middle)
+                                Text(task.phaseText)
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            MoonProgressRing(value: task.progress)
                         }
-                        .padding(.top, 4)
+                        .frame(minHeight: 48)
+                        .accessibilityElement(children: .combine)
                     }
                 }
 
@@ -273,11 +265,11 @@ private struct PhotoBackupPolicySheet: View {
     var body: some View {
         @Bindable var engine = PhotoBackupEngine.shared
         NavigationStack {
-            Form {
-                Section("同名文件处理") {
+            MoonPage {
+                MoonSettingsGroup("同名文件处理") {
                     MoonChoice(title: "冲突策略", selection: $engine.config.conflictPolicy, choices: [("KEEP_BOTH", "保留两者（推荐）"), ("SKIP", "跳过同名"), ("REPLACE", "替换文件（新增版本）")])
                 }
-                Section("扫描顺序") {
+                MoonSettingsGroup("扫描顺序") {
                     MoonChoice(title: "备份顺序", selection: $engine.config.order, choices: [("NEWEST", "最新照片优先（从新到旧）"), ("OLDEST", "最早照片优先（从旧到新）")])
                 }
             }
@@ -297,31 +289,33 @@ private struct PhotoBackupAlbumsSheet: View {
     var body: some View {
         @Bindable var engine = PhotoBackupEngine.shared
         NavigationStack {
-            List(engine.albums) { album in
-                let isAll = album.id == "Camera"
-                let selected = engine.config.selectedAlbumIds.contains(album.id)
-                Button {
-                    if isAll {
-                        engine.config.selectedAlbumIds = ["Camera"]
-                    } else {
-                        var next = engine.config.selectedAlbumIds.filter { $0 != "Camera" }
-                        if next.contains(album.id) {
-                            next.removeAll { $0 == album.id }
+            MoonRows {
+                ForEach(engine.albums) { album in
+                    let isAll = album.id == "Camera"
+                    let selected = engine.config.selectedAlbumIds.contains(album.id) || (isAll && engine.config.selectedAlbumIds.isEmpty)
+                    Button {
+                        if isAll {
+                            engine.config.selectedAlbumIds = ["Camera"]
                         } else {
-                            next.append(album.id)
+                            var next = engine.config.selectedAlbumIds.filter { $0 != "Camera" }
+                            if next.contains(album.id) {
+                                next.removeAll { $0 == album.id }
+                            } else {
+                                next.append(album.id)
+                            }
+                            engine.config.selectedAlbumIds = next.isEmpty ? ["Camera"] : next
                         }
-                        engine.config.selectedAlbumIds = next.isEmpty ? ["Camera"] : next
-                    }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(album.title).foregroundStyle(.primary)
-                            Text("\(album.count) 项").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if selected {
-                            Image(systemName: "checkmark").foregroundStyle(.blue)
-                        }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(album.title).foregroundStyle(.primary)
+                                Text("\(album.count) 项").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                            }
+                        }.moonRow()
                     }
                 }
             }
@@ -352,12 +346,13 @@ struct SecuritySettingsView: View {
 
     var body: some View {
         @Bindable var session = SessionManager.shared
-        Form {
-            Section("密码与私密空间") {
-                Button("修改登录密码") { showChangeLoginPwd = true }
+        MoonPage {
+            MoonSettingsGroup("密码与私密空间") {
+                Button("修改登录密码") { showChangeLoginPwd = true }.buttonStyle(MoonRowAction())
                 Button(vaultStatus?.configured == true ? "修改私密空间密码" : "设置私密空间密码") {
                     showVaultPwdSheet = true
                 }
+                .buttonStyle(MoonRowAction())
                 if bio.isAvailable {
                     Toggle("使用 \(bio.label) 解锁私密空间", isOn: Binding(
                         get: { biometricVaultEnabled },
@@ -366,9 +361,13 @@ struct SecuritySettingsView: View {
                                 showEnrollBiometricSheet = true
                             } else {
                                 Task {
-                                    try? await DriveAPI.revokeVaultBiometric()
-                                    biometricVaultEnabled = false
-                                    ToastCenter.shared.show("已关闭面容解锁私密空间")
+                                    do {
+                                        try await DriveAPI.revokeVaultBiometric()
+                                        biometricVaultEnabled = false
+                                        ToastCenter.shared.show("已关闭面容解锁私密空间")
+                                    } catch {
+                                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                    }
                                 }
                             }
                         }
@@ -376,16 +375,16 @@ struct SecuritySettingsView: View {
                 }
             }
 
-            Section("应用保护") {
+            MoonSettingsGroup("应用保护") {
                 Toggle("启动时使用 \(bio.label) 解锁", isOn: $session.appStartupLockEnabled)
                     .disabled(!bio.isAvailable)
                 Toggle("切入后台时自动隐私模糊", isOn: $session.backgroundBlurEnabled)
                 MoonChoice(title: "私密空间空闲自动锁定", selection: $session.vaultIdleMinutes, choices: [(5, "5 分钟"), (15, "15 分钟"), (30, "30 分钟"), (60, "60 分钟")])
             }
 
-            Section("已登录设备") {
+            MoonSettingsGroup("已登录设备") {
                 if loadingSessions {
-                    ProgressView()
+                    MoonLoading("")
                 } else {
                     ForEach(sessions) { item in
                         HStack {
@@ -410,7 +409,7 @@ struct SecuritySettingsView: View {
                                 Button("下线", role: .destructive) {
                                     revokingSession = item
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(MoonAction())
                                 .controlSize(.small)
                             }
                         }
@@ -451,9 +450,13 @@ struct SecuritySettingsView: View {
                 guard let target = revokingSession else { return }
                 revokingSession = nil
                 Task {
-                    try? await AccountAPI.revokeSession(id: target.id)
-                    sessions.removeAll { $0.id == target.id }
-                    ToastCenter.shared.show("已下线设备")
+                    do {
+                        try await AccountAPI.revokeSession(id: target.id)
+                        sessions.removeAll { $0.id == target.id }
+                        ToastCenter.shared.show("已下线设备")
+                    } catch {
+                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                    }
                 }
             }
             Button("取消", role: .cancel) { revokingSession = nil }
@@ -477,15 +480,16 @@ private struct ChangeLoginPasswordSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            MoonPage {
                 SecureField("当前登录密码", text: $current)
                 SecureField("新登录密码（至少 8 位）", text: $next)
                 SecureField("确认新密码", text: $confirm)
                 Button {
                     Task { await save() }
                 } label: {
-                    if saving { ProgressView() } else { Text("保存新密码").fontWeight(.semibold) }
+                    if saving { MoonLoading("保存中…") } else { Text("保存新密码").fontWeight(.semibold) }
                 }
+                .buttonStyle(MoonPrimaryButton())
                 .disabled(saving || current.isEmpty || next.count < 8 || next != confirm)
             }
             .toggleStyle(MoonSwitch())
@@ -519,7 +523,7 @@ private struct VaultPasswordManageSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            MoonPage {
                 if configured {
                     SecureField("当前私密密码", text: $current)
                 }
@@ -528,8 +532,9 @@ private struct VaultPasswordManageSheet: View {
                 Button {
                     Task { await save() }
                 } label: {
-                    if saving { ProgressView() } else { Text("保存").fontWeight(.semibold) }
+                    if saving { MoonLoading("") } else { Text("保存").fontWeight(.semibold) }
                 }
+                .buttonStyle(MoonPrimaryButton())
                 .disabled(saving || (configured && current.isEmpty) || next.count < 6 || next != confirm)
             }
             .toggleStyle(MoonSwitch())
@@ -563,26 +568,26 @@ struct CacheSettingsView: View {
     @AppStorage("cloudlane.cache.limitMB") private var cacheLimitMB = 1024
 
     var body: some View {
-        Form {
-            Section("本地占用") {
+        MoonPage {
+            MoonSettingsGroup("本地占用") {
                 LabeledContent("离线文件", value: CloudlaneFormatters.formatBytes(stats.offlineBytes))
                 LabeledContent("预览临时缓存", value: CloudlaneFormatters.formatBytes(stats.previewBytes))
                 LabeledContent("缩略图缓存", value: CloudlaneFormatters.formatBytes(stats.thumbnailBytes))
                 LabeledContent("合计", value: CloudlaneFormatters.formatBytes(stats.totalBytes))
             }
-            Section("缓存上限") {
+            MoonSettingsGroup("缓存上限") {
                 MoonChoice(title: "预览缓存上限", selection: $cacheLimitMB, choices: [(500, "500 MB"), (1024, "1 GB"), (2048, "2 GB"), (5120, "5 GB"), (0, "不限制")])
             }
-            Section {
+            MoonSettingsGroup("") {
                 Button("清理预览与缩略图缓存") {
                     OfflineCacheStore.shared.clearPreviewAndThumbCaches()
                     Task { await ThumbnailPipeline.shared.clearMemory() }
                     stats = OfflineCacheStore.shared.computeStats()
                     ToastCenter.shared.show("已清理缓存")
-                }
+                }.buttonStyle(MoonRowAction())
                 Button("清空全部离线文件", role: .destructive) {
                     showClearOfflineConfirm = true
-                }
+                }.buttonStyle(MoonRowAction())
             }
         }
         .toggleStyle(MoonSwitch())
@@ -609,8 +614,8 @@ struct ProfileEditView: View {
     @State private var uploadingAvatar = false
 
     var body: some View {
-        Form {
-            Section {
+        MoonPage {
+            MoonSettingsGroup("") {
                 HStack(spacing: 16) {
                     avatarPreview
                     VStack(alignment: .leading, spacing: 6) {
@@ -630,21 +635,22 @@ struct ProfileEditView: View {
                 .padding(.vertical, 6)
             }
 
-            Section("昵称") {
+            MoonSettingsGroup("昵称") {
                 TextField("请输入昵称", text: $displayName)
             }
 
-            Section {
+            MoonSettingsGroup("") {
                 Button {
                     Task { await saveProfile() }
                 } label: {
                     HStack {
                         Spacer()
-                        if saving { ProgressView() } else { Text("保存资料").fontWeight(.semibold) }
+                        if saving { MoonLoading("") } else { Text("保存资料").fontWeight(.semibold) }
                         Spacer()
                     }
                 }
-                .disabled(saving || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(MoonPrimaryButton())
+                .disabled(saving || uploadingAvatar || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .toggleStyle(MoonSwitch())
@@ -716,10 +722,12 @@ struct FilePreferencesView: View {
     @State private var maxVersions = 10
     @State private var systemMax = 50
     @State private var loading = true
+    @State private var savingPolicy = false
+    @State private var policyAvailable = false
 
     var body: some View {
-        Form {
-            Section("默认浏览方式") {
+        MoonPage {
+            MoonSettingsGroup("默认浏览方式") {
                 MoonChoice(title: "文件视图", selection: $defaultView, choices: [("list", "列表视图"), ("grid", "网格视图")])
                 .onChange(of: defaultView) { _, v in
                     UserDefaults.standard.set(v == "grid", forKey: "cloudlane.files.isGrid")
@@ -731,30 +739,43 @@ struct FilePreferencesView: View {
                 }
             }
 
-            Section("历史版本保留上限") {
+            MoonSettingsGroup("历史版本保留上限") {
                 if loading {
-                    ProgressView()
-                } else {
-                    Stepper("最多保留 \(maxVersions) 个版本", value: $maxVersions, in: 1...max(1, systemMax))
-                    Button("保存版本策略") {
+                    MoonLoading("")
+                } else if policyAvailable {
+                    MoonVersionLimit(value: $maxVersions, maximum: max(1, systemMax))
+                        .disabled(savingPolicy)
+                    Button(savingPolicy ? "保存中…" : "保存版本策略") {
+                        savingPolicy = true
                         Task {
-                            if let updated = try? await AccountAPI.updateVersionPolicy(maxVersions: maxVersions) {
+                            defer { savingPolicy = false }
+                            do {
+                                let updated = try await AccountAPI.updateVersionPolicy(maxVersions: maxVersions)
                                 maxVersions = updated.maxVersions
                                 ToastCenter.shared.show("版本保留策略已保存")
+                            } catch {
+                                ToastCenter.shared.show(error.localizedDescription, isError: true)
                             }
                         }
-                    }
+                    }.buttonStyle(MoonPrimaryButton()).disabled(savingPolicy)
+                } else {
+                    Button("加载失败，点击重试") { Task { await loadPolicy() } }
+                        .buttonStyle(MoonAction())
                 }
             }
         }
         .toggleStyle(MoonSwitch())
         .moonHeader("文件偏好", back: true)
-        .task {
-            if let policy = try? await AccountAPI.versionPolicy() {
-                maxVersions = policy.maxVersions
-                systemMax = policy.systemMaxVersions
-            }
-            loading = false
+        .task { await loadPolicy() }
+    }
+
+    private func loadPolicy() async {
+        loading = true
+        defer { loading = false }
+        if let policy = try? await AccountAPI.versionPolicy() {
+            systemMax = max(1, policy.systemMaxVersions)
+            maxVersions = min(systemMax, max(1, policy.maxVersions))
+            policyAvailable = true
         }
     }
 }
@@ -766,11 +787,11 @@ struct NetworkSettingsView: View {
 
     var body: some View {
         let engine = PhotoBackupEngine.shared
-        Form {
-            Section("当前网络状态") {
+        MoonPage {
+            MoonSettingsGroup("当前网络状态") {
                 LabeledContent("网络连接", value: engine.isOnline ? (engine.isOnWiFi ? "Wi-Fi" : "蜂窝移动网络") : "离线")
             }
-            Section("流量保护") {
+            MoonSettingsGroup("流量保护") {
                 Toggle("仅 Wi-Fi 环境下自动上传", isOn: $wifiOnlyUpload)
                 Toggle("蜂窝网络播放视频前提醒", isOn: $warnCellularVideo)
                 Toggle("蜂窝网络使用省流缩略图", isOn: $dataSaverThumbs)
@@ -794,13 +815,13 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         @Bindable var theme = ThemeStore.shared
-        Form {
-            Section("颜色模式") {
+        MoonPage {
+            MoonSettingsGroup("颜色模式") {
                 MoonlightSegmentedControl(items: [("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")], selection: $theme.colorMode)
             }
 
-            Section("主题强调色") {
-                HStack(spacing: 16) {
+            MoonSettingsGroup("主题强调色") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 8)], spacing: 12) {
                     ForEach(accents, id: \.key) { opt in
                         Button {
                             theme.accentKey = opt.key
@@ -843,7 +864,7 @@ private struct BackupSummaryCard: View {
                 Image(systemName: engine.isPreview ? "magnifyingglass" : "icloud")
                 Text(engine.isPreview ? "只读预检" : "相册备份").font(.headline)
                 Spacer()
-                if engine.isRunning { ProgressView().tint(.white) }
+                if engine.isRunning { MoonLoading("").foregroundStyle(.white) }
             }
             HStack {
                 metric("已记录", engine.backedUpCount)
@@ -905,7 +926,7 @@ private struct BackupDuplicatesView: View {
                     Text(error).foregroundStyle(.secondary)
                     Button("重新检测") { Task { await load() } }
                 } else {
-                    ProgressView("正在核对云端文件")
+                    MoonLoading("正在核对云端文件")
                 }
             }.padding(16)
         }

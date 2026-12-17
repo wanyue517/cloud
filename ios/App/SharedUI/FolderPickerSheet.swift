@@ -77,7 +77,7 @@ struct FolderPickerSheet: View {
                 Divider()
 
                 if loading {
-                    ProgressView("加载目录中...")
+                    MoonLoading("加载目录中...")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorMessage {
                     EmptyStateView(icon: "exclamationmark.triangle", title: "加载失败", subtitle: errorMessage, actionTitle: "重试") {
@@ -86,24 +86,26 @@ struct FolderPickerSheet: View {
                 } else if folders.isEmpty {
                     EmptyStateView(icon: "folder", title: "当前目录无子文件夹", subtitle: "可直接选择当前位置")
                 } else {
-                    List(folders) { folder in
-                        Button {
-                            breadcrumbs.append((folder.id, folder.name))
-                            Task { await loadFolders() }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(.blue)
-                                Text(folder.name)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
+                    MoonRows {
+                        ForEach(folders) { folder in
+                            Button {
+                                breadcrumbs.append((folder.id, folder.name))
+                                Task { await loadFolders() }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(.blue)
+                                    Text(folder.name)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }.moonRow()
                             }
                         }
                     }
-                    .listStyle(.plain)
+
                 }
             }
             .moonHeader(title, back: false)

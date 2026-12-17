@@ -26,7 +26,7 @@ struct AdminOverviewView: View {
                         Divider()
                         LabeledContent("总存储用量", value: ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file))
                     }.padding(16)
-                } else { ProgressView().padding() }
+                } else { MoonLoading("").padding() }
             } else { Text("暂无访问权限") }
         }
         .background(MoonlightPageBackground())

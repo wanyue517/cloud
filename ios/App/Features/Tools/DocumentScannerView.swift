@@ -14,14 +14,15 @@ struct DocumentScannerToolView: View {
     @State private var showFolderPicker = false
 
     var body: some View {
-        List {
-            Section {
+        MoonPage {
+            MoonSettingsGroup("") {
                 Button {
                     showCamera = true
                 } label: {
                     Label(scannedImages.isEmpty ? "开始扫描文档" : "重新扫描文档", systemImage: "doc.viewfinder")
                         .font(.headline)
                 }
+                .buttonStyle(MoonPrimaryButton())
                 .disabled(!VNDocumentCameraViewController.isSupported)
 
                 if !VNDocumentCameraViewController.isSupported {
@@ -32,7 +33,7 @@ struct DocumentScannerToolView: View {
             }
 
             if !scannedImages.isEmpty {
-                Section("已扫描页面（\(scannedImages.count) 页）") {
+                MoonSettingsGroup("已扫描页面（\(scannedImages.count) 页）") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             ForEach(Array(scannedImages.enumerated()), id: \.offset) { idx, img in
@@ -56,19 +57,19 @@ struct DocumentScannerToolView: View {
                     } label: {
                         Label("生成 PDF 并上传到云盘", systemImage: "icloud.and.arrow.up.fill")
                             .fontWeight(.semibold)
-                    }
+                    }.buttonStyle(MoonPrimaryButton())
                 }
 
-                Section("实况文本 OCR 识别结果") {
+                MoonSettingsGroup("实况文本 OCR 识别结果") {
                     if isProcessingOCR {
                         HStack(spacing: 10) {
-                            ProgressView()
+                            MoonLoading("")
                             Text("正在离线识别中英文文字...")
                         }
                     } else if recognizedText.isEmpty {
                         Button("提取扫描件文字（OCR）") {
                             Task { await runOCR() }
-                        }
+                        }.buttonStyle(MoonAction())
                     } else {
                         Text(recognizedText)
                             .font(.footnote)
@@ -76,7 +77,7 @@ struct DocumentScannerToolView: View {
                         Button("复制识别文字") {
                             UIPasteboard.general.string = recognizedText
                             ToastCenter.shared.show("已复制识别文字")
-                        }
+                        }.buttonStyle(MoonAction())
                     }
                 }
             }

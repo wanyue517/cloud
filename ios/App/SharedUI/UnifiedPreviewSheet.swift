@@ -127,7 +127,7 @@ private struct SingleNodePreviewBody: View {
                 Task { await uploadAnnotatedVersion(from: editedURL) }
             }
         } else if isLoading {
-            ProgressView("加载中…")
+            MoonLoading("加载中…")
                 .task { await prepareLocalFile() }
         } else {
             EmptyStateView(icon: "exclamationmark.triangle", title: "无法打开文件", subtitle: errorMessage ?? "请稍后重试", actionTitle: "重试") {
@@ -220,11 +220,13 @@ struct AudioFullPlayerView: View {
             .padding(.horizontal, 28)
 
             HStack(spacing: 32) {
-                Menu("\(String(format: "%.2gx", mgr.playbackRate))") {
+                MoonMenu {
                     ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                        Button("\(String(format: "%.2gx", rate))") { mgr.setRate(rate) }
+                        Button("\(String(format: "%.3gx", rate))") { mgr.setRate(rate) }
                     }
-                }
+                } label: {
+                        Text(String(format: "%.3gx", mgr.playbackRate))
+                    }
                 .font(.subheadline.weight(.semibold))
 
                 Button { mgr.seek(to: max(0, mgr.currentTime - 15)) } label: {
@@ -319,13 +321,13 @@ struct NativeImagePreviewView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if loading {
-                ProgressView().tint(.white)
+                MoonLoading("").foregroundStyle(.white)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "photo").font(.largeTitle).foregroundStyle(.white.opacity(0.6))
                     Text(errorMessage ?? "图片加载失败").font(.subheadline).foregroundStyle(.white.opacity(0.8))
                     Button("重试") { Task { await loadImage(forceOriginal: false) } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(MoonAction(prominent: true))
                 }
             }
 
@@ -354,7 +356,7 @@ struct NativeImagePreviewView: View {
                         .disabled(loading)
                     }
 
-                    if loading { ProgressView().tint(.white).controlSize(.small) }
+                    if loading { MoonLoading("").foregroundStyle(.white).controlSize(.small) }
 
                     Spacer()
 
@@ -362,13 +364,13 @@ struct NativeImagePreviewView: View {
                         Task { await saveToPhotos() }
                     } label: {
                         if saving {
-                            ProgressView().tint(.white).controlSize(.small)
+                            MoonLoading("").foregroundStyle(.white).controlSize(.small)
                         } else {
                             Label("保存", systemImage: "square.and.arrow.down")
                                 .font(.caption.weight(.semibold))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MoonAction(prominent: true))
                     .controlSize(.small)
                     .disabled(saving)
                 }
@@ -529,7 +531,7 @@ struct NativeVideoPreviewContainer: View {
                     if let coverThumb {
                         Image(uiImage: coverThumb).resizable().scaledToFit().opacity(0.65)
                     }
-                    ProgressView().tint(.white)
+                    MoonLoading("").foregroundStyle(.white)
                 }
             }
         }
@@ -613,7 +615,7 @@ struct TextCodePreviewView: View {
                 .padding(.vertical, 8)
             }
             if loading && text.isEmpty {
-                ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                MoonLoading("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -634,7 +636,7 @@ struct TextCodePreviewView: View {
                             Button("加载更多内容") {
                                 Task { await loadMore() }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(MoonAction())
                             .frame(maxWidth: .infinity)
                         }
                     }
@@ -712,42 +714,44 @@ struct ArchivePreviewView: View {
             }
 
             if loading {
-                ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                MoonLoading("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if visibleItems.isEmpty {
                 EmptyStateView(icon: "doc.zipper", title: "目录为空", subtitle: "当前压缩包路径下没有文件")
             } else {
-                List(visibleItems, id: \.fullPath) { item in
-                    Button {
-                        if item.isDir {
-                            currentPrefix = item.fullPath
-                        } else {
-                            Task { await extractAndPreview(path: item.fullPath, name: item.name) }
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.isDir ? "folder.fill" : "doc")
-                                .foregroundStyle(item.isDir ? .blue : .secondary)
-                            VStack(alignment: .leading) {
-                                Text(item.name).foregroundStyle(.primary)
-                                if !item.isDir {
-                                    Text(CloudlaneFormatters.formatBytes(item.size))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
+                MoonRows {
+                    ForEach(visibleItems, id: \.fullPath) { item in
+                        Button {
                             if item.isDir {
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                currentPrefix = item.fullPath
+                            } else {
+                                Task { await extractAndPreview(path: item.fullPath, name: item.name) }
                             }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: item.isDir ? "folder.fill" : "doc")
+                                    .foregroundStyle(item.isDir ? .blue : .secondary)
+                                VStack(alignment: .leading) {
+                                    Text(item.name).foregroundStyle(.primary)
+                                    if !item.isDir {
+                                        Text(CloudlaneFormatters.formatBytes(item.size))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if item.isDir {
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }
+                            }.moonRow()
                         }
                     }
                 }
-                .listStyle(.plain)
+
             }
         }
         .overlay {
             if extracting {
-                ProgressView("正在打开…")
+                MoonLoading("正在打开…")
                     .padding(20)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
@@ -805,7 +809,7 @@ struct ExcelPreviewView: View {
                 }
             }
             if loading && rows.isEmpty {
-                ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                MoonLoading("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty {
                 EmptyStateView(icon: "tablecells", title: "空工作表", subtitle: "当前工作表没有数据")
             } else {
@@ -826,7 +830,7 @@ struct ExcelPreviewView: View {
                             Button("加载更多行") {
                                 Task { await loadRows(sheetIndex: selectedSheet, offset: rows.count) }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(MoonAction())
                             .padding()
                         }
                     }

@@ -28,7 +28,7 @@ struct LivePhotoPreviewView: View {
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView()
+                MoonLoading("")
                     .tint(.white)
             }
 
@@ -39,7 +39,7 @@ struct LivePhotoPreviewView: View {
                         .foregroundStyle(.white)
                 } else if loadingLive {
                     HStack(spacing: 6) {
-                        ProgressView().tint(.white).controlSize(.small)
+                        MoonLoading("").foregroundStyle(.white).controlSize(.small)
                         Text("加载实况…")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.85))
@@ -61,13 +61,13 @@ struct LivePhotoPreviewView: View {
                         Task { await saveLivePhotoToSystemPhotos() }
                     } label: {
                         if saving {
-                            ProgressView().tint(.white).controlSize(.small)
+                            MoonLoading("").foregroundStyle(.white).controlSize(.small)
                         } else {
                             Label("保存实况", systemImage: "square.and.arrow.down")
                                 .font(.caption.weight(.semibold))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MoonAction(prominent: true))
                     .controlSize(.small)
                     .disabled(saving)
                 } else if let coverImage {
@@ -75,13 +75,13 @@ struct LivePhotoPreviewView: View {
                         Task { await saveStillToSystemPhotos(coverImage) }
                     } label: {
                         if saving {
-                            ProgressView().tint(.white).controlSize(.small)
+                            MoonLoading("").foregroundStyle(.white).controlSize(.small)
                         } else {
                             Label("保存图片", systemImage: "square.and.arrow.down")
                                 .font(.caption.weight(.semibold))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MoonAction(prominent: true))
                     .controlSize(.small)
                     .disabled(saving)
                 }

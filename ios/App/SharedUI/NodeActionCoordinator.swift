@@ -256,8 +256,8 @@ struct FolderShareMemberSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("共享文件夹 · \(node.name)") {
+            MoonPage {
+                MoonSettingsGroup("共享文件夹 · \(node.name)") {
                     TextField("对方邮箱或用户名", text: $target)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -276,8 +276,8 @@ struct FolderShareMemberSheet: View {
                         }
                     }
                 } label: {
-                    if loading { ProgressView() } else { Text("确认共享").fontWeight(.semibold) }
-                }
+                    if loading { MoonLoading("") } else { Text("确认共享").fontWeight(.semibold) }
+                }.buttonStyle(MoonPrimaryButton())
                 .disabled(loading || target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .toggleStyle(MoonSwitch())
@@ -308,9 +308,9 @@ struct CreateShareLinkSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            MoonPage {
                 if let created {
-                    Section("分享链接已创建") {
+                    MoonSettingsGroup("分享链接已创建") {
                         let fullURL = ServerConfigStore.shared.resolveAssetURL(created.urlPath)?.absoluteString ?? created.urlPath
                         Text(fullURL)
                             .font(.footnote)
@@ -318,27 +318,27 @@ struct CreateShareLinkSheet: View {
                         Button("复制链接") {
                             UIPasteboard.general.string = fullURL
                             ToastCenter.shared.show("链接已复制到剪贴板")
-                        }
+                        }.buttonStyle(MoonAction())
                         ShareLink(item: fullURL) {
                             Label("系统分享给好友", systemImage: "square.and.arrow.up")
-                        }
+                        }.buttonStyle(MoonAction())
                     }
                 } else {
-                    Section("分享设置 · \(node.name)") {
+                    MoonSettingsGroup("分享设置 · \(node.name)") {
                         TextField("提取码（留空为公开访问）", text: $password)
                         MoonChoice(title: "有效期", selection: $expireDays, choices: [(1, "1 天"), (7, "7 天"), (30, "30 天"), (0, "永久有效")])
                         Toggle("允许下载", isOn: $allowDownload)
                     }
-                    Section {
+                    MoonSettingsGroup("") {
                         Button {
                             Task { await create() }
                         } label: {
                             HStack {
                                 Spacer()
-                                if loading { ProgressView() } else { Text("生成分享链接").fontWeight(.semibold) }
+                                if loading { MoonLoading("") } else { Text("生成分享链接").fontWeight(.semibold) }
                                 Spacer()
                             }
-                        }
+                        }.buttonStyle(MoonPrimaryButton())
                         .disabled(loading)
                     }
                 }
@@ -380,46 +380,48 @@ struct FileVersionsSheet: View {
         NavigationStack {
             Group {
                 if loading {
-                    ProgressView("加载历史版本...")
+                    MoonLoading("加载历史版本...")
                 } else if versions.isEmpty {
                     EmptyStateView(icon: "clock.arrow.circlepath", title: "暂无历史版本", subtitle: "修改或替换文件后会自动保留历史版本")
                 } else {
-                    List(versions) { v in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text("版本 v\(v.versionNo)")
-                                        .font(.headline)
-                                    if v.current == true {
-                                        Text("当前")
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(.blue.opacity(0.15), in: Capsule())
-                                            .foregroundStyle(.blue)
-                                    }
-                                }
-                                Text("\(CloudlaneFormatters.formatBytes(v.size)) · \(CloudlaneFormatters.formatDate(v.createdAt))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if v.current != true {
-                                Button("恢复") {
-                                    Task {
-                                        do {
-                                            try await DriveAPI.restoreVersion(spaceId: node.spaceId, nodeId: node.id, versionId: v.id, revision: node.revision)
-                                            ToastCenter.shared.show("已恢复至 v\(v.versionNo)")
-                                            onRestored()
-                                            dismiss()
-                                        } catch {
-                                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                    MoonRows {
+                        ForEach(versions) { v in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("版本 v\(v.versionNo)")
+                                            .font(.headline)
+                                        if v.current == true {
+                                            Text("当前")
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(.blue.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(.blue)
                                         }
                                     }
+                                    Text("\(CloudlaneFormatters.formatBytes(v.size)) · \(CloudlaneFormatters.formatDate(v.createdAt))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
+                                Spacer()
+                                if v.current != true {
+                                    Button("恢复") {
+                                        Task {
+                                            do {
+                                                try await DriveAPI.restoreVersion(spaceId: node.spaceId, nodeId: node.id, versionId: v.id, revision: node.revision)
+                                                ToastCenter.shared.show("已恢复至 v\(v.versionNo)")
+                                                onRestored()
+                                                dismiss()
+                                            } catch {
+                                                ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(MoonAction())
+                                    .controlSize(.small)
+                                }
+                            }.moonRow()
                         }
                     }
                 }
@@ -444,8 +446,8 @@ struct NodeDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
+            MoonPage {
+                MoonSettingsGroup("") {
                     HStack(spacing: 14) {
                         NodeThumbnailView(node: node, size: 56)
                         VStack(alignment: .leading, spacing: 4) {
@@ -456,7 +458,7 @@ struct NodeDetailSheet: View {
                         }
                     }
                 }
-                Section("元数据") {
+                MoonSettingsGroup("元数据") {
                     LabeledContent("类型", value: node.isFolder ? "文件夹" : node.mimeType)
                     LabeledContent("更新时间", value: CloudlaneFormatters.formatDate(node.updatedAt))
                     LabeledContent("修订版本", value: "r\(node.revision)")

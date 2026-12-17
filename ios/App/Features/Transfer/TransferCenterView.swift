@@ -66,17 +66,17 @@ struct TransferCenterView: View {
                     ForEach(tasks) { task in
                         MoonlightCard(cornerRadius: 18, padding: 14) {
                             VStack(alignment: .leading, spacing: 8) {
-                                HStack {
+                                HStack(spacing: 6) {
                                     Image(systemName: task.kind == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
                                         .foregroundStyle(task.kind == .upload ? .blue : .green)
                                     Text(task.name)
                                         .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    controlButtons(for: task)
-                                }
-                                if [.hashing, .transferring, .finalizing, .paused].contains(task.status) {
-                                    ProgressView(value: task.progress)
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                    if [.hashing, .transferring, .finalizing, .paused].contains(task.status) {
+                                        MoonProgressRing(value: task.progress, size: 22)
+                                    }
+                                    HStack(spacing: 0) { controlButtons(for: task) }
                                 }
                                 HStack {
                                     Text(task.errorMessage ?? task.statusDetail)
@@ -100,7 +100,7 @@ struct TransferCenterView: View {
     @ViewBuilder
     private var serverList: some View {
         if loadingServer && serverUploads.isEmpty {
-            ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            MoonLoading("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if serverUploads.isEmpty {
             EmptyStateView(icon: "icloud", title: "暂无云端上传记录", subtitle: "服务端未完成或最近完成的上传会话会显示在这里")
         } else {
@@ -119,11 +119,15 @@ struct TransferCenterView: View {
                                 if session.status != "COMPLETED" {
                                     Button("取消", role: .destructive) {
                                         Task {
-                                            try? await DriveAPI.cancelUploadSession(uploadId: session.id)
-                                            await loadServerUploads()
+                                            do {
+                                                try await DriveAPI.cancelUploadSession(uploadId: session.id)
+                                                await loadServerUploads()
+                                            } catch {
+                                                ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                            }
                                         }
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(MoonAction())
                                     .controlSize(.small)
                                 }
                             }
@@ -141,16 +145,16 @@ struct TransferCenterView: View {
     private func controlButtons(for task: TransferTaskItem) -> some View {
         switch task.status {
         case .queued, .hashing, .transferring:
-            Button { TransferEngine.shared.pause(taskId: task.id) } label: { Image(systemName: "pause.circle") }
+            Button { TransferEngine.shared.pause(taskId: task.id) } label: { Image(systemName: "pause.circle").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("暂停传输")
                 .buttonStyle(.borderless)
         case .paused, .failed:
-            Button { TransferEngine.shared.resume(taskId: task.id) } label: { Image(systemName: "play.circle") }
+            Button { TransferEngine.shared.resume(taskId: task.id) } label: { Image(systemName: "play.circle").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("继续传输")
                 .buttonStyle(.borderless)
         default:
             EmptyView()
         }
         if task.status != .completed && task.status != .cancelled {
-            Button(role: .destructive) { TransferEngine.shared.cancel(taskId: task.id) } label: { Image(systemName: "xmark.circle") }
+            Button(role: .destructive) { TransferEngine.shared.cancel(taskId: task.id) } label: { Image(systemName: "xmark.circle").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("取消传输")
                 .buttonStyle(.borderless)
         }
     }

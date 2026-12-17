@@ -25,7 +25,7 @@ struct PhotosTimelineView: View {
         ZStack {
             MoonlightPageBackground()
             if loading && items.isEmpty {
-                ProgressView("加载中…")
+                MoonLoading("加载中…")
             } else if items.isEmpty {
                 EmptyStateView(icon: "photo.on.rectangle", title: "云端相册为空", subtitle: "开启照片备份或上传照片即可按时间线浏览")
             } else {
@@ -90,7 +90,7 @@ struct PhotosTimelineView: View {
                             }
 
                             if loadingMore {
-                                HStack { Spacer(); ProgressView(); Spacer() }.padding()
+                                HStack { Spacer(); MoonLoading(""); Spacer() }.padding()
                             } else if !hasMore && total > 0 {
                                 Text("共 \(total) 项")
                                     .font(.caption)
@@ -195,10 +195,21 @@ struct PhotosTimelineView: View {
 
     private func deleteSelected() async {
         let groupedBySpace = Dictionary(grouping: items.filter { selectedIds.contains($0.id) }, by: \.spaceId)
+        let requested = selectedIds.count
+        var moved = 0
         for (spaceId, spaceItems) in groupedBySpace {
-            _ = try? await DriveAPI.executeBatch(spaceId: spaceId, action: "DELETE", nodeIds: spaceItems.map(\.id))
+            do {
+                let result = try await DriveAPI.executeBatch(spaceId: spaceId, action: "DELETE", nodeIds: spaceItems.map(\.id))
+                moved += result.successCount
+            } catch {
+                continue
+            }
         }
-        ToastCenter.shared.show("已移入回收站 \(selectedIds.count) 项")
+        guard moved > 0 else {
+            ToastCenter.shared.show("移入回收站失败，请重试", isError: true)
+            return
+        }
+        ToastCenter.shared.show("已移入回收站 \(moved)/\(requested) 项", isError: moved != requested)
         selectedIds.removeAll()
         isSelecting = false
         await reload()

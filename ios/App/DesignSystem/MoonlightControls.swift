@@ -42,6 +42,8 @@ struct MoonPrimaryButton: ButtonStyle {
 }
 
 struct MoonSwitch: ToggleStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         HStack {
             configuration.label
@@ -53,12 +55,13 @@ struct MoonSwitch: ToggleStyle {
                 }
         }
         .frame(minHeight: 44).contentShape(Rectangle())
-        .onTapGesture { withAnimation(.easeOut(duration: 0.16)) { configuration.isOn.toggle() } }
+        .opacity(enabled ? 1 : 0.48)
+        .onTapGesture { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { configuration.isOn.toggle() } }
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
     }
 }
 
-private struct MoonField: TextFieldStyle {
+struct MoonField: TextFieldStyle {
     @Environment(\.colorScheme) private var scheme
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration.font(.body).padding(.horizontal, 14).frame(minHeight: 48)
@@ -163,7 +166,7 @@ struct MoonSettingsGroup<Rows: View>: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).padding(.leading, 4)
+            if !title.isEmpty { Text(title).font(.headline).padding(.leading, 4).accessibilityAddTraits(.isHeader) }
             MoonlightCard(cornerRadius: 16, padding: 16) {
                 VStack(alignment: .leading, spacing: 8) { rows() }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,5 +214,129 @@ struct MoonChoice<Value: Hashable>: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+}
+
+
+/// 短表单与长列表共用页面边距。列表保留惰性创建，避免一次构建全部核验记录。
+struct MoonPage<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .textFieldStyle(MoonField())
+        .background(MoonlightPageBackground())
+    }
+}
+
+struct MoonRows<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) { content() }
+                .padding(16)
+        }
+        .buttonStyle(.plain)
+        .background(MoonlightPageBackground())
+    }
+}
+
+extension View {
+    func moonRow() -> some View {
+        MoonlightCard(cornerRadius: 16, padding: 12) {
+            self.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+struct MoonAction: ButtonStyle {
+    var prominent = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        let color = configuration.role == .destructive ? MoonlightTheme.danger : Color.accentColor
+        return configuration.label.font(.subheadline.weight(.medium))
+            .foregroundStyle(prominent ? Color.white : color)
+            .padding(.horizontal, 12).frame(minHeight: 34)
+            .background(prominent ? color : color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .frame(minHeight: 44).contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.45)
+    }
+}
+
+struct MoonRowAction: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer()
+            if configuration.role != .destructive {
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .foregroundStyle(configuration.role == .destructive ? MoonlightTheme.danger : Color.primary)
+        .frame(minHeight: 44).contentShape(Rectangle())
+        .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+struct MoonProgressRing: View {
+    let value: Double
+    var size: CGFloat = 26
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        let fraction = value.isFinite ? min(1, max(0, value)) : 0
+        ZStack {
+            Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 3)
+            Circle().trim(from: 0, to: CGFloat(fraction))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(reduceMotion ? nil : .linear(duration: 0.16), value: fraction)
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("进度")
+        .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
+    }
+}
+
+struct MoonLoading: View {
+    var title: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spinning = false
+    init(_ title: String = "加载中…") { self.title = title }
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().trim(from: 0, to: 0.72)
+                .stroke(style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .frame(width: 18, height: 18)
+                .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
+                .animation(reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false), value: spinning)
+                .onAppear { spinning = true }
+                .accessibilityHidden(true)
+            if !title.isEmpty { Text(title).font(.subheadline) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title.isEmpty ? "加载中" : title))
+    }
+}
+
+struct MoonVersionLimit: View {
+    @Binding var value: Int
+    let maximum: Int
+    var body: some View {
+        HStack {
+            Text("最多保留 \(value) 个版本").monospacedDigit()
+            Spacer(minLength: 4)
+            Button { value -= 1 } label: {
+                Image(systemName: "minus").frame(width: 18)
+            }.disabled(value <= 1).accessibilityLabel("减少一个版本")
+            Button { value += 1 } label: {
+                Image(systemName: "plus").frame(width: 18)
+            }.disabled(value >= maximum).accessibilityLabel("增加一个版本")
+        }.buttonStyle(MoonAction())
     }
 }

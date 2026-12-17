@@ -59,7 +59,7 @@ struct ServerConfigView: View {
                                 } label: {
                                     HStack {
                                         Spacer()
-                                        if testing { ProgressView().tint(.white) }
+                                        if testing { MoonLoading("").foregroundStyle(.white) }
                                         else { Text("连接并保存").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white) }
                                         Spacer()
                                     }
@@ -236,7 +236,7 @@ struct AuthView: View {
                                 } label: {
                                     HStack {
                                         Spacer()
-                                        if loading { ProgressView().tint(.white) }
+                                        if loading { MoonLoading("").foregroundStyle(.white) }
                                         else { Text(mode.rawValue).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white) }
                                         Spacer()
                                     }
@@ -313,7 +313,7 @@ struct AppLockOverlayView: View {
                     try? await SessionManager.shared.unlockAppIfNeeded()
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(MoonAction(prominent: true))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.ultraThinMaterial)

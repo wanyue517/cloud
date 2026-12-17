@@ -215,6 +215,7 @@ struct MoonlightMenuRow: View {
 /// 月光分段控制器（对齐旧版 m-segmented）
 struct MoonlightSegmentedControl<T: Hashable>: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let items: [(value: T, title: String)]
     @Binding var selection: T
 
@@ -223,7 +224,7 @@ struct MoonlightSegmentedControl<T: Hashable>: View {
             ForEach(items, id: \.value) { item in
                 let active = selection == item.value
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) {
                         selection = item.value
                     }
                 } label: {
@@ -231,7 +232,8 @@ struct MoonlightSegmentedControl<T: Hashable>: View {
                         .font(.system(size: 13, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? MoonlightTheme.foreground(scheme) : MoonlightTheme.mutedForeground(scheme))
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 44)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                         .background(
                             active ? AnyShapeStyle(MoonlightTheme.cardGradient(scheme)) : AnyShapeStyle(Color.clear),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -318,7 +320,7 @@ struct ToastOverlayView: View {
                         ToastCenter.shared.executeUndoIfAvailable(onCompleted: onUndoSuccess)
                     }
                     .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MoonAction(prominent: true))
                     .controlSize(.small)
                 }
             }
@@ -497,9 +499,7 @@ struct TransferProgressCapsule: View {
         if engine.activeCount > 0 {
             Button(action: onTap) {
                 HStack(spacing: 10) {
-                    ProgressView(value: engine.overallProgress)
-                        .progressViewStyle(.circular)
-                        .controlSize(.small)
+                    MoonProgressRing(value: engine.overallProgress, size: 16)
                     Text("传输中 \(engine.activeCount) 项 · \(Int(engine.overallProgress * 100))%")
                         .font(.caption.weight(.semibold))
                     Image(systemName: "chevron.right")

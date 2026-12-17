@@ -288,9 +288,13 @@ struct HomeDashboardView: View {
 
                                                     Button {
                                                         Task {
-                                                            try? await DriveAPI.setPin(spaceId: item.spaceId, nodeId: item.nodeId, enabled: false)
-                                                            quickItems.removeAll { $0.id == item.id }
-                                                            ToastCenter.shared.show("已取消快捷访问")
+                                                            do {
+                                                                try await DriveAPI.setPin(spaceId: item.spaceId, nodeId: item.nodeId, enabled: false)
+                                                                quickItems.removeAll { $0.id == item.id }
+                                                                ToastCenter.shared.show("已取消快捷访问")
+                                                            } catch {
+                                                                ToastCenter.shared.show(error.localizedDescription, isError: true)
+                                                            }
                                                         }
                                                     } label: {
                                                         Image(systemName: "xmark")
@@ -407,7 +411,7 @@ struct FilesTabRootView: View {
             } else {
                 ZStack {
                     MoonlightPageBackground()
-                    ProgressView("加载空间中...")
+                    MoonLoading("加载空间中...")
                 }
             }
         }
@@ -416,7 +420,7 @@ struct FilesTabRootView: View {
         }
         .sheet(isPresented: $showSwitcher) {
             NavigationStack {
-                List {
+                MoonRows {
                     ForEach(spaces) { space in
                         Button {
                             activeSpace = space
@@ -430,7 +434,7 @@ struct FilesTabRootView: View {
                                 if space.id == activeSpace?.id {
                                     Image(systemName: "checkmark").foregroundStyle(.blue)
                                 }
-                            }
+                            }.moonRow()
                         }
                     }
                 }
@@ -452,8 +456,12 @@ struct FilesTabRootView: View {
                     newSpaceName = ""
                     guard !name.isEmpty else { return }
                     Task {
-                        _ = try? await DriveAPI.createSpace(name: name, kind: .personal)
-                        await onReloadSpaces()
+                        do {
+                            _ = try await DriveAPI.createSpace(name: name, kind: .personal)
+                            await onReloadSpaces()
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                        }
                     }
                 }
             }
@@ -501,7 +509,7 @@ struct PrivateVaultGateView: View {
                     .padding(.vertical, 10)
 
                     if loadingOverview && overview == nil {
-                        ProgressView("加载中…")
+                        MoonLoading("加载中…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView {
@@ -609,8 +617,12 @@ struct PrivateVaultGateView: View {
                     newPrivateSpaceName = ""
                     guard !name.isEmpty else { return }
                     Task {
-                        _ = try? await DriveAPI.createSpace(name: name, kind: .private)
-                        await loadOverview()
+                        do {
+                            _ = try await DriveAPI.createSpace(name: name, kind: .private)
+                            await loadOverview()
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                        }
                     }
                 }
             }
@@ -658,7 +670,7 @@ struct PrivateVaultGateView: View {
                                 } label: {
                                     HStack {
                                         Spacer()
-                                        if loading { ProgressView().tint(.white) }
+                                        if loading { MoonLoading("").foregroundStyle(.white) }
                                         else { Text("完成设置并进入").fontWeight(.semibold).foregroundStyle(.white) }
                                         Spacer()
                                     }
@@ -693,7 +705,7 @@ struct PrivateVaultGateView: View {
                                 } label: {
                                     HStack {
                                         Spacer()
-                                        if loading { ProgressView().tint(.white) }
+                                        if loading { MoonLoading("").foregroundStyle(.white) }
                                         else { Text("密码解锁").fontWeight(.semibold).foregroundStyle(.white) }
                                         Spacer()
                                     }
@@ -710,7 +722,7 @@ struct PrivateVaultGateView: View {
                                             .frame(maxWidth: .infinity)
                                             .frame(height: 44)
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(MoonAction())
                                 }
 
                                 Button("忘记密码？使用登录密码重置") {

@@ -271,7 +271,7 @@ struct FileBrowserView: View {
                 }
 
                 if vm.isLoading && vm.nodes.isEmpty {
-                    ProgressView("加载中…")
+                    MoonLoading("加载中…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let err = vm.errorMessage, vm.nodes.isEmpty {
                     EmptyStateView(icon: "wifi.exclamationmark", title: "加载失败", subtitle: err, actionTitle: "重试") {
@@ -345,9 +345,13 @@ struct FileBrowserView: View {
             Button("清空回收站", role: .destructive) {
                 if case .trash(let spaceId) = vm.source {
                     Task {
-                        try? await DriveAPI.emptyTrash(spaceId: spaceId)
-                        ToastCenter.shared.show("已清空回收站")
-                        await vm.reload()
+                        do {
+                            try await DriveAPI.emptyTrash(spaceId: spaceId)
+                            ToastCenter.shared.show("已清空回收站")
+                            await vm.reload()
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
+                        }
                     }
                 }
             }
@@ -683,7 +687,7 @@ struct FileBrowserView: View {
                 }
 
                 if vm.isLoadingMore {
-                    ProgressView().padding()
+                    MoonLoading("").padding()
                 }
             }
             .padding(.horizontal, 20)

@@ -34,6 +34,7 @@ struct CloudlaneApp: App {
                 }
             }
             .tint(ThemeStore.shared.accentColor)
+            .accentColor(ThemeStore.shared.accentColor)
             .preferredColorScheme(ThemeStore.shared.preferredColorScheme)
             .overlay(alignment: .top) {
                 ToastOverlayView()
