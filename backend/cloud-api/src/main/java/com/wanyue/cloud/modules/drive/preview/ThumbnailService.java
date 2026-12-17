@@ -56,6 +56,8 @@ import java.util.zip.ZipFile;
  */
 @Service
 public class ThumbnailService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.ops.DiskCacheQuota quota;
     private static final Set<String> IMAGE_EXTS = Set.of(
             "png", "jpg", "jpeg", "jpe", "gif", "bmp", "webp", "avif",
             "heic", "heif", "hif", "heics",
@@ -759,7 +761,8 @@ public class ThumbnailService {
                     return Optional.empty();
                 }
                 if (proc.exitValue() == 0 && Files.isRegularFile(tmp) && Files.size(tmp) > 0) {
-                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                    if (quota != null) quota.publish(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.THUMBS, tmp, target);
+                    else Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
                     return Optional.of(target);
                 }
                 return Optional.empty();
@@ -1065,7 +1068,8 @@ public class ThumbnailService {
         Path tmp = Files.createTempFile(thumbDir, "th-", ".tmp.jpg");
         try {
             ImageIO.write(image, "jpg", tmp.toFile());
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            if (quota != null) quota.publish(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.THUMBS, tmp, target);
+            else Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
             return Optional.of(target);
         } finally {
             Files.deleteIfExists(tmp);

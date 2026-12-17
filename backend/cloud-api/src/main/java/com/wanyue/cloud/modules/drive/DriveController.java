@@ -3,7 +3,6 @@ package com.wanyue.cloud.modules.drive;
 import com.wanyue.cloud.common.result.R;
 import com.wanyue.cloud.common.security.UserIdPrincipal;
 import jakarta.validation.Valid;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.*;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -57,7 +56,7 @@ public class DriveController {
             @RequestParam MultipartFile file,@RequestParam(required=false) Long replaceId,@RequestParam(required=false) Long revision) throws IOException {
         try(var input=file.getInputStream()) { return R.ok(drive.upload(user(a),space,parentId,file.getOriginalFilename(),file.getContentType(),input,file.getSize(),replaceId,revision)); }
     }
-    @GetMapping("/spaces/{space}/nodes/{id}/content") public ResponseEntity<FileSystemResource> content(Authentication a,@PathVariable long space,@PathVariable long id,
+    @GetMapping("/spaces/{space}/nodes/{id}/content") public ResponseEntity<org.springframework.core.io.Resource> content(Authentication a,@PathVariable long space,@PathVariable long id,
             @RequestParam(required=false) Long versionId,@RequestParam(defaultValue="false") boolean download, WebRequest webRequest) {
         MediaSource source=drive.mediaSource(user(a),space,id,versionId);
         boolean isProtected = drive.isProtectedMedia(space, id);
@@ -65,14 +64,14 @@ public class DriveController {
         if (!download && !isProtected && webRequest.checkNotModified(etag)) {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(CacheControl.noCache().cachePrivate()).build();
         }
-        Content c=drive.materializeMediaSource(source);
+        var resource = drive.downloadResource(source);
         var builder = ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,
-                (download?ContentDisposition.attachment():ContentDisposition.inline()).filename(c.name(),StandardCharsets.UTF_8).build().toString())
+                (download?ContentDisposition.attachment():ContentDisposition.inline()).filename(source.name(),StandardCharsets.UTF_8).build().toString())
                 .header("X-Content-Type-Options","nosniff").header("Content-Security-Policy","sandbox; default-src 'none'")
                 .cacheControl((download || isProtected) ? CacheControl.noStore() : CacheControl.noCache().cachePrivate())
-                .contentType(MediaType.parseMediaType(c.mimeType()));
+                .contentType(MediaType.parseMediaType(source.mimeType()));
         if (!isProtected) builder.eTag(etag);
-        return builder.body(new FileSystemResource(c.path())); // Spring's resource converter handles HTTP Range.
+        return builder.body(resource);
     }
     @GetMapping("/spaces/{space}/nodes/{id}/text")
     public R<TextChunk> text(Authentication a, @PathVariable long space, @PathVariable long id,

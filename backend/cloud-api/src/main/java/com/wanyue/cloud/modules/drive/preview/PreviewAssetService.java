@@ -25,6 +25,8 @@ import java.util.concurrent.*;
 
 @Service
 public class PreviewAssetService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.ops.DiskCacheQuota quota;
     private static final Set<String> BROWSER_DIRECT_VIDEO_CODECS = Set.of("h264", "avc1", "vp8", "vp9", "av1");
     private static final Set<String> BROWSER_DIRECT_AUDIO_CODECS = Set.of("aac", "mp3", "opus", "vorbis", "flac", "");
     private static final Set<String> BROWSER_DIRECT_CONTAINERS = Set.of("mp4", "mov,mp4,m4a,3gp,3g2,mj2", "webm", "matroska,webm");
@@ -434,7 +436,8 @@ public class PreviewAssetService {
             String key = "office/" + versionId + ".pdf";
             Path target = previewRoot.resolve(key).normalize();
             Files.createDirectories(target.getParent());
-            Files.move(respTemp, target, StandardCopyOption.REPLACE_EXISTING);
+            if (quota != null) quota.publish(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.PREVIEWS, respTemp, target);
+            else Files.move(respTemp, target, StandardCopyOption.REPLACE_EXISTING);
             markReady(assetId, key, "application/pdf", respSize);
         } finally {
             Files.deleteIfExists(reqTemp);
@@ -485,7 +488,8 @@ public class PreviewAssetService {
                 org.slf4j.LoggerFactory.getLogger(PreviewAssetService.class).warn("FFmpeg failed for version {} ({}): {}", versionId, assetType, output.toString(StandardCharsets.UTF_8));
                 throw new IOException("FFmpeg 转码失败，退出码: " + process.exitValue());
             }
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            if (quota != null) quota.publish(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.PREVIEWS, temp, target);
+            else Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
             moved = true;
             markReady(assetId, key, "video/mp4", Files.size(target));
         } finally {

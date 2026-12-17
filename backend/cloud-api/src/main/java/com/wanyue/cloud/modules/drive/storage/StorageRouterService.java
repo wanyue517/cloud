@@ -22,6 +22,8 @@ import java.util.*;
  */
 @Service
 public class StorageRouterService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.ops.DiskCacheQuota quota;
     private final JdbcTemplate db;
     private final LocalStorageProvider defaultLocal;
     private final DatabaseStorageProvider dbProvider;
@@ -300,7 +302,23 @@ public class StorageRouterService {
         } catch (IOException ignored) { /* best-effort LRU touch */ }
     }
 
-    /** 服务端物化缓存超限时按最久未访问（LRU）清理至 80% 水位线，防止磁盘撑满 */
+    public boolean bypassCache(com.wanyue.cloud.modules.drive.DriveModels.MediaSource source) {
+        if (quota == null || source.size() <= quota.limit(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.STORAGE)) return false;
+        String provider = getProfile(source.profileId()).provider();
+        return "S3".equalsIgnoreCase(provider) || "DB".equalsIgnoreCase(provider);
+    }
+
+    private void commitCache(Path tmp, Path cached) throws IOException {
+        if (quota == null) {
+            Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING);
+            evictCacheIfNeeded(cached);
+        } else {
+            quota.publish(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.STORAGE, tmp, cached);
+        }
+        touchCache(cached);
+    }
+
+    /** 非 Spring 独立实例沿用构造器指定的限额。 */
     private void evictCacheIfNeeded(Path protectedPath) {
         try (var stream = Files.list(materializeCacheDir)) {
             record Entry(Path path, long size, long lastModified) {}
@@ -341,9 +359,7 @@ public class StorageRouterService {
             Path tmp = Files.createTempFile(materializeCacheDir, "db-", ".tmp");
             try {
                 Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
-                Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING);
-                touchCache(cached);
-                evictCacheIfNeeded(cached);
+                commitCache(tmp, cached);
                 return cached;
             } finally {
                 Files.deleteIfExists(tmp);
@@ -366,9 +382,7 @@ public class StorageRouterService {
                 String secret = cipher.decrypt(profile.secretCipher());
                 s3Provider.downloadToPath(profile.endpoint(), profile.bucket(), profile.region(),
                         profile.accessKey(), secret, storageKey, tmp);
-                Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING);
-                touchCache(cached);
-                evictCacheIfNeeded(cached);
+                commitCache(tmp, cached);
                 return cached;
             } finally {
                 Files.deleteIfExists(tmp);

@@ -21,7 +21,7 @@ public class SystemPolicyService {
         this.db = db;
     }
 
-    public void invalidateCache() {
+    public synchronized void invalidateCache() {
         lastLoadedAt = 0L;
         cache.clear();
     }
@@ -47,7 +47,7 @@ public class SystemPolicyService {
         }
     }
 
-    public String getString(String key, String defaultVal) {
+    public synchronized String getString(String key, String defaultVal) {
         ensureFresh();
         String val = cache.get(key);
         return val == null ? defaultVal : val;
@@ -92,7 +92,7 @@ public class SystemPolicyService {
         return set;
     }
 
-    public void put(String key, String value) {
+    public synchronized void put(String key, String value) {
         String safe = value == null ? "" : value;
         db.update(
                 "INSERT INTO sys_policy(policy_key, policy_value) VALUES (?, ?) "

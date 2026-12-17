@@ -152,6 +152,7 @@ interface CachePolicy {
   storageCacheMaxMb: number
   maxAgeDays: number
   autoGcOrphans: boolean
+  pendingCleanup?: boolean
   lastRunAt?: string
   lastDeletedFiles?: number
   lastFreedBytes?: number
@@ -191,6 +192,8 @@ const policyForm = reactive<CachePolicy>({
   autoGcOrphans: false,
 })
 
+const policyDirty = ref(false)
+let cacheRequest = 0
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 
 const pagedRedisKeys = computed(() => {
@@ -258,9 +261,11 @@ async function loadRedis() {
 }
 
 async function loadCaches() {
+  const requestId = ++cacheRequest
   const res = await request.get<CachesPayload>('/v1/admin/monitor/caches')
+  if (requestId !== cacheRequest) return
   caches.value = res
-  applyPolicy(res.policy)
+  if (!policyDirty.value) applyPolicy(res.policy)
 }
 
 async function loadCurrent(all = false) {
@@ -329,6 +334,7 @@ async function cleanupCache(category: string, label: string) {
 
 async function saveCachePolicy() {
   busy.value = true
+  cacheRequest++
   try {
     const res = await request.put<CachePolicy>('/v1/admin/monitor/caches/policy', {
       enabled: policyForm.enabled,
@@ -339,7 +345,9 @@ async function saveCachePolicy() {
       autoGcOrphans: policyForm.autoGcOrphans,
     })
     applyPolicy(res)
-    toast.success('服务端定时缓存清理策略已保存并生效')
+    policyDirty.value = false
+    if (res.pendingCleanup) toast.error('策略已保存，仍有占用中的缓存或清理失败的文件，请检查目录')
+    else toast.success('缓存限额已生效，本次释放 ' + formatBytes(res.lastFreedBytes ?? 0))
     await loadCaches()
   } catch (e) {
     toast.error(e instanceof Error ? e.message : '保存策略失败')
@@ -769,7 +777,7 @@ onBeforeUnmount(() => {
           <div>
             <h3 class="text-sm font-semibold">服务端本地磁盘缓存目录</h3>
             <p class="text-xs text-muted-foreground mt-0.5">
-              合计 {{ caches.totalFiles.toLocaleString() }} 个缓存文件 · 共占 {{ formatBytes(caches.totalBytes) }}
+              合计 {{ caches.totalFiles.toLocaleString() }} 个文件 · 共占 {{ formatBytes(caches.totalBytes) }}，含上传分片和打包临时文件，各类上限独立计算。
             </p>
           </div>
           <Button size="sm" variant="destructive" :disabled="busy" @click="cleanupCache('all', '全部磁盘缓存')">
@@ -798,6 +806,7 @@ onBeforeUnmount(() => {
                 <td class="px-4 py-3 text-xs tabular-nums whitespace-nowrap">
                   {{ formatBytes(dir.totalBytes) }}
                   <span v-if="dir.maxBytes > 0" class="text-muted-foreground"> / {{ formatBytes(dir.maxBytes) }}</span>
+                <span v-if="dir.maxBytes > 0 && dir.totalBytes > dir.maxBytes" class="block text-destructive">超出 {{ formatBytes(dir.totalBytes - dir.maxBytes) }}</span>
                 </td>
                 <td class="px-4 py-3 text-right whitespace-nowrap">
                   <Button size="sm" variant="outline" class="h-7 px-2.5 text-xs" :disabled="busy" @click="cleanupCache(dir.key, dir.label)">
@@ -810,12 +819,12 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <form class="rounded-xl border border-border bg-card p-5 space-y-4" @submit.prevent="saveCachePolicy">
+      <form class="rounded-xl border border-border bg-card p-5 space-y-4" @input="policyDirty = true" @submit.prevent="saveCachePolicy">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
           <div>
-            <h3 class="text-sm font-semibold">每日定时缓存清理策略（每日凌晨 04:00 自动执行）</h3>
+            <h3 class="text-sm font-semibold">服务器缓存限额与过期清理</h3>
             <p class="text-xs text-muted-foreground mt-0.5">
-              按过期天数清理陈旧缓存，并在超额时按最后访问时间 LRU 淘汰至上限的 80%。
+              保存时立即清理超额缓存，后续写入按分类限额回收。转码中的文件可能临时超额，每分钟复查。
               <template v-if="policyForm.lastRunAt">
                 上次清理：{{ new Date(policyForm.lastRunAt).toLocaleString('zh-CN') }}
               </template>
@@ -830,9 +839,9 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between gap-3 rounded-lg border border-border p-3.5 text-sm">
             <div>
               <p class="font-medium">启用每日定时缓存清理</p>
-              <p class="text-xs text-muted-foreground">自动回收过期及超额的缩略图、派生预览和远端物化缓存</p>
+              <p class="text-xs text-muted-foreground">每天凌晨 04:00 回收过期文件，关闭后仍执行容量限制</p>
             </div>
-            <Switch :model-value="policyForm.enabled" :disabled="busy" @update:model-value="v => { policyForm.enabled = v }" />
+            <Switch :model-value="policyForm.enabled" :disabled="busy" @update:model-value="v => { policyDirty = true; policyForm.enabled = v }" />
           </div>
 
           <div class="flex items-center justify-between gap-3 rounded-lg border border-border p-3.5 text-sm">
@@ -840,7 +849,7 @@ onBeforeUnmount(() => {
               <p class="font-medium">定时清理无引用物理孤儿对象</p>
               <p class="text-xs text-muted-foreground">凌晨清理缓存时同步回收超过 60 分钟宽限期的孤儿存储对象</p>
             </div>
-            <Switch :model-value="policyForm.autoGcOrphans" :disabled="busy" @update:model-value="v => { policyForm.autoGcOrphans = v }" />
+            <Switch :model-value="policyForm.autoGcOrphans" :disabled="busy" @update:model-value="v => { policyDirty = true; policyForm.autoGcOrphans = v }" />
           </div>
         </div>
 

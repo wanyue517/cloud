@@ -19,6 +19,8 @@ import java.util.concurrent.*;
 /** Produces an EVENT playlist atomically while FFmpeg is still reading/encoding the source. */
 @Service
 public class VideoStreamingService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.ops.DiskCacheQuota quota;
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(VideoStreamingService.class);
     public record State(String status, double availableSeconds, String errorMessage) {}
     private static final String FORMATS = "mov,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,ogg,asf,mxf,rm,dv,h264,hevc,av1,m4v,nut,h263,mjpeg";
@@ -155,6 +157,7 @@ public class VideoStreamingService {
         StreamingInputProxy inputProxy = null;
         try {
             Path dir = directory(source.versionId());
+            if (quota != null) quota.startHls(dir);
             Files.createDirectories(dir);
             Files.deleteIfExists(dir.resolve("complete"));
             // A restart/retry rebuilds an incomplete cache, never user source objects.
@@ -231,6 +234,14 @@ public class VideoStreamingService {
                 throw new IOException("视频流转换失败，请检查源文件完整性、编码与存储网络");
             if (probe.durationSeconds() > 0 && Math.abs(available(source.versionId()) - probe.durationSeconds()) > Math.max(3, probe.durationSeconds() * .01))
                 throw new IOException("视频处理结果不完整");
+            if (quota != null) {
+                try (var files = Files.list(dir)) {
+                    long bytes = 0;
+                    for (Path part : files.toList()) if (Files.isRegularFile(part)) bytes += Files.size(part);
+                    if (bytes > quota.limit(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.PREVIEWS))
+                        throw new IOException("视频切片超过预览缓存上限");
+                }
+            }
             Files.writeString(dir.resolve("complete"), "complete", StandardCharsets.UTF_8);
             job.status = "READY";
         } catch (Exception failure) {
@@ -243,6 +254,10 @@ public class VideoStreamingService {
             if (inputProxy != null) inputProxy.close();
             // 转码结束或失败后立即释放远程视频临时输入分块目录，避免双倍占盘
             deleteDirectoryQuietly(directory(source.versionId()).resolve("input"));
+            if (quota != null) {
+                if ("FAILED".equals(job.status)) deleteDirectoryQuietly(directory(source.versionId()));
+                quota.finishHls(directory(source.versionId()));
+            }
             job.process = null;
         }
     }

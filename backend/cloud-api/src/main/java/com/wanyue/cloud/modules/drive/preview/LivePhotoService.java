@@ -9,6 +9,8 @@ import java.io.IOException;
 
 @Service
 public class LivePhotoService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.wanyue.cloud.modules.ops.DiskCacheQuota quota;
     private final DriveService drive;
     private final JdbcTemplate db;
     private final PreviewAssetService assets;
@@ -285,7 +287,8 @@ public class LivePhotoService {
             var temporary = java.nio.file.Files.createTempFile(target.getParent(), "motion-export-", ".tmp");
             try {
                 try (var output = java.nio.file.Files.newOutputStream(temporary)) { MotionPhotoWriter.write(export.photo(), export.video(), output); }
-                java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                if (quota != null) quota.publish(com.wanyue.cloud.modules.ops.DiskCacheQuota.Kind.PREVIEWS, temporary, target);
+                else java.nio.file.Files.move(temporary, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             } finally { java.nio.file.Files.deleteIfExists(temporary); }
         }
         return new DriveModels.Content(target, java.nio.file.Files.size(target), source.name().replaceFirst("\\.[^.]+$", "") + "MP.jpg", "image/jpeg");

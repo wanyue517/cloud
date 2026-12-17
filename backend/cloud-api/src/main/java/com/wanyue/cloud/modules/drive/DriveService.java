@@ -1483,6 +1483,38 @@ public class DriveService {
         return new MediaSource(versionId, meta.profileId(), meta.storageKey(), meta.size(), fileName, meta.mimeType(), meta.sha256());
     }
 
+    /** 超过物化上限的远端文件直接读取，Range 请求从目标偏移开始，避免先下载整份。 */
+    public org.springframework.core.io.Resource downloadResource(MediaSource source) {
+        if (!storageRouter.bypassCache(source)) {
+            return new org.springframework.core.io.FileSystemResource(materializeMediaSource(source).path());
+        }
+        return new org.springframework.core.io.AbstractResource() {
+            @Override public String getDescription() { return "remote version " + source.versionId(); }
+            @Override public String getFilename() { return source.name(); }
+            @Override public long contentLength() { return source.size(); }
+            @Override public java.io.InputStream getInputStream() {
+                return new java.io.InputStream() {
+                    private long offset;
+                    private java.io.InputStream current;
+                    private java.io.InputStream stream() throws java.io.IOException {
+                        if (current == null) current = offset >= source.size() ? java.io.InputStream.nullInputStream()
+                                : storageRouter.openRange(source, offset, source.size() - 1);
+                        return current;
+                    }
+                    @Override public long skip(long n) throws java.io.IOException {
+                        if (current != null) return current.skip(n);
+                        long count = Math.min(Math.max(0L, n), source.size() - offset);
+                        offset += count;
+                        return count;
+                    }
+                    @Override public int read() throws java.io.IOException { return stream().read(); }
+                    @Override public int read(byte[] b, int off, int len) throws java.io.IOException { return stream().read(b, off, len); }
+                    @Override public void close() throws java.io.IOException { if (current != null) current.close(); }
+                };
+            }
+        };
+    }
+
     public Content materializeMediaSource(MediaSource source) {
         java.nio.file.Path path = storageRouter.resolveReadablePath(source.profileId(), source.storageKey());
         if (!java.nio.file.Files.isRegularFile(path)) throw BizException.notFound("文件内容不存在");

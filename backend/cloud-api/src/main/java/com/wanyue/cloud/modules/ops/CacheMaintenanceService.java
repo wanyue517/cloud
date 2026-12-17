@@ -19,6 +19,19 @@ import java.util.*;
 @Service
 public class CacheMaintenanceService {
     private static final long ACTIVE_TEMP_GRACE_MS = 10 * 60 * 1000L;
+    @Autowired
+    private DiskCacheQuota quota;
+
+    private CleanupStats enforceLimits(long ageMs) {
+        CleanupStats total = new CleanupStats();
+        for (var kind : DiskCacheQuota.Kind.values()) {
+            var result = quota.trim(kind, ageMs);
+            total.deletedFiles += result.deleted();
+            total.freedBytes += result.freed();
+            if (result.remaining() < 0 || result.remaining() > quota.limit(kind)) total.pending = true;
+        }
+        return total;
+    }
 
     private final Path previewRoot;
     private final Path thumbsDir;
@@ -66,7 +79,7 @@ public class CacheMaintenanceService {
         return map;
     }
 
-    public Map<String, Object> updatePolicy(boolean enabled, int thumbsMaxMb, int previewsMaxMb, int storageCacheMaxMb, int maxAgeDays, boolean autoGcOrphans) {
+    public synchronized Map<String, Object> updatePolicy(boolean enabled, int thumbsMaxMb, int previewsMaxMb, int storageCacheMaxMb, int maxAgeDays, boolean autoGcOrphans) {
         policy.put("cache_cleanup_enabled", String.valueOf(enabled));
         policy.put("cache_thumbs_max_mb", String.valueOf(Math.max(128, Math.min(51200, thumbsMaxMb))));
         policy.put("cache_previews_max_mb", String.valueOf(Math.max(128, Math.min(102400, previewsMaxMb))));
@@ -74,7 +87,13 @@ public class CacheMaintenanceService {
         policy.put("cache_max_age_days", String.valueOf(Math.max(1, Math.min(365, maxAgeDays))));
         policy.put("cache_auto_gc_orphans", String.valueOf(autoGcOrphans));
         policy.invalidateCache();
-        return getPolicy();
+        CleanupStats stats = enforceLimits(0);
+        lastRunAt = Instant.now().toString();
+        lastDeletedFiles = stats.deletedFiles;
+        lastFreedBytes = stats.freedBytes;
+        var response = getPolicy();
+        response.put("pendingCleanup", stats.pending);
+        return response;
     }
 
     /** 每日凌晨 04:00 自动执行缓存过期与 LRU 限额清理 */
@@ -83,14 +102,7 @@ public class CacheMaintenanceService {
         if (!policy.getBool("cache_cleanup_enabled", true)) return;
         int maxAgeDays = policy.getInt("cache_max_age_days", 30, 1, 365);
         long maxAgeMs = maxAgeDays * 86_400_000L;
-        long thumbsCap = policy.getInt("cache_thumbs_max_mb", 1024, 128, 51200) * 1024L * 1024L;
-        long previewsCap = policy.getInt("cache_previews_max_mb", 2048, 128, 102400) * 1024L * 1024L;
-        long storageCap = policy.getInt("cache_storage_max_mb", 1024, 128, 51200) * 1024L * 1024L;
-
-        CleanupStats total = new CleanupStats();
-        total.add(pruneDirectory(thumbsDir, null, maxAgeMs, thumbsCap));
-        total.add(pruneDirectory(previewRoot, thumbsDir, maxAgeMs, previewsCap));
-        total.add(pruneDirectory(storageCacheDir, null, maxAgeMs, storageCap));
+        CleanupStats total = enforceLimits(maxAgeMs);
         total.add(pruneDirectory(batchZipsDir, null, 3_600_000L, 512L * 1024 * 1024));
 
         if (policy.getBool("cache_auto_gc_orphans", false) && storageGcService != null) {
@@ -293,6 +305,7 @@ public class CacheMaintenanceService {
     private record FileEntry(Path path, long size, long lastModifiedMs) {}
 
     private static final class CleanupStats {
+        boolean pending;
         int deletedFiles;
         long freedBytes;
 
