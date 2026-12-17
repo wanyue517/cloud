@@ -24,7 +24,7 @@ permissions:
 jobs:
   build-ios-native:
     name: 编译原生 iOS 并打包 IPA
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - name: 检出代码
