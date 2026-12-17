@@ -8,6 +8,10 @@ struct MainTabView: View {
     @State private var spaces: [Space] = []
     @State private var activeSpace: Space?
     @State private var unreadMessageCount = 0
+    @State private var spaceRequest = UUID()
+    @State private var privacyRevision = 0
+    @State private var spacesLoaded = false
+    @State private var spacesFailed = false
 
     var body: some View {
         Group {
@@ -18,13 +22,15 @@ struct MainTabView: View {
                         onOpenTransfers: { showTransfers = true }
                     )
                 }
+                .id(privacyRevision)
                 .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
                 .tabItem { Label("首页", systemImage: "house") }
                 .tag(0)
 
                 NavigationStack {
-                    FilesTabRootView(spaces: $spaces, activeSpace: $activeSpace, onReloadSpaces: { await loadSpacesAndProfile() })
+                    FilesTabRootView(spaces: $spaces, activeSpace: $activeSpace, loaded: spacesLoaded, failed: spacesFailed, onReloadSpaces: { await loadSpacesAndProfile() })
                 }
+                .id(privacyRevision)
                 .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
                 .tabItem { Label("文件", systemImage: "folder") }
                 .tag(1)
@@ -39,7 +45,13 @@ struct MainTabView: View {
                 NavigationStack {
                     MeHubView(
                         defaultSpaceId: activeSpace?.id ?? spaces.first?.id ?? "0",
-                        unreadCount: unreadMessageCount
+                        unreadCount: unreadMessageCount,
+                        onPrivacyChange: { id in
+                            spaces.removeAll { $0.id == id }
+                            if activeSpace?.id == id { activeSpace = spaces.first }
+                            privacyRevision += 1
+                            await loadSpacesAndProfile()
+                        }
                     )
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
@@ -66,17 +78,22 @@ struct MainTabView: View {
     }
 
     private func loadSpacesAndProfile() async {
+        let request = UUID()
+        spaceRequest = request
         async let userTask = try? AccountAPI.me()
         async let spacesTask = try? DriveAPI.spaces()
         async let inboxTask = try? ShareAPI.inboxMessages()
         if let user = await userTask {
             SessionManager.shared.currentUser = user
         }
-        if let list = await spacesTask {
-            spaces = list
-            if activeSpace == nil {
-                activeSpace = list.first(where: { !$0.isPrivate }) ?? list.first
-            }
+        let result = await spacesTask
+        guard request == spaceRequest else { return }
+        spacesLoaded = true
+        spacesFailed = result == nil
+        if let list = result {
+            let visible = list.filter { !$0.isPrivate }
+            spaces = visible
+            activeSpace = visible.first(where: { $0.id == activeSpace?.id }) ?? visible.first
         }
         if let inbox = await inboxTask {
             unreadMessageCount = inbox.unreadCount
@@ -391,6 +408,8 @@ struct HomeDashboardView: View {
 struct FilesTabRootView: View {
     @Binding var spaces: [Space]
     @Binding var activeSpace: Space?
+    let loaded: Bool
+    let failed: Bool
     let onReloadSpaces: () async -> Void
 
     @State private var showSwitcher = false
@@ -406,7 +425,17 @@ struct FilesTabRootView: View {
                     embeddedSpaceTitle: space.name,
                     onOpenSpaceSwitcher: { showSwitcher = true },
                     onOpenSearch: { openSearch = true }
-                )
+                if !loaded {
+                    MoonLoading("加载空间中…")
+                } else if failed {
+                    EmptyStateView(icon: "wifi.exclamationmark", title: "空间加载失败", subtitle: "请检查网络连接", actionTitle: "重试") {
+                        Task { await onReloadSpaces() }
+                    }
+                } else {
+                    EmptyStateView(icon: "folder", title: "暂无普通空间", subtitle: "私密空间请从「我的」进入", actionTitle: "新建个人空间") {
+                        showSwitcher = true
+                    }
+                }
                 .id(space.id)
             } else {
                 ZStack {
@@ -420,15 +449,16 @@ struct FilesTabRootView: View {
         }
         .sheet(isPresented: $showSwitcher) {
             NavigationStack {
-                MoonRows {
-                    ForEach(spaces) { space in
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(spaces.filter { !$0.isPrivate }) { space in
                         Button {
                             activeSpace = space
                             showSwitcher = false
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: space.isPrivate ? "lock.fill" : (space.kind == .shared ? "person.2.fill" : "externaldrive.fill"))
-                                    .foregroundStyle(space.isPrivate ? .indigo : .blue)
+                                Image(systemName: space.kind == .shared ? "person.2.fill" : "externaldrive.fill")
+                                    .foregroundStyle(Color.accentColor)
                                 Text(space.name).foregroundStyle(.primary)
                                 Spacer()
                                 if space.id == activeSpace?.id {
@@ -437,14 +467,16 @@ struct FilesTabRootView: View {
                             }.moonRow()
                         }
                     }
-                }
+                    }.padding(16).moonMeasureSheet()
+                }.buttonStyle(.plain).scrollBounceBehavior(.basedOnSize)
                 .moonHeader("切换空间", back: false, leading: {
                     Button("关闭") { showSwitcher = false }
                 }, trailing: {
                     Button { showCreateSpace = true } label: { Image(systemName: "plus") }.accessibilityLabel("新建空间")
                 })
             }
-            .presentationDetents([.medium])
+            .moonFitSheet(header: 50)
+            .task { await onReloadSpaces() }
             .moonPrompt("新建个人空间", isPresented: $showCreateSpace) {
                 TextField("空间名称", text: $newSpaceName)
                 Button("取消", role: .cancel) { newSpaceName = "" }
@@ -469,6 +501,9 @@ struct FilesTabRootView: View {
 // MARK: - B1-3：私密空间完整流程（首次设密 / 锁定倒计时 / 登录密码重置 / 423回锁 / 新建私密空间 / 隐藏项操作菜单）
 
 struct PrivateVaultGateView: View {
+    let onPrivacyChange: (String) async -> Void
+    @State private var pendingSpace: Space?
+    @State private var updatingSpace = false
     enum VaultTab: String, CaseIterable {
         case spaces = "私密空间"
         case hidden = "隐藏项目"
@@ -523,7 +558,7 @@ struct PrivateVaultGateView: View {
                                 case .spaces:
                                     let spaces = overview?.protectedSpaces ?? []
                                     if spaces.isEmpty {
-                                        EmptyStateView(icon: "lock.shield", title: "暂无私密空间", subtitle: "点击右上角 + 创建一个独立的私密空间", actionTitle: "新建私密空间") {
+                                        EmptyStateView(icon: "lock.shield", title: "暂无私密空间", subtitle: "可在下方开启已有个人空间的保护，也可以新建", actionTitle: "新建私密空间") {
                                             showCreatePrivateSpace = true
                                         }
                                     } else {
@@ -554,6 +589,16 @@ struct PrivateVaultGateView: View {
                                             .buttonStyle(.plain)
                                         }
                                     }
+                                if let overview, !overview.spaces.isEmpty {
+                                    MoonSettingsGroup("管理空间保护") {
+                                        ForEach(overview.spaces.filter { $0.kind != .shared }) { space in
+                                            Toggle(space.name, isOn: Binding(
+                                                get: { space.privateEnabled ?? space.isPrivate },
+                                                set: { _ in pendingSpace = space }
+                                            )).disabled(updatingSpace)
+                                        }
+                                    }.padding(.top, 8)
+                                }
                                 case .hidden:
                                     let items = overview?.items ?? []
                                     if items.isEmpty {
@@ -615,6 +660,18 @@ struct PrivateVaultGateView: View {
                     }
                 }
             })
+            .moonPrompt(protectionQuestion, isPresented: Binding(
+                get: { pendingSpace != nil },
+                set: { if !$0 { pendingSpace = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingSpace = nil }
+                Button("确认更改", role: .destructive) {
+                    guard let space = pendingSpace, !updatingSpace else { return }
+                    pendingSpace = nil
+                    updatingSpace = true
+                    Task { await changeProtection(space) }
+                }
+            }
             .navigationDestination(item: $openSpace) { space in
                 FileBrowserView(source: .directory(spaceId: space.id, parentId: "0", title: space.name))
             }
@@ -770,6 +827,30 @@ struct PrivateVaultGateView: View {
         }
     }
 
+    private var protectionQuestion: String {
+        guard let space = pendingSpace else { return "" }
+        if space.privateEnabled ?? space.isPrivate {
+            return "关闭「\(space.name)」的私密保护？之后可从文件列表直接访问。已撤销的分享和记录不会恢复。"
+        }
+        return "将「\(space.name)」设为私密？原文件保留，现有分享将被撤销，收藏、快捷访问和最近记录将被清除。"
+    }
+
+    private func changeProtection(_ space: Space) async {
+        defer { updatingSpace = false }
+        let enabled = !(space.privateEnabled ?? space.isPrivate)
+        do {
+            try await DriveAPI.setSpacePrivate(space.id, enabled: enabled)
+            overviewRequest = UUID()
+            overview = nil
+            await onPrivacyChange(space.id)
+            await loadOverview()
+            ToastCenter.shared.show(enabled ? "已开启私密保护" : "已恢复为普通空间")
+        } catch {
+            ToastCenter.shared.show(error.localizedDescription, isError: true)
+            await loadOverview()
+        }
+    }
+
     private func loadOverview() async {
         guard unlocked else { return }
         let request = UUID()
@@ -845,6 +926,7 @@ struct MeHubView: View {
     @Environment(\.colorScheme) private var scheme
     let defaultSpaceId: String
     let unreadCount: Int
+    let onPrivacyChange: (String) async -> Void
     @State private var showLogoutConfirm = false
 
     var body: some View {
@@ -987,7 +1069,7 @@ struct MeHubView: View {
                                         badge: unreadCount > 0 ? "\(unreadCount)" : nil
                                     )
                                 }
-                                NavigationLink { PrivateVaultGateView() } label: {
+                                NavigationLink { PrivateVaultGateView(onPrivacyChange: onPrivacyChange) } label: {
                                     MoonlightMenuRow(title: "私密空间", icon: "lock.fill", iconColor: .indigo)
                                 }
                                 NavigationLink { FileBrowserView(source: .offline) } label: {

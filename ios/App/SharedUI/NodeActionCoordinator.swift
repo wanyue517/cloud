@@ -285,7 +285,7 @@ struct FolderShareMemberSheet: View {
                 Button("取消") { dismiss() }
             })
         }
-        .presentationDetents([.medium])
+        .moonFitSheet(header: 50)
     }
 }
 
@@ -347,7 +347,7 @@ struct CreateShareLinkSheet: View {
             .moonHeader("创建公开分享", back: false, leading: {
                 Button("关闭") { dismiss() }
             })
-        }
+        }.moonFitSheet(header: 50)
     }
 
     private func create() async {
@@ -469,6 +469,6 @@ struct NodeDetailSheet: View {
             .moonHeader("文件详情", back: false, leading: {
                 Button("关闭") { dismiss() }
             })
-        }
+        }.moonFitSheet(header: 50)
     }
 }

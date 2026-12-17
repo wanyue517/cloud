@@ -128,9 +128,9 @@ struct FolderPickerSheet: View {
         loading = true
         defer { loading = false }
         do {
-            let list = try await DriveAPI.spaces()
+            let list = try await DriveAPI.spaces().filter { !$0.isPrivate }
             spaces = backupOnly ? list.filter {
-                !$0.isPrivate && ["OWNER", "MANAGER", "EDITOR"].contains($0.myRole ?? "")
+                ["OWNER", "MANAGER", "EDITOR"].contains($0.myRole ?? "")
             } : list
             if spaces.isEmpty { errorMessage = "暂无可用空间" }
             if let first = spaces.first {

@@ -31,11 +31,15 @@ public final class OfflineCacheStore: @unchecked Sendable {
     private let fm = FileManager.default
     private let lock = NSLock()
     private let indexFileName = "offline-index.json"
+    private let trimLock = NSLock()
+    private let trimQueue = DispatchQueue(label: "cloudlane.preview.trim", qos: .utility)
+    private var trimPending = false
 
     private init() {
         try? fm.createDirectory(at: offlineRootURL, withIntermediateDirectories: true)
         try? fm.createDirectory(at: previewCacheRootURL, withIntermediateDirectories: true)
         try? fm.createDirectory(at: thumbCacheRootURL, withIntermediateDirectories: true)
+        scheduleCacheTrim()
     }
 
     public var offlineRootURL: URL {
@@ -72,6 +76,9 @@ public final class OfflineCacheStore: @unchecked Sendable {
             try fm.removeItem(at: destinationURL)
         }
         try fm.moveItem(at: tempURL, to: destinationURL)
+        if destinationURL.standardizedFileURL.path.hasPrefix(previewCacheRootURL.standardizedFileURL.path + "/") {
+            scheduleCacheTrim()
+        }
     }
 
     public func saveOfflineRecord(node: DriveNode, versionId: String? = nil, fileURL: URL) {
@@ -113,6 +120,54 @@ public final class OfflineCacheStore: @unchecked Sendable {
         persistRecordsUnlocked(list)
     }
 
+    // 合并连续的缩略图写入，避免每张图片都遍历缓存目录。
+    func scheduleCacheTrim() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !trimPending else { return }
+        trimPending = true
+        trimQueue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.trimPending = false
+            self.lock.unlock()
+            self.enforceCacheLimit()
+        }
+    }
+
+    public func enforceCacheLimit() {
+        trimLock.lock()
+        defer { trimLock.unlock() }
+        let mb = UserDefaults.standard.object(forKey: "cloudlane.cache.limitMB") as? Int ?? 1024
+        guard mb > 0 else { return }
+        Self.trim(roots: [previewCacheRootURL, thumbCacheRootURL], limit: Int64(mb) * 1_048_576)
+    }
+
+    static func trim(roots: [URL], limit: Int64) {
+        guard limit > 0 else { return }
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        var files: [(url: URL, size: Int64, date: Date)] = []
+        var used: Int64 = 0
+        for root in roots {
+            guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) else { continue }
+            for case let url as URL in entries {
+                guard let attrs = try? url.resourceValues(forKeys: keys),
+                      attrs.isRegularFile == true, attrs.isSymbolicLink != true, let bytes = attrs.fileSize else { continue }
+                files.append((url, Int64(bytes), attrs.contentModificationDate ?? .distantPast))
+                used += Int64(bytes)
+            }
+        }
+        guard used > limit else { return }
+        for file in files.sorted(by: { $0.date < $1.date }) {
+            if used <= limit { break }
+            do {
+                try fm.removeItem(at: file.url)
+                used -= file.size
+            } catch { continue }
+        }
+    }
+
     // MARK: - Cache Stats & Cleanup
 
     public struct CacheStats: Sendable {
@@ -151,7 +206,7 @@ public final class OfflineCacheStore: @unchecked Sendable {
         }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
-            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            if let info = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), info.isRegularFile == true, let size = info.fileSize {
                 total += Int64(size)
             }
         }

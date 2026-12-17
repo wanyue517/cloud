@@ -386,8 +386,9 @@ struct FileBrowserView: View {
             UnifiedPreviewSheet(node: node, siblings: mediaSiblings, onMutated: { Task { await vm.reload() } })
         }
         .sheet(isPresented: $showCreateSheet) {
-            createActionSheet
-                .presentationDetents([.height(260)])
+            ScrollView { createActionSheet.moonMeasureSheet() }
+                .scrollBounceBehavior(.basedOnSize)
+                .moonFitSheet()
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showBatchPicker) {
@@ -759,7 +760,7 @@ struct FileBrowserView: View {
                     showCreateFolder = true
                 }
             }
-            Spacer()
+
         }
         .padding(20)
     }

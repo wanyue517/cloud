@@ -200,10 +200,10 @@ struct MoonDrawer<Actions: View>: ViewModifier {
                     if menu {
                         Button("取消") { presented = false }.frame(minHeight: 44)
                     }
-                }.padding(.horizontal, 16).padding(.vertical, 12)
+                }.padding(.horizontal, 16).padding(.vertical, 12).moonMeasureSheet()
             }
             .scrollBounceBehavior(.basedOnSize)
-            .presentationDetents(menu ? [.medium, .large] : [.height(310), .medium, .large])
+            .moonFitSheet()
             .presentationBackground(MoonlightTheme.pageBase(scheme))
             .presentationCornerRadius(24)
             .presentationDragIndicator(.hidden)
@@ -317,7 +317,7 @@ struct MoonPage<Content: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) { content() }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(16).moonMeasureSheet()
         }
         .scrollDismissesKeyboard(.interactively)
         .textFieldStyle(MoonField())
@@ -330,7 +330,7 @@ struct MoonRows<Content: View>: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) { content() }
-                .padding(16)
+                .padding(16).moonMeasureSheet()
         }
         .buttonStyle(.plain)
         .background(MoonlightPageBackground())
@@ -431,5 +431,41 @@ struct MoonVersionLimit: View {
                 Image(systemName: "plus").frame(width: 18)
             }.disabled(value >= maximum).accessibilityLabel("增加一个版本")
         }.buttonStyle(MoonAction())
+    }
+}
+
+private struct SheetBodyHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct ContentDetent: ViewModifier {
+    let header: CGFloat
+    @State private var height: CGFloat = 180
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(SheetBodyHeight.self) { measured in
+                guard measured.isFinite, measured > 0 else { return }
+                height = ceil(measured) + header
+            }
+            .presentationDetents([.height(height)])
+    }
+}
+
+extension View {
+    /// 读取滚动容器内部的自然高度，避免把抽屉自身高度反馈给布局。
+    func moonMeasureSheet() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: SheetBodyHeight.self, value: proxy.size.height)
+            }
+        }
+    }
+
+    func moonFitSheet(header: CGFloat = 0) -> some View {
+        modifier(ContentDetent(header: header))
     }
 }

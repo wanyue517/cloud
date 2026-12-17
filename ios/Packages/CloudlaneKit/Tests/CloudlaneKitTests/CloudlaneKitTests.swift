@@ -2,6 +2,23 @@ import XCTest
 @testable import CloudlaneKit
 
 final class CloudlaneKitTests: XCTestCase {
+    func testCombinedCacheLimitPreservesOfflineFiles() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let dirs = ["preview", "thumb", "offline"].map { root.appendingPathComponent($0) }
+        for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let urls = dirs.map { $0.appendingPathComponent("sample") }
+        for url in urls { try Data(repeating: 1, count: 8).write(to: url) }
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: urls[0].path)
+        OfflineCacheStore.trim(roots: Array(dirs.prefix(2)), limit: 0)
+        XCTAssertTrue(fm.fileExists(atPath: urls[0].path))
+        OfflineCacheStore.trim(roots: Array(dirs.prefix(2)), limit: 10)
+        XCTAssertFalse(fm.fileExists(atPath: urls[0].path))
+        XCTAssertTrue(fm.fileExists(atPath: urls[1].path))
+        XCTAssertTrue(fm.fileExists(atPath: urls[2].path))
+    }
+
     func testPrivateOverviewSeparatesManagedSpacesFromProtectedSpaces() throws {
         let payload = """
         {"spaces":[

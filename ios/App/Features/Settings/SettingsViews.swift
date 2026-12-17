@@ -277,7 +277,7 @@ private struct PhotoBackupPolicySheet: View {
             .moonHeader("备份策略", back: false, trailing: {
                 Button("完成") { dismiss() }
             })
-        }
+        }.moonFitSheet(header: 50)
     }
 }
 
@@ -321,7 +321,7 @@ private struct PhotoBackupAlbumsSheet: View {
             .moonHeader("需要备份的相册", back: false, trailing: {
                 Button("完成") { dismiss() }
             })
-        }
+        }.moonFitSheet(header: 50)
     }
 }
 
@@ -492,7 +492,7 @@ private struct ChangeLoginPasswordSheet: View {
             .moonHeader("修改登录密码", back: false, leading: {
                 Button("取消") { dismiss() }
             })
-        }
+        }.moonFitSheet(header: 50)
     }
 
     private func save() async {
@@ -537,7 +537,7 @@ private struct VaultPasswordManageSheet: View {
             .moonHeader(configured ? "修改私密密码" : "设置私密密码", back: false, leading: {
                 Button("取消") { dismiss() }
             })
-        }
+        }.moonFitSheet(header: 50)
     }
 
     private func save() async {
@@ -572,7 +572,7 @@ struct CacheSettingsView: View {
                 LabeledContent("合计", value: CloudlaneFormatters.formatBytes(stats.totalBytes))
             }
             MoonSettingsGroup("缓存上限") {
-                MoonChoice(title: "预览缓存上限", selection: $cacheLimitMB, choices: [(500, "500 MB"), (1024, "1 GB"), (2048, "2 GB"), (5120, "5 GB"), (0, "不限制")])
+                MoonChoice(title: "预览与缩略图上限", selection: $cacheLimitMB, choices: [(500, "500 MB"), (1024, "1 GB"), (2048, "2 GB"), (5120, "5 GB"), (0, "不限制")])
             }
             MoonSettingsGroup("") {
                 Button("清理预览与缩略图缓存") {
@@ -588,6 +588,13 @@ struct CacheSettingsView: View {
         }
         .toggleStyle(MoonSwitch())
         .moonHeader("存储与缓存", back: true)
+        .task(id: cacheLimitMB) {
+            let updated = await Task.detached(priority: .utility) {
+                OfflineCacheStore.shared.enforceCacheLimit()
+                return OfflineCacheStore.shared.computeStats()
+            }.value
+            if !Task.isCancelled { stats = updated }
+        }
         .moonPrompt("确定清空全部离线文件？", isPresented: $showClearOfflineConfirm) {
             Button("确认清空", role: .destructive) {
                 OfflineCacheStore.shared.clearAllOfflineFiles()

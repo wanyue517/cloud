@@ -279,40 +279,42 @@ private struct RecoverShareLinkSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                if loading {
-                    MoonLoading("加载中…")
-                } else if let errorMessage {
-                    Text(errorMessage).foregroundStyle(.secondary)
-                } else {
-                    if let qr = generateQRCode(from: fullURL) {
-                        Image(uiImage: qr)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 190, height: 190)
-                            .padding(12)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 16))
-                    }
-                    Text(fullURL)
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-                        .padding(.horizontal)
-                    HStack(spacing: 12) {
-                        Button("复制链接") {
-                            UIPasteboard.general.string = fullURL
-                            ToastCenter.shared.show("已复制链接")
+            ScrollView {
+                VStack(spacing: 20) {
+                    if loading {
+                        MoonLoading("加载中…")
+                    } else if let errorMessage {
+                        Text(errorMessage).foregroundStyle(.secondary)
+                    } else {
+                        if let qr = generateQRCode(from: fullURL) {
+                            Image(uiImage: qr)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 190, height: 190)
+                                .padding(12)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 16))
                         }
-                        .buttonStyle(MoonAction(prominent: true))
-                        ShareLink(item: fullURL) {
-                            Label("系统分享", systemImage: "square.and.arrow.up")
+                        Text(fullURL)
+                            .font(.footnote)
+                            .multilineTextAlignment(.center)
+                            .textSelection(.enabled)
+                            .padding(.horizontal)
+                        HStack(spacing: 12) {
+                            Button("复制链接") {
+                                UIPasteboard.general.string = fullURL
+                                ToastCenter.shared.show("已复制链接")
+                            }
+                            .buttonStyle(MoonAction(prominent: true))
+                            ShareLink(item: fullURL) {
+                                Label("系统分享", systemImage: "square.and.arrow.up")
+                            }
+                            .buttonStyle(MoonAction())
                         }
-                        .buttonStyle(MoonAction())
                     }
                 }
-            }
-            .padding()
+                .padding().moonMeasureSheet()
+            }.scrollBounceBehavior(.basedOnSize)
             .moonHeader(link.nodeName, back: false, leading: {
                 Button("关闭") { dismiss() }
             })
@@ -327,7 +329,7 @@ private struct RecoverShareLinkSheet: View {
                 loading = false
             }
         }
-        .presentationDetents([.medium])
+        .moonFitSheet(header: 50)
     }
 
     private func generateQRCode(from string: String) -> UIImage? {

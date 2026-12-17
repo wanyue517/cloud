@@ -540,6 +540,11 @@ public enum DriveAPI {
         await TokenCoordinator.shared.clearPrivateTokens()
     }
 
+    public static func setSpacePrivate(_ spaceId: String, enabled: Bool) async throws {
+        try await APIClient.shared.putVoid("/v1/me/private/spaces/\(spaceId)",
+            options: APIRequestOptions(query: ["enabled": enabled ? "true" : "false"]))
+    }
+
     public static func privateOverview() async throws -> PrivateOverview {
         try await APIClient.shared.get("/v1/me/private/overview")
     }

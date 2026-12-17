@@ -131,6 +131,7 @@ private struct SingleNodePreviewBody: View {
     }
 
     @State private var localFileURL: URL?
+    @State private var workingFile: PreviewWorkingFile?
     @State private var isLoading = true
     @State private var errorMessage: String?
 
@@ -185,7 +186,9 @@ private struct SingleNodePreviewBody: View {
 
     private func prepareLocalFile() async {
         if let existing = OfflineCacheStore.shared.existingFileURL(for: node, versionId: node.currentVersionId) {
-            localFileURL = existing
+            let lease = PreviewWorkingFile(existing)
+            workingFile = lease
+            localFileURL = lease.url
             isLoading = false
             return
         }
@@ -208,7 +211,9 @@ private struct SingleNodePreviewBody: View {
                 temp = downloaded
             }
             try OfflineCacheStore.shared.commitDownloadedFile(tempURL: temp, destinationURL: dest)
-            localFileURL = dest
+            let lease = PreviewWorkingFile(dest)
+            workingFile = lease
+            localFileURL = lease.url
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -539,6 +544,32 @@ struct NativeImagePreviewView: View {
 }
 
 // MARK: - QuickLook UIViewControllerRepresentable
+
+/// 在查看期间保留同卷硬链接，缓存淘汰不会中断 Quick Look，也不会复制大文件。
+private final class PreviewWorkingFile {
+    let url: URL
+    private let directory: URL?
+
+    init(_ source: URL) {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let link = folder.appendingPathComponent(source.lastPathComponent)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            try fm.linkItem(at: source, to: link)
+            directory = folder
+            url = link
+        } catch {
+            try? fm.removeItem(at: folder)
+            directory = nil
+            url = source
+        }
+    }
+
+    deinit {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+}
 
 struct QuickLookEditableView: UIViewControllerRepresentable {
     let url: URL

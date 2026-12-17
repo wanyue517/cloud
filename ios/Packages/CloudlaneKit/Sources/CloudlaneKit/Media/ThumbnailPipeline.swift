@@ -40,7 +40,9 @@ public actor ThumbnailPipeline {
                   let img = Self.downsample(data: data, maxPixels: width * 2) else {
                 return nil
             }
-            try? data.write(to: diskURL, options: .atomic)
+            if (try? data.write(to: diskURL, options: .atomic)) != nil {
+                OfflineCacheStore.shared.scheduleCacheTrim()
+            }
             self.memoryCache.setObject(img, forKey: key as NSString)
             return img
         }
