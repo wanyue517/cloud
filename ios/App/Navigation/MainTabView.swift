@@ -425,22 +425,22 @@ struct FilesTabRootView: View {
                     embeddedSpaceTitle: space.name,
                     onOpenSpaceSwitcher: { showSwitcher = true },
                     onOpenSearch: { openSearch = true }
-                if !loaded {
-                    MoonLoading("加载空间中…")
-                } else if failed {
-                    EmptyStateView(icon: "wifi.exclamationmark", title: "空间加载失败", subtitle: "请检查网络连接", actionTitle: "重试") {
-                        Task { await onReloadSpaces() }
-                    }
-                } else {
-                    EmptyStateView(icon: "folder", title: "暂无普通空间", subtitle: "私密空间请从「我的」进入", actionTitle: "新建个人空间") {
-                        showSwitcher = true
-                    }
-                }
+                )
                 .id(space.id)
             } else {
                 ZStack {
                     MoonlightPageBackground()
-                    MoonLoading("加载空间中...")
+                    if !loaded {
+                        MoonLoading("加载空间中…")
+                    } else if failed {
+                        EmptyStateView(icon: "wifi.exclamationmark", title: "空间加载失败", subtitle: "请检查网络连接", actionTitle: "重试") {
+                            Task { await onReloadSpaces() }
+                        }
+                    } else {
+                        EmptyStateView(icon: "folder", title: "暂无普通空间", subtitle: "私密空间请从「我的」进入", actionTitle: "新建个人空间") {
+                            showSwitcher = true
+                        }
+                    }
                 }
             }
         }
