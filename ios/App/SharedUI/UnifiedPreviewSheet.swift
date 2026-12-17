@@ -13,6 +13,7 @@ struct UnifiedPreviewSheet: View {
     @State private var currentId: String
     @State private var favoriteOverride: [String: Bool] = [:]
     @State private var detailNode: DriveNode?
+    @State private var savingFavorites: Set<String> = []
 
     init(node: DriveNode, siblings: [DriveNode] = [], onMutated: (() -> Void)? = nil) {
         let list = siblings.isEmpty ? [node] : siblings
@@ -44,41 +45,40 @@ struct UnifiedPreviewSheet: View {
                     SingleNodePreviewBody(node: activeNode, onMutated: onMutated)
                 }
             }
-            .moonHeader(activeNode.name, back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        let node = activeNode
-                        let next = !isActiveFavorite
-                        favoriteOverride[node.id] = next
-                        Task {
-                            try? await DriveAPI.setFavorite(spaceId: node.spaceId, nodeId: node.id, enabled: next)
+            .moonHeader(activeNode.name, back: false, leading: {
+                Button("关闭") { dismiss() }
+            }, trailing: {
+                Button {
+                    let node = activeNode
+                    let next = !isActiveFavorite
+                    guard savingFavorites.insert(node.id).inserted else { return }
+                    Task {
+                        defer { savingFavorites.remove(node.id) }
+                        do {
+                            try await DriveAPI.setFavorite(spaceId: node.spaceId, nodeId: node.id, enabled: next)
+                            favoriteOverride[node.id] = next
                             ToastCenter.shared.show(next ? "已收藏" : "已取消收藏")
                             onMutated?()
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
                         }
-                    } label: {
-                        Image(systemName: isActiveFavorite ? "star.fill" : "star")
-                            .foregroundStyle(isActiveFavorite ? .orange : .primary)
                     }
-
-                    Button {
-                        detailNode = activeNode
-                    } label: {
-                        Image(systemName: "info.circle")
-                    }
-
-                    Button {
-                        _ = TransferEngine.shared.enqueueDownload(node: activeNode, versionId: activeNode.currentVersionId, saveOffline: true)
-                        ToastCenter.shared.show("已加入离线下载")
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                    }
+                } label: {
+                    Image(systemName: isActiveFavorite ? "star.fill" : "star")
+                        .foregroundStyle(isActiveFavorite ? Color.orange : Color.primary)
                 }
-            }
+                .disabled(savingFavorites.contains(activeNode.id))
+                .accessibilityLabel(isActiveFavorite ? "取消收藏" : "收藏")
+                Button { detailNode = activeNode } label: {
+                    Image(systemName: "info.circle")
+                }.accessibilityLabel("文件详情")
+                Button {
+                    _ = TransferEngine.shared.enqueueDownload(node: activeNode, versionId: activeNode.currentVersionId, saveOffline: true)
+                    ToastCenter.shared.show("已加入离线下载")
+                } label: {
+                    Image(systemName: "arrow.down.to.line")
+                }.accessibilityLabel("保存到离线文件")
+            })
             .sheet(item: $detailNode) { node in
                 NodeDetailSheet(node: node)
             }
@@ -760,9 +760,9 @@ struct ArchivePreviewView: View {
             if let url = extractedURL {
                 NavigationStack {
                     QuickLookEditableView(url: url, onEdited: { _ in })
-                        .moonHeader(url.lastPathComponent, back: false)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { extractedURL = nil } } }
+                        .moonHeader(url.lastPathComponent, back: false, leading: {
+                            Button("关闭") { extractedURL = nil }
+                        })
                 }
             }
         }

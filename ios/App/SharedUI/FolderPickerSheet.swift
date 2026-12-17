@@ -108,21 +108,16 @@ struct FolderPickerSheet: View {
 
                 }
             }
-            .moonHeader(title, back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+            .moonHeader(title, back: false, leading: {
+                Button("取消") { dismiss() }
+            }, trailing: {
+                Button(confirmLabel) {
+                    guard let spaceId = selectedSpace?.id else { return }
+                    onConfirm(spaceId, currentParentId, currentFolderName)
+                    dismiss()
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(confirmLabel) {
-                        guard let spaceId = selectedSpace?.id else { return }
-                        onConfirm(spaceId, currentParentId, currentFolderName)
-                        dismiss()
-                    }
-                    .disabled(selectedSpace == nil || loading || errorMessage != nil)
-                }
-            }
+                .disabled(selectedSpace == nil || loading || errorMessage != nil)
+            })
             .task {
                 await bootstrap()
             }

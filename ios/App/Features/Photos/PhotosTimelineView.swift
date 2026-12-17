@@ -126,38 +126,37 @@ struct PhotosTimelineView: View {
                 }
             }
         }
-        .moonHeader(isSelecting ? "已选 \(selectedIds.count) 项" : "云端相册", back: true)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !items.isEmpty {
-                    Button(isSelecting ? "完成" : "选择") {
-                        isSelecting.toggle()
-                        if !isSelecting { selectedIds.removeAll() }
-                    }
-                }
-                if !isSelecting {
-                    Button {
-                        sortBy = (sortBy == "TAKEN") ? "UPLOADED" : "TAKEN"
-                        UserDefaults.standard.set(sortBy, forKey: "cloudlane.photos.sortBy")
-                        Task { await reload() }
-                    } label: {
-                        Text(sortBy == "TAKEN" ? "按拍摄" : "按上传")
-                            .font(.caption.weight(.medium))
-                    }
-
-                    MoonMenu {
-                        ForEach(["ALL", "IMAGE", "VIDEO"], id: \.self) { kind in
-                            Button(kind == "ALL" ? "全部" : (kind == "IMAGE" ? "照片" : "视频")) {
-                                filter = kind
-                                Task { await reload() }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                    }
+        .moonHeader(isSelecting ? "已选 \(selectedIds.count) 项" : "云端相册", back: true, trailing: {
+            if !items.isEmpty {
+                Button(isSelecting ? "完成" : "选择") {
+                    isSelecting.toggle()
+                    if !isSelecting { selectedIds.removeAll() }
                 }
             }
-        }
+            if !isSelecting {
+                MoonMenu {
+                    Button(sortBy == "TAKEN" ? "改按上传时间排序" : "改按拍摄时间排序") {
+                        sortBy = sortBy == "TAKEN" ? "UPLOADED" : "TAKEN"
+                        UserDefaults.standard.set(sortBy, forKey: "cloudlane.photos.sortBy")
+                        Task { await reload() }
+                    }
+                    ForEach(["ALL", "IMAGE", "VIDEO"], id: \.self) { kind in
+                        Button {
+                            filter = kind
+                            Task { await reload() }
+                        } label: {
+                            HStack {
+                                Text(kind == "ALL" ? "全部" : (kind == "IMAGE" ? "照片" : "视频"))
+                                if filter == kind { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease").frame(width: 44)
+                        .accessibilityLabel("排序与筛选")
+                }
+            }
+        })
         .moonPrompt("确定将选中的 \(selectedIds.count) 项移入回收站？", isPresented: $showBatchDeleteConfirm) {
             Button("移入回收站", role: .destructive) { Task { await deleteSelected() } }
             Button("取消", role: .cancel) {}

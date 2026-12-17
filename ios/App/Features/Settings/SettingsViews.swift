@@ -274,11 +274,9 @@ private struct PhotoBackupPolicySheet: View {
                 }
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("备份策略", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
+            .moonHeader("备份策略", back: false, trailing: {
+                Button("完成") { dismiss() }
+            })
         }
     }
 }
@@ -320,11 +318,9 @@ private struct PhotoBackupAlbumsSheet: View {
                 }
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("需要备份的相册", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
+            .moonHeader("需要备份的相册", back: false, trailing: {
+                Button("完成") { dismiss() }
+            })
         }
     }
 }
@@ -493,9 +489,9 @@ private struct ChangeLoginPasswordSheet: View {
                 .disabled(saving || current.isEmpty || next.count < 8 || next != confirm)
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("修改登录密码", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .moonHeader("修改登录密码", back: false, leading: {
+                Button("取消") { dismiss() }
+            })
         }
     }
 
@@ -538,9 +534,9 @@ private struct VaultPasswordManageSheet: View {
                 .disabled(saving || (configured && current.isEmpty) || next.count < 6 || next != confirm)
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader(configured ? "修改私密密码" : "设置私密密码", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .moonHeader(configured ? "修改私密密码" : "设置私密密码", back: false, leading: {
+                Button("取消") { dismiss() }
+            })
         }
     }
 

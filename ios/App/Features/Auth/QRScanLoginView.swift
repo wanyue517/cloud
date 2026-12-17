@@ -61,7 +61,7 @@ struct QRScanLoginView: View {
             }
         }
         .moonHeader("扫一扫登录", back: true)
-        .navigationBarTitleDisplayMode(.inline)
+
     }
 
     private func handleScannedCode(_ raw: String) {

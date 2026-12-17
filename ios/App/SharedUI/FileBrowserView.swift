@@ -264,6 +264,16 @@ struct FileBrowserView: View {
             MoonlightPageBackground()
 
             VStack(spacing: 0) {
+                if embeddedSpaceTitle == nil && !vm.isSelecting {
+                    switch vm.source {
+                    case .directory, .favorites, .search:
+                        MoonFileSearch(text: $vm.searchText, focusOnOpen: vm.source.isGlobalSearch) {
+                            Task { await vm.reload() }
+                        }
+                    default:
+                        EmptyView()
+                    }
+                }
                 if embeddedSpaceTitle != nil {
                     filesRootHeader
                 } else if case .directory = vm.source {
@@ -312,35 +322,24 @@ struct FileBrowserView: View {
                 .padding(.bottom, 20)
             }
         }
-        .toolbar(embeddedSpaceTitle != nil ? .hidden : .visible, for: .navigationBar)
-        .toolbar {
-            if embeddedSpaceTitle == nil {
-                if vm.isSelecting {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("取消") { vm.exitSelection() }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(vm.selectedIds.count == vm.nodes.count ? "取消全选" : "全选") {
-                            vm.toggleSelectAll()
-                        }
-                    }
+        .scrollDismissesKeyboard(.interactively)
+        .moonHeader(embeddedSpaceTitle == nil ? (vm.isSelecting ? "已选 \(vm.selectedIds.count) 项" : vm.source.title) : "", back: embeddedSpaceTitle == nil && !vm.isSelecting, leading: {
+            if vm.isSelecting { Button("取消") { vm.exitSelection() } }
+        }, trailing: {
+            if vm.isSelecting {
+                Button(vm.selectedIds.count == vm.nodes.count ? "取消全选" : "全选") {
+                    vm.toggleSelectAll()
+                }
+            } else if !vm.nodes.isEmpty {
+                if vm.source.isTrash {
+                    Button("清空回收站", role: .destructive) { showEmptyTrashConfirm = true }
                 } else {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        if !vm.nodes.isEmpty && !vm.source.isTrash {
-                            Button { vm.isSelecting = true } label: {
-                                Image(systemName: "checklist")
-                            }
-                        }
-                        if case .trash = vm.source, !vm.nodes.isEmpty {
-                            Button("清空回收站", role: .destructive) {
-                                showEmptyTrashConfirm = true
-                            }
-                        }
-                    }
+                    Button { vm.isSelecting = true } label: {
+                        Image(systemName: "checklist")
+                    }.accessibilityLabel("多选")
                 }
             }
-        }
-        .moonHeader(embeddedSpaceTitle == nil ? (vm.isSelecting ? "已选 \(vm.selectedIds.count) 项" : vm.source.title) : "", back: embeddedSpaceTitle == nil && !vm.isSelecting)
+        })
         .moonPrompt("确定清空回收站？所有项目将无法恢复。", isPresented: $showEmptyTrashConfirm) {
             Button("清空回收站", role: .destructive) {
                 if case .trash(let spaceId) = vm.source {
@@ -378,9 +377,7 @@ struct FileBrowserView: View {
                 }
             }
         }
-        .modifier(ConditionalSearchableModifier(enabled: embeddedSpaceTitle == nil, text: $vm.searchText) {
-            Task { await vm.reload() }
-        })
+
         .navigationDestination(item: $openFolder) { folder in
             FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
         }
@@ -989,19 +986,46 @@ struct FileBrowserView: View {
     }
 }
 
-private struct ConditionalSearchableModifier: ViewModifier {
-    let enabled: Bool
-    @Binding var text: String
-    let onSubmit: () -> Void
+private extension FileListSource {
+    var isGlobalSearch: Bool {
+        if case .search = self { return true }
+        return false
+    }
+}
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .searchable(text: $text, prompt: "搜索文件、照片和文档")
-                .onSubmit(of: .search, onSubmit)
-        } else {
-            content
+private struct MoonFileSearch: View {
+    @Binding var text: String
+    var focusOnOpen: Bool
+    let onSubmit: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索文件、照片和文档", text: $text)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onSubmit {
+                    focused = false
+                    onSubmit()
+                }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    onSubmit()
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("清空搜索")
+            }
         }
+        .padding(.leading, 14).frame(minHeight: 44)
+        .background(MoonlightTheme.cardGradient(scheme), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .onAppear { if focusOnOpen && text.isEmpty { focused = true } }
     }
 }

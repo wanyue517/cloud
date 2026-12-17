@@ -1,32 +1,120 @@
 import SwiftUI
+import UIKit
 
-// 与移动端 design-system.css 共享视觉尺度，导航栈只负责路由和生命周期。
-private struct MoonHeader: ViewModifier {
+/// 沿用系统边缘手势和交互转场，隐藏导航栏后仅在当前页面接管手势判断。
+private struct MoonPopBridge: UIViewControllerRepresentable {
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var gesture: UIGestureRecognizer?
+        private weak var previous: UIGestureRecognizerDelegate?
+        private var wasEnabled = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let nav = navigationController, nav.viewControllers.count > 1,
+                  let edge = nav.interactivePopGestureRecognizer, edge.delegate !== self else { return }
+            gesture = edge
+            previous = edge.delegate
+            wasEnabled = edge.isEnabled
+            edge.delegate = self
+            edge.isEnabled = true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController, nav.viewControllers.count > 1,
+                  nav.transitionCoordinator == nil, nav.presentedViewController == nil else { return false }
+            return true
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            restore()
+        }
+
+        func restore() {
+            guard let edge = gesture, edge.delegate === self else { return }
+            edge.delegate = previous
+            if edge.state == .possible { edge.isEnabled = wasEnabled }
+            gesture = nil
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }
+}
+
+/// 标题优先居中，仅在两侧操作区宽度不一致且空间不足时偏移。
+private struct MoonBarLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        return CGSize(width: proposal.width ?? sizes.reduce(CGFloat.zero) { $0 + $1.width },
+                      height: max(50, sizes.map(\.height).max() ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let left = subviews[0].sizeThatFits(.unspecified).width
+        let right = subviews[2].sizeThatFits(.unspecified).width
+        let width = min(subviews[1].sizeThatFits(.unspecified).width, max(0, bounds.width - left - right - 12))
+        let x = max(bounds.minX + left + 6, min(bounds.midX - width / 2, bounds.maxX - right - 6 - width))
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: width, height: bounds.height))
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    }
+}
+
+private struct MoonBarButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.medium))
+            .foregroundStyle(configuration.role == .destructive ? MoonlightTheme.danger : Color.accentColor)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.5 : 1) : 0.38)
+    }
+}
+
+private struct MoonHeader<Leading: View, Trailing: View>: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    var title: String
-    var back: Bool
+    let title: String
+    let back: Bool
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+
     func body(content: Content) -> some View {
         content
-            .navigationBarBackButtonHidden(true)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if back {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { dismiss() } label: {
-                            Image(systemName: "arrow.left")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(MoonlightTheme.foreground(scheme))
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if back || !title.isEmpty {
+                    MoonBarLayout {
+                        HStack(spacing: 0) {
+                            if back {
+                                Button { dismiss() } label: {
+                                    Image(systemName: "chevron.backward")
+                                        .font(.system(size: 19, weight: .medium))
+                                        .foregroundStyle(MoonlightTheme.foreground(scheme))
+                                }.accessibilityLabel("返回")
+                            }
+                            leading()
                         }
-                        .accessibilityLabel("返回")
+                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(MoonlightTheme.foreground(scheme))
+                            .accessibilityAddTraits(.isHeader)
+                            .clipped()
+                        HStack(spacing: 4) { trailing() }
                     }
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .buttonStyle(MoonBarButton())
+                    .padding(.horizontal, 12)
+                    .background(MoonlightTheme.pageBase(scheme).ignoresSafeArea(edges: .top))
                 }
-                if !title.isEmpty {
-                    ToolbarItem(placement: .principal) {
-                        Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
-                    }
-                }
+            }
+            .background {
+                if back { MoonPopBridge().frame(width: 0, height: 0).allowsHitTesting(false) }
             }
     }
 }
@@ -145,8 +233,12 @@ private struct MoonHold<Actions: View>: ViewModifier {
 }
 
 extension View {
-    func moonHeader(_ title: String, back: Bool = true) -> some View {
-        modifier(MoonHeader(title: title, back: back))
+    func moonHeader<Leading: View, Trailing: View>(
+        _ title: String, back: Bool = true,
+        @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
+        @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
+    ) -> some View {
+        modifier(MoonHeader(title: title, back: back, leading: leading, trailing: trailing))
     }
     func moonPrompt<Actions: View>(_ title: String, isPresented: Binding<Bool>,
                                    @ViewBuilder actions: @escaping () -> Actions) -> some View {

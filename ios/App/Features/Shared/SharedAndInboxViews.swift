@@ -313,9 +313,9 @@ private struct RecoverShareLinkSheet: View {
                 }
             }
             .padding()
-            .moonHeader(link.nodeName, back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .moonHeader(link.nodeName, back: false, leading: {
+                Button("关闭") { dismiss() }
+            })
             .task {
                 do {
                     let recovered = try await ShareAPI.recoverShareLink(id: link.id)
@@ -396,23 +396,20 @@ struct MessagesInboxView: View {
                 .refreshable { await reload() }
             }
         }
-        .moonHeader("消息中心", back: true)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if messages.contains(where: { !$0.read }) {
-                    Button("全部已读") {
-                        Task {
-                            do {
-                                try await ShareAPI.markAllMessagesRead()
-                                await reload()
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription, isError: true)
-                            }
+        .moonHeader("消息中心", back: true, trailing: {
+            if messages.contains(where: { !$0.read }) {
+                Button("全部已读") {
+                    Task {
+                        do {
+                            try await ShareAPI.markAllMessagesRead()
+                            await reload()
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription, isError: true)
                         }
                     }
                 }
             }
-        }
+        })
         .task {
             await reload()
             await sse.subscribe(path: "/v1/notifications/stream") { _ in

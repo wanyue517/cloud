@@ -3,6 +3,7 @@ import SwiftUI
 
 /// B2-5：传输任务中心（本机队列 + 云端上传会话记录 + 全部暂停/重试/清理）
 struct TransferCenterView: View {
+    @Environment(\.dismiss) private var dismiss
     var presentedAsSheet = false
     enum Tab: String, CaseIterable {
         case local = "本机传输"
@@ -31,25 +32,24 @@ struct TransferCenterView: View {
                 }
             }
         }
-        .moonHeader("传输任务", back: !presentedAsSheet)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if tab == .local {
-                    MoonMenu {
-                        Button("全部暂停") { TransferEngine.shared.pauseAll() }
-                        Button("全部重试") { TransferEngine.shared.retryAllFailedOrPaused() }
-                        Divider()
-                        Button("清理已完成") { TransferEngine.shared.clearFinished() }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                } else {
-                    Button { Task { await loadServerUploads() } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
+        .moonHeader("传输任务", back: !presentedAsSheet, leading: {
+            if presentedAsSheet { Button("关闭") { dismiss() } }
+        }, trailing: {
+            if tab == .local {
+                MoonMenu {
+                    Button("全部暂停") { TransferEngine.shared.pauseAll() }
+                    Button("全部重试") { TransferEngine.shared.retryAllFailedOrPaused() }
+                    Divider()
+                    Button("清理已完成") { TransferEngine.shared.clearFinished() }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44).accessibilityLabel("传输操作")
+                }
+            } else {
+                Button { Task { await loadServerUploads() } } label: {
+                    Image(systemName: "arrow.clockwise").accessibilityLabel("刷新")
                 }
             }
-        }
+        })
         .onChange(of: tab) { _, next in
             if next == .server { Task { await loadServerUploads() } }
         }

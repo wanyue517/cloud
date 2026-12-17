@@ -10,7 +10,7 @@ struct MainTabView: View {
     @State private var unreadMessageCount = 0
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        VStack(spacing: 0) {
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     HomeDashboardView(
@@ -18,19 +18,19 @@ struct MainTabView: View {
                         onOpenTransfers: { showTransfers = true }
                     )
                 }
-                .tabItem { Label("首页", systemImage: "house") }
+                .toolbar(.hidden, for: .tabBar)
                 .tag(0)
 
                 NavigationStack {
                     FilesTabRootView(spaces: $spaces, activeSpace: $activeSpace, onReloadSpaces: { await loadSpacesAndProfile() })
                 }
-                .tabItem { Label("文件", systemImage: "folder") }
+                .toolbar(.hidden, for: .tabBar)
                 .tag(1)
 
                 NavigationStack {
                     SharedCenterView()
                 }
-                .tabItem { Label("共享", systemImage: "person.2") }
+                .toolbar(.hidden, for: .tabBar)
                 .tag(2)
 
                 NavigationStack {
@@ -39,25 +39,20 @@ struct MainTabView: View {
                         unreadCount: unreadMessageCount
                     )
                 }
-                .tabItem { Label("我的", systemImage: "person") }
-                .badge(min(99, unreadMessageCount + TransferEngine.shared.activeCount))
+                .toolbar(.hidden, for: .tabBar)
                 .tag(3)
             }
-
-            VStack(spacing: 8) {
-                FloatingAudioMiniBar()
-                TransferProgressCapsule { showTransfers = true }
-            }
-            .padding(.bottom, 58)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 6) {
+                        FloatingAudioMiniBar()
+                        TransferProgressCapsule { showTransfers = true }
+                    }
+                }
+            MoonTabStrip(selection: $selectedTab, badge: unreadMessageCount + TransferEngine.shared.activeCount)
         }
         .sheet(isPresented: $showTransfers) {
             NavigationStack {
                 TransferCenterView(presentedAsSheet: true)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { showTransfers = false }
-                        }
-                    }
             }
         }
         .task {
@@ -438,14 +433,11 @@ struct FilesTabRootView: View {
                         }
                     }
                 }
-                .moonHeader("切换空间", back: false)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { showSwitcher = false } }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showCreateSpace = true } label: { Label("新建空间", systemImage: "plus") }
-                    }
-                }
+                .moonHeader("切换空间", back: false, leading: {
+                    Button("关闭") { showSwitcher = false }
+                }, trailing: {
+                    Button { showCreateSpace = true } label: { Image(systemName: "plus") }.accessibilityLabel("新建空间")
+                })
             }
             .presentationDetents([.medium])
             .moonPrompt("新建个人空间", isPresented: $showCreateSpace) {
@@ -598,7 +590,16 @@ struct PrivateVaultGateView: View {
                     }
                 }
             }
-            .moonHeader("私密空间", back: true)
+            .moonHeader("私密空间", back: true, trailing: {
+                Button { showCreatePrivateSpace = true } label: { Image(systemName: "plus") }.accessibilityLabel("新建私密空间")
+                Button("锁定") {
+                    Task {
+                        await DriveAPI.lockVault()
+                        overview = nil
+                        unlocked = false
+                    }
+                }
+            })
             .navigationDestination(item: $openSpace) { space in
                 FileBrowserView(source: .directory(spaceId: space.id, parentId: "0", title: space.name))
             }
@@ -626,18 +627,7 @@ struct PrivateVaultGateView: View {
                     }
                 }
             }
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showCreatePrivateSpace = true } label: { Image(systemName: "plus") }
-                    Button("锁定") {
-                        Task {
-                            await DriveAPI.lockVault()
-                            overview = nil
-                            unlocked = false
-                        }
-                    }
-                }
-            }
+
             .task {
                 actions.onMutated = { Task { await loadOverview() } }
                 await loadOverview()
@@ -1042,5 +1032,46 @@ struct MeHubView: View {
             Button("退出登录", role: .destructive) { Task { await AuthAPI.logout() } }
             Button("取消", role: .cancel) {}
         }
+    }
+}
+
+private struct MoonTabStrip: View {
+    @Environment(\.colorScheme) private var scheme
+    @Binding var selection: Int
+    let badge: Int
+    private let tabs = [("首页", "house"), ("文件", "folder"), ("共享", "person.2"), ("我的", "person")]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs.indices, id: \.self) { index in
+                let active = selection == index
+                let hasBadge = index == 3 && badge > 0
+                Button { selection = index } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: tabs[index].1 + (active ? ".fill" : ""))
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(width: 28, height: 24)
+                            .overlay(alignment: .topTrailing) {
+                                if hasBadge {
+                                    Text(badge > 99 ? "99+" : String(badge))
+                                        .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                        .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
+                                        .background(MoonlightTheme.danger, in: Capsule())
+                                        .fixedSize().offset(x: 11, y: -4)
+                                }
+                            }
+                        Text(tabs[index].0).font(.caption.weight(active ? .semibold : .regular))
+                    }
+                    .foregroundStyle(active ? Color.accentColor : MoonlightTheme.mutedForeground(scheme))
+                    .frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(tabs[index].0))
+                .accessibilityValue(Text(hasBadge ? "\(badge) 项提醒" : ""))
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .background(MoonlightTheme.pageBase(scheme).ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { Divider() }
     }
 }

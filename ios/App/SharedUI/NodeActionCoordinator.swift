@@ -281,9 +281,9 @@ struct FolderShareMemberSheet: View {
                 .disabled(loading || target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("共享给成员", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .moonHeader("共享给成员", back: false, leading: {
+                Button("取消") { dismiss() }
+            })
         }
         .presentationDetents([.medium])
     }
@@ -344,11 +344,9 @@ struct CreateShareLinkSheet: View {
                 }
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("创建公开分享", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-            }
+            .moonHeader("创建公开分享", back: false, leading: {
+                Button("关闭") { dismiss() }
+            })
         }
     }
 
@@ -427,11 +425,9 @@ struct FileVersionsSheet: View {
                 }
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("历史版本", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-            }
+            .moonHeader("历史版本", back: false, leading: {
+                Button("关闭") { dismiss() }
+            })
             .task {
                 versions = (try? await DriveAPI.versions(spaceId: node.spaceId, nodeId: node.id)) ?? []
                 loading = false
@@ -470,11 +466,9 @@ struct NodeDetailSheet: View {
                 }
             }
             .toggleStyle(MoonSwitch())
-            .moonHeader("文件详情", back: false)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-            }
+            .moonHeader("文件详情", back: false, leading: {
+                Button("关闭") { dismiss() }
+            })
         }
     }
 }

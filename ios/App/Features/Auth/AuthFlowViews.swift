@@ -12,7 +12,7 @@ struct ServerConfigView: View {
     @State private var testing = false
 
     var body: some View {
-        NavigationStack {
+        Group {
             ZStack {
                 MoonlightPageBackground()
                 ScrollView {
@@ -101,7 +101,7 @@ struct ServerConfigView: View {
                     .padding(.bottom, 32)
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
+
         }
         .moonHeader("", back: pushed)
     }
@@ -251,7 +251,7 @@ struct AuthView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 32)
                 }
-            }
+            }.toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showServerConfig) {
                 ServerConfigView(onConfigured: { showServerConfig = false })
             }
