@@ -234,10 +234,11 @@ struct FloatingAudioMiniBar: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: .black.opacity(0.1), radius: 10, y: 3)
             .padding(.horizontal, 12)
-            .sheet(isPresented: $showFullPlayer) {
+            .fullScreenCover(isPresented: $showFullPlayer) {
                 NavigationStack {
                     AudioFullPlayerView(node: node)
-                        .moonHeader(node.hidden ? "私密音频" : node.name, back: false, leading: {
+                        .background(MoonlightPageBackground())
+                    .moonHeader(node.hidden ? "私密音频" : node.name, back: false, leading: {
                             Button("收起") { showFullPlayer = false }
                         })
                 }

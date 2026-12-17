@@ -381,7 +381,7 @@ struct FileBrowserView: View {
         .navigationDestination(item: $openFolder) { folder in
             FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
         }
-        .sheet(item: $previewNode) { node in
+        .fullScreenCover(item: $previewNode) { node in
             let mediaSiblings = vm.nodes.filter { !$0.isFolder }
             UnifiedPreviewSheet(node: node, siblings: mediaSiblings, onMutated: { Task { await vm.reload() } })
         }
@@ -623,7 +623,7 @@ struct FileBrowserView: View {
     // MARK: - 列表视图（76pt 月光圆角 20 卡片）
 
     private var listContent: some View {
-        ScrollView {
+        FileRefreshScroll(refresh: performSafeRefresh) {
             LazyVStack(spacing: 10) {
                 ForEach(vm.nodes) { node in
                     let selected = vm.selectedIds.contains(node.id)
@@ -684,23 +684,21 @@ struct FileBrowserView: View {
                 }
 
                 if vm.isLoadingMore {
-                    MoonLoading("").padding()
+                    MoonLoading("").frame(maxWidth: .infinity).padding()
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 6)
             .padding(.bottom, 24)
         }
-        .refreshable {
-            await performSafeRefresh()
-        }
+
     }
 
     // MARK: - 网格视图（高占比 3 列正方形大图 + 一行省略文件名）
 
     private var gridContent: some View {
         let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-        return ScrollView {
+        return FileRefreshScroll(refresh: performSafeRefresh) {
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(vm.nodes) { node in
                     let selected = vm.selectedIds.contains(node.id)
@@ -733,25 +731,11 @@ struct FileBrowserView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .refreshable {
-            await performSafeRefresh()
-        }
+
     }
 
-    /// 避免 SwiftUI ScrollView.refreshable 手势取消导致 UIRefreshControl 永远卡住旋转（含 10 秒超时兜底）
     private func performSafeRefresh() async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                await Task { @MainActor in
-                    await vm.reload(isRefresh: true)
-                }.value
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-            }
-            _ = await group.next()
-            group.cancelAll()
-        }
+        await vm.reload(isRefresh: true)
     }
 
     // MARK: - 新建/上传底部面板（1:1 复刻 CreateActionSheet）
@@ -1028,4 +1012,65 @@ private struct MoonFileSearch: View {
         .padding(.horizontal, 16).padding(.vertical, 6)
         .onAppear { if focusOnOpen && text.isEmpty { focused = true } }
     }
+}
+
+/// 列表与网格共享刷新指示器。只读取顶部下拉距离，不对滚动视图的位置做动画。
+private struct FileRefreshScroll<Content: View>: View {
+    let refresh: () async -> Void
+    @ViewBuilder var content: () -> Content
+    @State private var pull: CGFloat = 0
+    @State private var refreshing = false
+    @Namespace private var viewport
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ScrollView {
+            content()
+                .background {
+                    GeometryReader { proxy in
+                        let y = proxy.frame(in: .named(viewport)).minY
+                        Color.clear.preference(key: FilePullDistance.self, value: max(0, min(y, 80)))
+                    }
+                }
+        }
+        .coordinateSpace(name: viewport)
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .onPreferenceChange(FilePullDistance.self) { pull = $0 }
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { gesture in
+            guard gesture.translation.height > 0, pull >= 64 else { return }
+            startRefresh()
+        })
+        .overlay(alignment: .top) {
+            ZStack {
+                Circle().fill(MoonlightTheme.pageBase(scheme))
+                if refreshing {
+                    MoonLoading("").foregroundStyle(Color.accentColor)
+                } else {
+                    MoonProgressRing(value: min(pull / 64, 1), size: 18)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .padding(.top, 8)
+            .opacity(refreshing ? 1 : min(1, max(0, Double(pull - 8) / 30)))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .transaction { $0.animation = nil }
+        }
+        .accessibilityAction(named: Text("刷新")) { startRefresh() }
+        .task(id: refreshing) {
+            guard refreshing else { return }
+            defer { refreshing = false }
+            await refresh()
+        }
+    }
+
+    private func startRefresh() {
+        guard !refreshing else { return }
+        refreshing = true
+    }
+}
+
+private struct FilePullDistance: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

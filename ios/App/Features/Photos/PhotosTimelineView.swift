@@ -161,7 +161,7 @@ struct PhotosTimelineView: View {
             Button("移入回收站", role: .destructive) { Task { await deleteSelected() } }
             Button("取消", role: .cancel) {}
         }
-        .sheet(item: $previewNode) { node in
+        .fullScreenCover(item: $previewNode) { node in
             UnifiedPreviewSheet(node: node, siblings: items.map { $0.toDriveNode() })
         }
         .task { await reload() }

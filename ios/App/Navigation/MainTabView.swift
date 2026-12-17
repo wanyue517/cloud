@@ -10,7 +10,7 @@ struct MainTabView: View {
     @State private var unreadMessageCount = 0
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             TabView(selection: $selectedTab) {
                 NavigationStack {
                     HomeDashboardView(
@@ -18,19 +18,22 @@ struct MainTabView: View {
                         onOpenTransfers: { showTransfers = true }
                     )
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
+                .tabItem { Label("首页", systemImage: "house") }
                 .tag(0)
 
                 NavigationStack {
                     FilesTabRootView(spaces: $spaces, activeSpace: $activeSpace, onReloadSpaces: { await loadSpacesAndProfile() })
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
+                .tabItem { Label("文件", systemImage: "folder") }
                 .tag(1)
 
                 NavigationStack {
                     SharedCenterView()
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
+                .tabItem { Label("共享", systemImage: "person.2") }
                 .tag(2)
 
                 NavigationStack {
@@ -39,16 +42,11 @@ struct MainTabView: View {
                         unreadCount: unreadMessageCount
                     )
                 }
-                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) { playbackStrip }
+                .tabItem { Label("我的", systemImage: "person") }
+                .badge(min(99, unreadMessageCount + TransferEngine.shared.activeCount))
                 .tag(3)
             }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 6) {
-                        FloatingAudioMiniBar()
-                        TransferProgressCapsule { showTransfers = true }
-                    }
-                }
-            MoonTabStrip(selection: $selectedTab, badge: unreadMessageCount + TransferEngine.shared.activeCount)
         }
         .sheet(isPresented: $showTransfers) {
             NavigationStack {
@@ -57,6 +55,13 @@ struct MainTabView: View {
         }
         .task {
             await loadSpacesAndProfile()
+        }
+    }
+
+    private var playbackStrip: some View {
+        VStack(spacing: 6) {
+            FloatingAudioMiniBar()
+            TransferProgressCapsule { showTransfers = true }
         }
     }
 
@@ -368,7 +373,7 @@ struct HomeDashboardView: View {
         .navigationDestination(isPresented: $openSearch) { FileBrowserView(source: .search(query: "")) }
         .navigationDestination(isPresented: $openMessages) { MessagesInboxView() }
         .navigationDestination(isPresented: $openRecent) { FileBrowserView(source: .recent) }
-        .sheet(item: $previewNode) { node in UnifiedPreviewSheet(node: node) }
+        .fullScreenCover(item: $previewNode) { node in UnifiedPreviewSheet(node: node) }
         .task { await load() }
     }
 
@@ -477,7 +482,8 @@ struct PrivateVaultGateView: View {
     @State private var loading = false
     @State private var activeTab: VaultTab = .spaces
     @State private var overview: PrivateOverview?
-    @State private var loadingOverview = false
+    @State private var overviewRequest = UUID()
+    @State private var overviewError: String?
     @State private var openSpace: Space?
     @State private var openFolder: DriveNode?
     @State private var previewNode: DriveNode?
@@ -494,21 +500,28 @@ struct PrivateVaultGateView: View {
                 MoonlightPageBackground()
                 VStack(spacing: 0) {
                     MoonlightSegmentedControl(
-                        items: VaultTab.allCases.map { ($0, $0.rawValue) },
+                        items: VaultTab.allCases.map { tab in
+                            let count = tab == .spaces ? overview?.protectedSpaces.count : overview?.items.count
+                            return (tab, count.map { "\(tab.rawValue) (\($0))" } ?? tab.rawValue)
+                        },
                         selection: $activeTab
                     )
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
 
-                    if loadingOverview && overview == nil {
+                    if overview == nil && overviewError == nil {
                         MoonLoading("加载中…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let overviewError, overview == nil {
+                        EmptyStateView(icon: "wifi.exclamationmark", title: "加载失败", subtitle: overviewError, actionTitle: "重试") {
+                            Task { await loadOverview() }
+                        }
                     } else {
                         ScrollView {
                             LazyVStack(spacing: 10) {
                                 switch activeTab {
                                 case .spaces:
-                                    let spaces = overview?.spaces ?? []
+                                    let spaces = overview?.protectedSpaces ?? []
                                     if spaces.isEmpty {
                                         EmptyStateView(icon: "lock.shield", title: "暂无私密空间", subtitle: "点击右上角 + 创建一个独立的私密空间", actionTitle: "新建私密空间") {
                                             showCreatePrivateSpace = true
@@ -527,7 +540,7 @@ struct PrivateVaultGateView: View {
                                                             Text(space.name)
                                                                 .font(.system(size: 15, weight: .semibold))
                                                                 .foregroundStyle(MoonlightTheme.foreground(scheme))
-                                                            Text("私密空间")
+                                                            Text("已开启私密保护")
                                                                 .font(.caption)
                                                                 .foregroundStyle(MoonlightTheme.mutedForeground(scheme))
                                                         }
@@ -595,7 +608,9 @@ struct PrivateVaultGateView: View {
                 Button("锁定") {
                     Task {
                         await DriveAPI.lockVault()
+                        overviewRequest = UUID()
                         overview = nil
+                        activeTab = .spaces
                         unlocked = false
                     }
                 }
@@ -606,7 +621,7 @@ struct PrivateVaultGateView: View {
             .navigationDestination(item: $openFolder) { folder in
                 FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
             }
-            .sheet(item: $previewNode) { node in
+            .fullScreenCover(item: $previewNode) { node in
                 UnifiedPreviewSheet(node: node, onMutated: { Task { await loadOverview() } })
             }
             .nodeActionSheets(coordinator: actions)
@@ -620,6 +635,7 @@ struct PrivateVaultGateView: View {
                     Task {
                         do {
                             _ = try await DriveAPI.createSpace(name: name, kind: .private)
+                            activeTab = .spaces
                             await loadOverview()
                         } catch {
                             ToastCenter.shared.show(error.localizedDescription, isError: true)
@@ -747,9 +763,7 @@ struct PrivateVaultGateView: View {
             }
             .task {
                 unlocked = await TokenCoordinator.shared.hasActiveVaultToken()
-                if unlocked {
-                    await loadOverview()
-                } else {
+                if !unlocked {
                     vaultStatus = try? await DriveAPI.vaultPasswordStatus()
                 }
             }
@@ -757,15 +771,17 @@ struct PrivateVaultGateView: View {
     }
 
     private func loadOverview() async {
-        loadingOverview = true
-        defer { loadingOverview = false }
+        guard unlocked else { return }
+        let request = UUID()
+        overviewRequest = request
+        overviewError = nil
         do {
             let res = try await DriveAPI.privateOverview()
+            guard overviewRequest == request, unlocked, !Task.isCancelled else { return }
             overview = res
-            if res.spaces.isEmpty && !res.items.isEmpty {
-                activeTab = .hidden
-            }
         } catch let err as CloudlaneError {
+            guard overviewRequest == request, unlocked, !Task.isCancelled else { return }
+            overviewError = err.localizedDescription
             if case .privateSpaceLocked = err {
                 await TokenCoordinator.shared.clearPrivateTokens()
                 overview = nil
@@ -775,6 +791,8 @@ struct PrivateVaultGateView: View {
                 ToastCenter.shared.show(err.localizedDescription, isError: true)
             }
         } catch {
+            guard overviewRequest == request, unlocked, !Task.isCancelled else { return }
+            overviewError = error.localizedDescription
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
     }
@@ -788,7 +806,7 @@ struct PrivateVaultGateView: View {
             password = ""
             setupConfirm = ""
             unlocked = true
-            await loadOverview()
+
         } catch {
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
@@ -801,7 +819,7 @@ struct PrivateVaultGateView: View {
             _ = try await DriveAPI.unlockVault(password: password, idleMinutes: SessionManager.shared.vaultIdleMinutes)
             password = ""
             unlocked = true
-            await loadOverview()
+
         } catch {
             vaultStatus = try? await DriveAPI.vaultPasswordStatus()
             ToastCenter.shared.show(error.localizedDescription, isError: true)
@@ -814,7 +832,7 @@ struct PrivateVaultGateView: View {
         do {
             _ = try await DriveAPI.unlockVaultBiometric(idleMinutes: SessionManager.shared.vaultIdleMinutes)
             unlocked = true
-            await loadOverview()
+
         } catch {
             ToastCenter.shared.show(error.localizedDescription, isError: true)
         }
@@ -1032,46 +1050,5 @@ struct MeHubView: View {
             Button("退出登录", role: .destructive) { Task { await AuthAPI.logout() } }
             Button("取消", role: .cancel) {}
         }
-    }
-}
-
-private struct MoonTabStrip: View {
-    @Environment(\.colorScheme) private var scheme
-    @Binding var selection: Int
-    let badge: Int
-    private let tabs = [("首页", "house"), ("文件", "folder"), ("共享", "person.2"), ("我的", "person")]
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(tabs.indices, id: \.self) { index in
-                let active = selection == index
-                let hasBadge = index == 3 && badge > 0
-                Button { selection = index } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tabs[index].1 + (active ? ".fill" : ""))
-                            .font(.system(size: 20, weight: .medium))
-                            .frame(width: 28, height: 24)
-                            .overlay(alignment: .topTrailing) {
-                                if hasBadge {
-                                    Text(badge > 99 ? "99+" : String(badge))
-                                        .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                                        .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
-                                        .background(MoonlightTheme.danger, in: Capsule())
-                                        .fixedSize().offset(x: 11, y: -4)
-                                }
-                            }
-                        Text(tabs[index].0).font(.caption.weight(active ? .semibold : .regular))
-                    }
-                    .foregroundStyle(active ? Color.accentColor : MoonlightTheme.mutedForeground(scheme))
-                    .frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(tabs[index].0))
-                .accessibilityValue(Text(hasBadge ? "\(badge) 项提醒" : ""))
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-        .background(MoonlightTheme.pageBase(scheme).ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Divider() }
     }
 }

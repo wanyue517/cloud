@@ -14,6 +14,22 @@ struct UnifiedPreviewSheet: View {
     @State private var favoriteOverride: [String: Bool] = [:]
     @State private var detailNode: DriveNode?
     @State private var savingFavorites: Set<String> = []
+    @State private var controlsVisible = true
+    @State private var showActions = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var immersive: Bool {
+        switch FileCategory.detect(node: activeNode) {
+        case .image, .video: return true
+        default: return activeNode.livePhoto
+        }
+    }
+
+    private func page(_ item: DriveNode) -> some View {
+        SingleNodePreviewBody(node: item, onMutated: onMutated, isCurrent: item.id == currentId,
+                              controlsVisible: $controlsVisible, close: { dismiss() },
+                              showActions: { showActions = true })
+    }
 
     init(node: DriveNode, siblings: [DriveNode] = [], onMutated: (() -> Void)? = nil) {
         let list = siblings.isEmpty ? [node] : siblings
@@ -31,57 +47,66 @@ struct UnifiedPreviewSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        ZStack {
+            (immersive ? Color.black : MoonlightTheme.pageBase(scheme)).ignoresSafeArea()
             Group {
                 if siblings.count > 1 {
                     TabView(selection: $currentId) {
                         ForEach(siblings) { item in
-                            SingleNodePreviewBody(node: item, onMutated: onMutated)
+                            page(item)
                                 .tag(item.id)
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                 } else {
-                    SingleNodePreviewBody(node: activeNode, onMutated: onMutated)
+                    page(activeNode)
                 }
             }
-            .moonHeader(activeNode.name, back: false, leading: {
+            .moonHeader(immersive ? "" : activeNode.name, back: false, leading: {
                 Button("关闭") { dismiss() }
             }, trailing: {
-                Button {
-                    let node = activeNode
-                    let next = !isActiveFavorite
-                    guard savingFavorites.insert(node.id).inserted else { return }
-                    Task {
-                        defer { savingFavorites.remove(node.id) }
-                        do {
-                            try await DriveAPI.setFavorite(spaceId: node.spaceId, nodeId: node.id, enabled: next)
-                            favoriteOverride[node.id] = next
-                            ToastCenter.shared.show(next ? "已收藏" : "已取消收藏")
-                            onMutated?()
-                        } catch {
-                            ToastCenter.shared.show(error.localizedDescription, isError: true)
-                        }
-                    }
-                } label: {
-                    Image(systemName: isActiveFavorite ? "star.fill" : "star")
-                        .foregroundStyle(isActiveFavorite ? Color.orange : Color.primary)
-                }
-                .disabled(savingFavorites.contains(activeNode.id))
-                .accessibilityLabel(isActiveFavorite ? "取消收藏" : "收藏")
-                Button { detailNode = activeNode } label: {
-                    Image(systemName: "info.circle")
-                }.accessibilityLabel("文件详情")
-                Button {
-                    _ = TransferEngine.shared.enqueueDownload(node: activeNode, versionId: activeNode.currentVersionId, saveOffline: true)
-                    ToastCenter.shared.show("已加入离线下载")
-                } label: {
-                    Image(systemName: "arrow.down.to.line")
-                }.accessibilityLabel("保存到离线文件")
+                Button { showActions = true } label: {
+                    Image(systemName: "ellipsis")
+                }.accessibilityLabel("文件操作")
             })
-            .sheet(item: $detailNode) { node in
-                NodeDetailSheet(node: node)
             }
+            .statusBarHidden(immersive && !controlsVisible)
+            .onChange(of: currentId) { _, _ in controlsVisible = true }
+            .modifier(MoonDrawer(title: activeNode.name, presented: $showActions, menu: true) {
+
+            Button {
+                let node = activeNode
+                let next = !isActiveFavorite
+                guard savingFavorites.insert(node.id).inserted else { return }
+                Task {
+                    defer { savingFavorites.remove(node.id) }
+                    do {
+                        try await DriveAPI.setFavorite(spaceId: node.spaceId, nodeId: node.id, enabled: next)
+                        favoriteOverride[node.id] = next
+                        ToastCenter.shared.show(next ? "已收藏" : "已取消收藏")
+                        onMutated?()
+                    } catch {
+                        ToastCenter.shared.show(error.localizedDescription, isError: true)
+                    }
+                }
+            } label: {
+                Label(isActiveFavorite ? "取消收藏" : "收藏", systemImage: isActiveFavorite ? "star.fill" : "star")
+                    .foregroundStyle(isActiveFavorite ? Color.orange : Color.primary)
+            }
+            .disabled(savingFavorites.contains(activeNode.id))
+            .accessibilityLabel(isActiveFavorite ? "取消收藏" : "收藏")
+            Button { detailNode = activeNode } label: {
+                Label("文件详情", systemImage: "info.circle")
+            }.accessibilityLabel("文件详情")
+            Button {
+                _ = TransferEngine.shared.enqueueDownload(node: activeNode, versionId: activeNode.currentVersionId, saveOffline: true)
+                ToastCenter.shared.show("已加入离线下载")
+            } label: {
+                Label("保存到离线文件", systemImage: "arrow.down.to.line")
+            }.accessibilityLabel("保存到离线文件")
+        })
+        .sheet(item: $detailNode) { node in
+            NodeDetailSheet(node: node)
         }
     }
 }
@@ -89,6 +114,21 @@ struct UnifiedPreviewSheet: View {
 private struct SingleNodePreviewBody: View {
     let node: DriveNode
     var onMutated: (() -> Void)?
+    let isCurrent: Bool
+    @Binding var controlsVisible: Bool
+    let close: () -> Void
+    let showActions: () -> Void
+
+    private func toggleControls() {
+        controlsVisible.toggle()
+    }
+
+    private var mediaBar: some View {
+        PreviewMediaBar(title: node.name, close: close, showActions: showActions)
+            .opacity(controlsVisible ? 1 : 0)
+            .allowsHitTesting(controlsVisible)
+            .accessibilityHidden(!controlsVisible)
+    }
 
     @State private var localFileURL: URL?
     @State private var isLoading = true
@@ -98,16 +138,21 @@ private struct SingleNodePreviewBody: View {
 
     var body: some View {
         if node.livePhoto {
-            LivePhotoPreviewView(node: node)
+            LivePhotoPreviewView(node: node, controlsVisible: controlsVisible, toggleControls: toggleControls)
+                .overlay(alignment: .top) { mediaBar }
         } else {
             switch category {
             case .image:
-                NativeImagePreviewView(node: node)
+                NativeImagePreviewView(node: node, controlsVisible: controlsVisible, toggleControls: toggleControls)
+                    .overlay(alignment: .top) { mediaBar }
             case .video:
-                NativeVideoPreviewContainer(node: node)
-                    .ignoresSafeArea()
+                if isCurrent {
+                    NativeVideoPreviewContainer(node: node, close: close, showActions: showActions)
+                } else {
+                    Color.black
+                }
             case .audio:
-                AudioFullPlayerView(node: node)
+                if isCurrent { AudioFullPlayerView(node: node) }
             case .markdown, .code:
                 TextCodePreviewView(node: node, isMarkdown: category == .markdown)
             case .archive:
@@ -189,58 +234,64 @@ struct AudioFullPlayerView: View {
 
     var body: some View {
         let mgr = AudioPlayerManager.shared
-        VStack(spacing: 24) {
-            Spacer()
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(.pink.opacity(0.14))
-                .frame(width: 160, height: 160)
-                .overlay {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 64, weight: .semibold))
-                        .foregroundStyle(.pink)
-                }
-            Text(node.name)
-                .font(.title3.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 20) {
+                    Spacer()
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(.pink.opacity(0.14))
+                        .frame(width: 160, height: 160)
+                        .overlay {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 64, weight: .semibold))
+                                .foregroundStyle(.pink)
+                        }
+                    Text(node.name)
+                        .font(.title3.weight(.semibold))
+                        .multilineTextAlignment(.center).lineLimit(2).truncationMode(.middle)
+                        .padding(.horizontal)
 
             VStack(spacing: 6) {
-                Slider(
-                    value: Binding(get: { mgr.currentTime }, set: { mgr.seek(to: $0) }),
-                    in: 0...max(1, mgr.duration)
-                )
-                HStack {
-                    Text(CloudlaneFormatters.formatDuration(mgr.currentTime))
-                    Spacer()
-                    Text(CloudlaneFormatters.formatDuration(mgr.duration))
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 28)
+                        Slider(
+                            value: Binding(get: { mgr.currentTime }, set: { mgr.seek(to: $0) }),
+                            in: 0...max(1, mgr.duration)
+                        )
+                        HStack {
+                            Text(CloudlaneFormatters.formatDuration(mgr.currentTime))
+                            Spacer()
+                            Text(CloudlaneFormatters.formatDuration(mgr.duration))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 28)
 
-            HStack(spacing: 32) {
-                MoonMenu {
-                    ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                        Button("\(String(format: "%.3gx", rate))") { mgr.setRate(rate) }
-                    }
-                } label: {
-                        Text(String(format: "%.3gx", mgr.playbackRate))
-                    }
-                .font(.subheadline.weight(.semibold))
+            HStack(spacing: 20) {
+                        MoonMenu {
+                            ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                Button("\(String(format: "%.3gx", rate))") { mgr.setRate(rate) }
+                            }
+                        } label: {
+                                Text(String(format: "%.3gx", mgr.playbackRate))
+                            }
+                        .font(.subheadline.weight(.semibold))
 
                 Button { mgr.seek(to: max(0, mgr.currentTime - 15)) } label: {
-                    Image(systemName: "gobackward.15").font(.title2)
+                            Image(systemName: "gobackward.15").font(.title2)
+                        }
+                        Button { mgr.togglePlayPause() } label: {
+                            Image(systemName: mgr.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                .font(.system(size: 58))
+                        }
+                        Button { mgr.seek(to: min(mgr.duration, mgr.currentTime + 15)) } label: {
+                            Image(systemName: "goforward.15").font(.title2)
+                        }
+                    }
+                    Spacer()
                 }
-                Button { mgr.togglePlayPause() } label: {
-                    Image(systemName: mgr.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 58))
-                }
-                Button { mgr.seek(to: min(mgr.duration, mgr.currentTime + 15)) } label: {
-                    Image(systemName: "goforward.15").font(.title2)
-                }
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
-            Spacer()
+            .scrollBounceBehavior(.basedOnSize)
         }
         .onAppear {
             if mgr.currentNode?.id != node.id {
@@ -252,8 +303,33 @@ struct AudioFullPlayerView: View {
 
 // MARK: - 秒开图片预览（双指缩放 + 放大后自由拖动 + 90°旋转 + 查看原图 + 保存相册）
 
+private struct PreviewMediaBar: View {
+    let title: String
+    let close: () -> Void
+    let showActions: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("关闭")
+            Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                .truncationMode(.middle).frame(maxWidth: .infinity)
+            Button(action: showActions) {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("文件操作")
+        }
+        .buttonStyle(.plain).foregroundStyle(.white)
+        .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 12)
+        .background(LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea(edges: .top))
+    }
+}
+
 struct NativeImagePreviewView: View {
     let node: DriveNode
+    let controlsVisible: Bool
+    let toggleControls: () -> Void
 
     @State private var image: UIImage?
     @State private var rawData: Data?
@@ -320,18 +396,20 @@ struct NativeImagePreviewView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleControls)
             } else if loading {
-                MoonLoading("").foregroundStyle(.white)
+                MoonLoading("").foregroundStyle(.white).frame(maxHeight: .infinity)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "photo").font(.largeTitle).foregroundStyle(.white.opacity(0.6))
                     Text(errorMessage ?? "图片加载失败").font(.subheadline).foregroundStyle(.white.opacity(0.8))
                     Button("重试") { Task { await loadImage(forceOriginal: false) } }
                         .buttonStyle(MoonAction(prominent: true))
-                }
+                }.frame(maxHeight: .infinity)
             }
 
-            if image != nil {
+            if image != nil && controlsVisible {
                 HStack(spacing: 12) {
                     Button {
                         withAnimation(.spring(response: 0.25)) { rotationDegrees += 90 }
@@ -374,8 +452,8 @@ struct NativeImagePreviewView: View {
                     .controlSize(.small)
                     .disabled(saving)
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 18)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 14)
             }
         }
         .task { await loadImage(forceOriginal: false) }
@@ -503,6 +581,8 @@ struct QuickLookEditableView: UIViewControllerRepresentable {
 
 struct NativeVideoPreviewContainer: View {
     let node: DriveNode
+    let close: () -> Void
+    let showActions: () -> Void
     @State private var previewURL: URL?
     @State private var originalURL: URL?
     @State private var coverThumb: UIImage?
@@ -518,7 +598,7 @@ struct NativeVideoPreviewContainer: View {
                     previewURL: playURL,
                     originalURL: originalURL ?? playURL,
                     mimeType: node.mimeType,
-                    resumePos: resumePos
+                    resumePos: resumePos, close: close, showActions: showActions
                 ) { pos in
                     if pos > 2 {
                         Task { await DriveAPI.saveProgress(spaceId: node.spaceId, nodeId: node.id, type: "VIDEO", position: pos) }
@@ -533,6 +613,11 @@ struct NativeVideoPreviewContainer: View {
                     }
                     MoonLoading("").foregroundStyle(.white)
                 }
+            }
+        }
+        .overlay(alignment: .top) {
+            if previewURL == nil && originalURL == nil {
+                PreviewMediaBar(title: node.name, close: close, showActions: showActions)
             }
         }
         .task {
@@ -570,11 +655,15 @@ struct VideoPlayerRepresentable: UIViewControllerRepresentable {
     let originalURL: URL
     let mimeType: String
     let resumePos: Double
+    let close: () -> Void
+    let showActions: () -> Void
     let onFinish: (Double) -> Void
 
     func makeUIViewController(context: Context) -> CloudlaneVideoPlayerController {
         let vc = CloudlaneVideoPlayerController()
         vc.videoTitle = title
+        vc.onClose = close
+        vc.onFileActions = showActions
         vc.previewSource = (previewURL, mimeType)
         vc.originalSource = (originalURL, mimeType)
         vc.resumePromptPosition = resumePos
@@ -582,7 +671,7 @@ struct VideoPlayerRepresentable: UIViewControllerRepresentable {
         let player = AVPlayer(playerItem: item)
         vc.attachPlayer(player)
         vc.onFinish = { info in
-            if let pos = info["position"] as? Double {
+            if let pos = info["currentTime"] as? Double {
                 onFinish(pos)
             }
         }
@@ -593,6 +682,10 @@ struct VideoPlayerRepresentable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: CloudlaneVideoPlayerController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: CloudlaneVideoPlayerController, coordinator: ()) {
+        controller.detachFromPreview()
+    }
 }
 
 // MARK: - Markdown 富文本 / 代码分段预览（支持渲染/原文切换 + 分页加载更多）
@@ -756,7 +849,7 @@ struct ArchivePreviewView: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
-        .sheet(isPresented: Binding(get: { extractedURL != nil }, set: { if !$0 { extractedURL = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { extractedURL != nil }, set: { if !$0 { extractedURL = nil } })) {
             if let url = extractedURL {
                 NavigationStack {
                     QuickLookEditableView(url: url, onEdited: { _ in })

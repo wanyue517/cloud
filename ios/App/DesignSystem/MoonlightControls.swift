@@ -109,7 +109,7 @@ private struct MoonHeader<Leading: View, Trailing: View>: ViewModifier {
                     }
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .buttonStyle(MoonBarButton())
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                     .background(MoonlightTheme.pageBase(scheme).ignoresSafeArea(edges: .top))
                 }
             }
@@ -173,7 +173,7 @@ private struct SheetActionStyle: PrimitiveButtonStyle {
     }
 }
 
-private struct MoonDrawer<Actions: View>: ViewModifier {
+struct MoonDrawer<Actions: View>: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     let title: String
     @Binding var presented: Bool
@@ -398,17 +398,18 @@ struct MoonProgressRing: View {
 struct MoonLoading: View {
     var title: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var spinning = false
+
     init(_ title: String = "加载中…") { self.title = title }
     var body: some View {
         HStack(spacing: 10) {
-            Circle().trim(from: 0, to: 0.72)
-                .stroke(style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .frame(width: 18, height: 18)
-                .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
-                .animation(reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false), value: spinning)
-                .onAppear { spinning = true }
-                .accessibilityHidden(true)
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in
+                let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9)
+                Circle().trim(from: 0, to: 0.72)
+                    .stroke(style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(reduceMotion ? 0 : phase * 400))
+            }
+            .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
             if !title.isEmpty { Text(title).font(.subheadline) }
         }
         .accessibilityElement(children: .ignore)

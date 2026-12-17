@@ -811,6 +811,11 @@ public struct VaultPasswordStatus: Decodable, Sendable {
 public struct PrivateOverview: Decodable, Sendable {
     public let spaces: [Space]
     public let items: [DriveNode]
+
+    /// 概览还包括可设置保护的普通空间，仅展示已启用的条目。旧接口只有 kind。
+    public var protectedSpaces: [Space] {
+        spaces.filter { $0.privateEnabled ?? ($0.kind == .private) }
+    }
 }
 
 public struct ResourceShareItem: Decodable, Sendable, Identifiable, Hashable {

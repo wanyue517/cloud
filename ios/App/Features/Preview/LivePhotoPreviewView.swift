@@ -9,6 +9,8 @@ struct LivePhotoPreviewView: View {
     let node: DriveNode
 
     @State private var coverImage: UIImage?
+    var controlsVisible: Bool
+    var toggleControls: () -> Void
     @State private var livePhoto: PHLivePhoto?
     @State private var composedPair: (photoURL: URL, videoURL: URL)?
     @State private var loadingLive = true
@@ -21,15 +23,16 @@ struct LivePhotoPreviewView: View {
 
             if let livePhoto {
                 NativePHLivePhotoRepresentable(livePhoto: livePhoto)
-                    .ignoresSafeArea(edges: .bottom)
+                    .simultaneousGesture(TapGesture().onEnded { toggleControls() })
             } else if let coverImage {
                 Image(uiImage: coverImage)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleControls)
             } else {
-                MoonLoading("")
-                    .tint(.white)
+                MoonLoading("").foregroundStyle(.white).frame(maxHeight: .infinity)
             }
 
             HStack(spacing: 12) {
@@ -89,7 +92,11 @@ struct LivePhotoPreviewView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(.ultraThinMaterial, in: Capsule())
-            .padding()
+            .padding(.horizontal, 20)
+            .padding(.bottom, 14)
+            .opacity(controlsVisible ? 1 : 0)
+            .allowsHitTesting(controlsVisible)
+            .accessibilityHidden(!controlsVisible)
         }
         .task {
             await loadCoverFirst()

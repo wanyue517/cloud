@@ -2,6 +2,28 @@ import XCTest
 @testable import CloudlaneKit
 
 final class CloudlaneKitTests: XCTestCase {
+    func testPrivateOverviewSeparatesManagedSpacesFromProtectedSpaces() throws {
+        let payload = """
+        {"spaces":[
+            {"id":1,"kind":"PERSONAL","privateEnabled":false},
+            {"id":2,"kind":"PERSONAL","privateEnabled":true},
+            {"id":3,"kind":"PRIVATE","privateEnabled":false},
+            {"id":4,"kind":"PRIVATE"},
+            {"id":5,"kind":"SHARED"},
+            {"id":6,"privateEnabled":true}
+        ],"items":[]}
+        """
+        let overview = try JSONDecoder().decode(PrivateOverview.self, from: Data(payload.utf8))
+        XCTAssertEqual(overview.spaces.count, 6)
+        XCTAssertEqual(overview.protectedSpaces.map(\.id), ["2", "4", "6"])
+    }
+
+    func testOrdinarySpacesDoNotPopulateVault() throws {
+        let data = Data(#"{"spaces":[{"id":1,"privateEnabled":false},{"id":2}],"items":[]}"#.utf8)
+        let overview = try JSONDecoder().decode(PrivateOverview.self, from: data)
+        XCTAssertTrue(overview.protectedSpaces.isEmpty)
+    }
+
     func testNormalizeServerURL() {
         XCTAssertEqual(ServerConfigStore.normalizeServerURL("cloud.example.com/")?.absoluteString, "https://cloud.example.com")
         XCTAssertEqual(ServerConfigStore.normalizeServerURL("http://192.168.1.10:8000/api/")?.absoluteString, "http://192.168.1.10:8000")

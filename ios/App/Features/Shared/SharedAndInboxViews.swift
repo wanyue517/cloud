@@ -172,7 +172,7 @@ struct SharedCenterView: View {
         .navigationDestination(item: $openReceivedFolder) { item in
             FileBrowserView(source: .directory(spaceId: item.spaceId, parentId: item.nodeId, title: item.nodeName))
         }
-        .sheet(item: $previewReceivedFile) { node in
+        .fullScreenCover(item: $previewReceivedFile) { node in
             UnifiedPreviewSheet(node: node)
         }
         .sheet(item: $inspectingLink) { link in

@@ -8,6 +8,9 @@ import AVKit
 /// 滑动进度/亮度/音量、锁屏防误触、画中画、比例切换、跨端续播跳转与流畅/原画切换。
 final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate {
     var onFinish: (([String: Any]) -> Void)?
+    var onClose: (() -> Void)?
+    var onFileActions: (() -> Void)?
+    private let fileButton = UIButton(type: .system)
     var videoTitle: String = ""
     var requestedRate: Float = 1.0
     var initialStartPosition: Double = 0.0
@@ -450,9 +453,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         topBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(topBar)
         NSLayoutConstraint.activate([
-            topBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            topBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            topBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            topBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             topBar.heightAnchor.constraint(equalToConstant: 44),
         ])
 
@@ -474,26 +477,33 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         configureIconButton(lockButton, symbol: "lock.open", pointSize: 16)
         lockButton.addTarget(self, action: #selector(lockTapped), for: .touchUpInside)
 
-        let topStack = UIStackView(arrangedSubviews: [closeButton, titleLabel, pipButton, aspectButton, lockButton])
+        configureIconButton(fileButton, symbol: "ellipsis", pointSize: 18)
+        fileButton.addTarget(self, action: #selector(showFileActions), for: .touchUpInside)
+        fileButton.isHidden = onFileActions == nil
+        fileButton.accessibilityLabel = "文件操作"
+        closeButton.accessibilityLabel = "关闭"
+        pipButton.accessibilityLabel = "画中画"
+        aspectButton.accessibilityLabel = "切换画面比例"
+        lockButton.accessibilityLabel = "锁定或解锁"
+        let topStack = UIStackView(arrangedSubviews: [closeButton, titleLabel, pipButton, aspectButton, lockButton, fileButton])
         topStack.translatesAutoresizingMaskIntoConstraints = false
         topStack.axis = .horizontal
         topStack.alignment = .center
-        topStack.spacing = 6
+        topStack.spacing = 2
         topBar.addSubview(topStack)
         NSLayoutConstraint.activate([
             topStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
             topStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
             topStack.topAnchor.constraint(equalTo: topBar.topAnchor),
             topStack.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 40),
-            closeButton.heightAnchor.constraint(equalToConstant: 40),
-            pipButton.widthAnchor.constraint(equalToConstant: 40),
-            pipButton.heightAnchor.constraint(equalToConstant: 40),
-            aspectButton.widthAnchor.constraint(equalToConstant: 40),
-            aspectButton.heightAnchor.constraint(equalToConstant: 40),
-            lockButton.widthAnchor.constraint(equalToConstant: 40),
-            lockButton.heightAnchor.constraint(equalToConstant: 40),
-        ])
+            ])
+            for button in [closeButton, pipButton, aspectButton, lockButton, fileButton] {
+                let width = button.widthAnchor.constraint(equalToConstant: 44)
+                width.priority = .defaultHigh
+                width.isActive = true
+                button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            }
+
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -549,9 +559,9 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bottomBar)
         NSLayoutConstraint.activate([
-            bottomBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            bottomBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-            bottomBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            bottomBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            bottomBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            bottomBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
         ])
 
         // Progress Track + Slider
@@ -900,8 +910,18 @@ final class CloudlaneVideoPlayerController: UIViewController, UIGestureRecognize
         setControlsVisible(true, autoHide: false)
     }
 
+    @objc private func showFileActions() {
+        onFileActions?()
+    }
+
+    func detachFromPreview() {
+        guard !isInPiP else { return }
+        completeIfNeeded()
+    }
+
     @objc private func closeTapped() {
-        dismiss(animated: true)
+        if let onClose, parent != nil { onClose() }
+        else { dismiss(animated: true) }
     }
 
     @objc private func pipTapped() {
