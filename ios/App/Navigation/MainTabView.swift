@@ -110,6 +110,7 @@ struct HomeDashboardView: View {
 
     @State private var quickItems: [QuickAccessItem] = []
     @State private var recentItems: [RecentAccessItem] = []
+    @State private var previewSiblings: [DriveNode] = []
     @State private var previewNode: DriveNode?
     @State private var openSearch = false
     @State private var openMessages = false
@@ -286,6 +287,7 @@ struct HomeDashboardView: View {
                                             MoonlightCard(cornerRadius: 22, padding: 14) {
                                                 ZStack(alignment: .topTrailing) {
                                                     Button {
+                                                        previewSiblings = quickItems.map { $0.toDriveNode() }.filter { !$0.isFolder }
                                                         previewNode = item.toDriveNode()
                                                     } label: {
                                                         VStack(alignment: .leading, spacing: 8) {
@@ -355,6 +357,7 @@ struct HomeDashboardView: View {
                                 VStack(spacing: 10) {
                                     ForEach(recentItems.prefix(8)) { item in
                                         Button {
+                                            previewSiblings = recentItems.prefix(8).map { $0.toDriveNode() }.filter { !$0.isFolder }
                                             previewNode = item.toDriveNode()
                                         } label: {
                                             MoonlightCard(cornerRadius: 20, padding: 14) {
@@ -390,7 +393,7 @@ struct HomeDashboardView: View {
         .navigationDestination(isPresented: $openSearch) { FileBrowserView(source: .search(query: "")) }
         .navigationDestination(isPresented: $openMessages) { MessagesInboxView() }
         .navigationDestination(isPresented: $openRecent) { FileBrowserView(source: .recent) }
-        .fullScreenCover(item: $previewNode) { node in UnifiedPreviewSheet(node: node) }
+        .fullScreenCover(item: $previewNode) { node in UnifiedPreviewSheet(node: node, siblings: previewSiblings) }
         .task { await load() }
     }
 
@@ -425,22 +428,22 @@ struct FilesTabRootView: View {
                     embeddedSpaceTitle: space.name,
                     onOpenSpaceSwitcher: { showSwitcher = true },
                     onOpenSearch: { openSearch = true }
-                if !loaded {
-                    MoonLoading("加载空间中…")
-                } else if failed {
-                    EmptyStateView(icon: "wifi.exclamationmark", title: "空间加载失败", subtitle: "请检查网络连接", actionTitle: "重试") {
-                        Task { await onReloadSpaces() }
-                    }
-                } else {
-                    EmptyStateView(icon: "folder", title: "暂无普通空间", subtitle: "私密空间请从「我的」进入", actionTitle: "新建个人空间") {
-                        showSwitcher = true
-                    }
-                }
+                )
                 .id(space.id)
             } else {
                 ZStack {
                     MoonlightPageBackground()
-                    MoonLoading("加载空间中...")
+                    if !loaded {
+                        MoonLoading("加载空间中…")
+                    } else if failed {
+                        EmptyStateView(icon: "wifi.exclamationmark", title: "空间加载失败", subtitle: "请检查网络连接", actionTitle: "重试") {
+                            Task { await onReloadSpaces() }
+                        }
+                    } else {
+                        EmptyStateView(icon: "folder", title: "暂无普通空间", subtitle: "私密空间请从「我的」进入", actionTitle: "新建个人空间") {
+                            showSwitcher = true
+                        }
+                    }
                 }
             }
         }
@@ -679,7 +682,7 @@ struct PrivateVaultGateView: View {
                 FileBrowserView(source: .directory(spaceId: folder.spaceId, parentId: folder.id, title: folder.name))
             }
             .fullScreenCover(item: $previewNode) { node in
-                UnifiedPreviewSheet(node: node, onMutated: { Task { await loadOverview() } })
+                UnifiedPreviewSheet(node: node, siblings: (overview?.items ?? []).filter { !$0.isFolder }, onMutated: { Task { await loadOverview() } })
             }
             .nodeActionSheets(coordinator: actions)
             .moonPrompt("新建私密空间", isPresented: $showCreatePrivateSpace) {

@@ -32,68 +32,51 @@ struct LivePhotoPreviewView: View {
                     .contentShape(Rectangle())
                     .onTapGesture(perform: toggleControls)
             } else {
-                MoonLoading("").foregroundStyle(.white).frame(maxHeight: .infinity)
+                Color.clear.contentShape(Rectangle()).onTapGesture(perform: toggleControls)
             }
 
-            HStack(spacing: 12) {
-                if livePhoto != nil {
-                    Label("长按播放实况", systemImage: "livephoto")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                } else if loadingLive {
-                    HStack(spacing: 6) {
-                        MoonLoading("").foregroundStyle(.white).controlSize(.small)
-                        Text("加载实况…")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
+            HStack(spacing: 8) {
+                if loadingLive {
+                    ProgressView().controlSize(.small).tint(.white)
+                        .accessibilityLabel("正在加载实况")
+                    Text("实况").accessibilityHidden(true)
+                } else if livePhoto != nil {
+                    Label("长按播放", systemImage: "livephoto")
+                        .accessibilityLabel("长按播放实况")
                 } else if liveFailed {
-                    Button {
-                        Task { await loadLiveComponents() }
-                    } label: {
+                    Button { Task { await loadLiveComponents() } } label: {
                         Label("重试实况", systemImage: "arrow.clockwise")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
+                            .frame(minHeight: 44)
                     }
                 }
-
                 Spacer()
-
-                if composedPair != nil {
+                if composedPair != nil || coverImage != nil {
                     Button {
-                        Task { await saveLivePhotoToSystemPhotos() }
-                    } label: {
-                        if saving {
-                            MoonLoading("").foregroundStyle(.white).controlSize(.small)
-                        } else {
-                            Label("保存实况", systemImage: "square.and.arrow.down")
-                                .font(.caption.weight(.semibold))
+                        if composedPair != nil {
+                            Task { await saveLivePhotoToSystemPhotos() }
+                        } else if let coverImage {
+                            Task { await saveStillToSystemPhotos(coverImage) }
                         }
-                    }
-                    .buttonStyle(MoonAction(prominent: true))
-                    .controlSize(.small)
-                    .disabled(saving)
-                } else if let coverImage {
-                    Button {
-                        Task { await saveStillToSystemPhotos(coverImage) }
                     } label: {
-                        if saving {
-                            MoonLoading("").foregroundStyle(.white).controlSize(.small)
-                        } else {
-                            Label("保存图片", systemImage: "square.and.arrow.down")
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-                    .buttonStyle(MoonAction(prominent: true))
-                    .controlSize(.small)
-                    .disabled(saving)
+                        Group {
+                            if saving {
+                                ProgressView().controlSize(.small).tint(.white)
+                            } else {
+                                Label(composedPair == nil ? "保存图片" : "保存实况", systemImage: "square.and.arrow.down")
+                            }
+                        }.frame(minWidth: 44, minHeight: 44)
+                    }.disabled(saving)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
-            .padding(.horizontal, 20)
-            .padding(.bottom, 14)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white)
+            .buttonStyle(.plain)
+            .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
+            .padding(.horizontal, 22)
+            .padding(.top, 32)
+            .padding(.bottom, 10)
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
             .opacity(controlsVisible ? 1 : 0)
             .allowsHitTesting(controlsVisible)
             .accessibilityHidden(!controlsVisible)

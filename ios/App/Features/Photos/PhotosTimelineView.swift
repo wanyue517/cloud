@@ -162,7 +162,7 @@ struct PhotosTimelineView: View {
             Button("取消", role: .cancel) {}
         }
         .fullScreenCover(item: $previewNode) { node in
-            UnifiedPreviewSheet(node: node, siblings: items.map { $0.toDriveNode() })
+            UnifiedPreviewSheet(node: node, siblings: grouped.flatMap { $0.1 }.map { $0.toDriveNode() })
         }
         .task { await reload() }
     }

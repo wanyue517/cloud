@@ -84,6 +84,8 @@ final class FileBrowserViewModel {
     var isSelecting = false
     var selectedIds: Set<String> = []
     private var currentPage = 1
+    private var generation = 0
+    private var reloading = false
 
     init(source: FileListSource) {
         self.source = source
@@ -109,22 +111,29 @@ final class FileBrowserViewModel {
     }
 
     func reload(isRefresh: Bool = false) async {
-        currentPage = 1
-        if !isRefresh {
-            isLoading = true
-        }
+        generation += 1
+        let request = generation
+        reloading = true
+        isLoading = !isRefresh
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if generation == request {
+                reloading = false
+                isLoading = false
+            }
+        }
 
         // 先并行/异步刷新分类统计与面包屑，不阻塞主列表下拉刷新完成
         if case .directory(let spaceId, let parentId, _) = source {
             Task {
                 if let s = try? await DriveAPI.directoryStats(spaceId: spaceId, parentId: parentId, hidden: self.showHidden) {
+                    guard self.generation == request else { return }
                     self.stats = s
                 }
                 if parentId == "0" {
                     self.ancestors = []
                 } else if let anc = try? await DriveAPI.ancestors(spaceId: spaceId, nodeId: parentId) {
+                    guard self.generation == request else { return }
                     self.ancestors = anc
                 }
             }
@@ -133,7 +142,7 @@ final class FileBrowserViewModel {
     }
 
     func loadMoreIfNeeded(currentItem: DriveNode) async {
-        guard hasMore, !isLoadingMore, nodes.last?.id == currentItem.id else { return }
+        guard !reloading, hasMore, !isLoadingMore, nodes.last?.id == currentItem.id else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
         await fetch(page: currentPage + 1, append: true)
@@ -157,6 +166,7 @@ final class FileBrowserViewModel {
     }
 
     private func fetch(page: Int, append: Bool) async {
+        let request = generation
         do {
             let fetched: [DriveNode]
             var more = false
@@ -208,6 +218,7 @@ final class FileBrowserViewModel {
                 }
             }
 
+            guard generation == request else { return }
             currentPage = page
             hasMore = more
             if append {
@@ -217,6 +228,7 @@ final class FileBrowserViewModel {
                 nodes = fetched
             }
         } catch {
+            guard generation == request, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -283,18 +295,26 @@ struct FileBrowserView: View {
                 if vm.isLoading && vm.nodes.isEmpty {
                     MoonLoading("加载中…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let err = vm.errorMessage, vm.nodes.isEmpty {
-                    EmptyStateView(icon: "wifi.exclamationmark", title: "加载失败", subtitle: err, actionTitle: "重试") {
-                        Task { await vm.reload() }
-                    }
                 } else if vm.nodes.isEmpty {
-                    EmptyStateView(
-                        icon: "folder",
-                        title: vm.activeCategory == "ALL" ? "当前目录为空" : "该分类下暂无文件",
-                        subtitle: emptySubtitle,
-                        actionTitle: vm.source.writableTarget != nil && vm.activeCategory == "ALL" ? "上传文件" : nil,
-                        action: vm.source.writableTarget != nil ? { showCreateSheet = true } : nil
-                    )
+                    GeometryReader { bounds in
+                        FileRefreshScroll(refresh: performSafeRefresh) {
+                            Group {
+                                if let err = vm.errorMessage {
+                                    EmptyStateView(icon: "wifi.exclamationmark", title: "加载失败", subtitle: err, actionTitle: "重试") {
+                                        Task { await vm.reload() }
+                                    }
+                                } else {
+                                    EmptyStateView(
+                                        icon: "folder",
+                                        title: vm.activeCategory == "ALL" ? "当前目录为空" : "该分类下暂无文件",
+                                        subtitle: emptySubtitle,
+                                        actionTitle: vm.source.writableTarget != nil && vm.activeCategory == "ALL" ? "上传文件" : nil,
+                                        action: vm.source.writableTarget != nil ? { showCreateSheet = true } : nil
+                                    )
+                                }
+                            }.frame(minHeight: bounds.size.height)
+                        }
+                    }
                 } else if vm.isGrid {
                     gridContent
                 } else {
@@ -1015,63 +1035,17 @@ private struct MoonFileSearch: View {
     }
 }
 
-/// 列表与网格共享刷新指示器。只读取顶部下拉距离，不对滚动视图的位置做动画。
-private struct FileRefreshScroll<Content: View>: View {
+/// 统一使用滚动容器的刷新生命周期，包括不足一屏和空目录。
+struct FileRefreshScroll<Content: View>: View {
     let refresh: () async -> Void
     @ViewBuilder var content: () -> Content
-    @State private var pull: CGFloat = 0
-    @State private var refreshing = false
-    @Namespace private var viewport
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ScrollView {
-            content()
-                .background {
-                    GeometryReader { proxy in
-                        let y = proxy.frame(in: .named(viewport)).minY
-                        Color.clear.preference(key: FilePullDistance.self, value: max(0, min(y, 80)))
-                    }
-                }
+            content().frame(maxWidth: .infinity)
         }
-        .coordinateSpace(name: viewport)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .scrollBounceBehavior(.always, axes: .vertical)
-        .onPreferenceChange(FilePullDistance.self) { pull = $0 }
-        .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { gesture in
-            guard gesture.translation.height > 0, pull >= 64 else { return }
-            startRefresh()
-        })
-        .overlay(alignment: .top) {
-            ZStack {
-                Circle().fill(MoonlightTheme.pageBase(scheme))
-                if refreshing {
-                    MoonLoading("").foregroundStyle(Color.accentColor)
-                } else {
-                    MoonProgressRing(value: min(pull / 64, 1), size: 18)
-                }
-            }
-            .frame(width: 34, height: 34)
-            .padding(.top, 8)
-            .opacity(refreshing ? 1 : min(1, max(0, Double(pull - 8) / 30)))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .transaction { $0.animation = nil }
-        }
-        .accessibilityAction(named: Text("刷新")) { startRefresh() }
-        .task(id: refreshing) {
-            guard refreshing else { return }
-            defer { refreshing = false }
-            await refresh()
-        }
+        .refreshable { await refresh() }
     }
-
-    private func startRefresh() {
-        guard !refreshing else { return }
-        refreshing = true
-    }
-}
-
-private struct FilePullDistance: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

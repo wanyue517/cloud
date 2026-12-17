@@ -1,46 +1,104 @@
 import SwiftUI
 import UIKit
 
-/// 沿用系统边缘手势和交互转场，隐藏导航栏后仅在当前页面接管手势判断。
-private struct MoonPopBridge: UIViewControllerRepresentable {
+/// 将手势限定在当前页面，保留系统交互式返回的优先级。
+private struct MoonSwipeBridge: UIViewControllerRepresentable {
+    let edge: Bool
+    let enabled: Bool
+    let action: () -> Void
+
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
-        private weak var gesture: UIGestureRecognizer?
-        private weak var previous: UIGestureRecognizerDelegate?
-        private var wasEnabled = false
+        var edge = false
+        var enabled = true
+        var action: () -> Void = {}
+        private var pan: UIPanGestureRecognizer?
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard let nav = navigationController, nav.viewControllers.count > 1,
-                  let edge = nav.interactivePopGestureRecognizer, edge.delegate !== self else { return }
-            gesture = edge
-            previous = edge.delegate
-            wasEnabled = edge.isEnabled
-            edge.delegate = self
-            edge.isEnabled = true
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let nav = navigationController, nav.viewControllers.count > 1,
-                  nav.transitionCoordinator == nil, nav.presentedViewController == nil else { return false }
-            return true
+            guard pan == nil, let host = parent?.view else { return }
+            let recognizer: UIPanGestureRecognizer
+            if edge {
+                let swipe = UIScreenEdgePanGestureRecognizer()
+                swipe.edges = .left
+                if let system = navigationController?.interactivePopGestureRecognizer, system.isEnabled {
+                    swipe.require(toFail: system)
+                }
+                recognizer = swipe
+            } else {
+                recognizer = UIPanGestureRecognizer()
+            }
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.cancelsTouchesInView = false
+            recognizer.delegate = self
+            recognizer.addTarget(self, action: #selector(handle(_:)))
+            host.addGestureRecognizer(recognizer)
+            pan = recognizer
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            restore()
+            detach()
         }
 
-        func restore() {
-            guard let edge = gesture, edge.delegate === self else { return }
-            edge.delegate = previous
-            if edge.state == .possible { edge.isEnabled = wasEnabled }
-            gesture = nil
+        func detach() {
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
+            pan = nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard enabled, view.window != nil, view.bounds.contains(touch.location(in: view)),
+                  parent?.presentedViewController == nil, navigationController?.presentedViewController == nil else { return false }
+            if edge { return true }
+            var target = touch.view
+            while let current = target, current !== gestureRecognizer.view {
+                if current is UIControl { return false }
+                if let scroll = current as? UIScrollView,
+                   scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 ||
+                   scroll.zoomScale > scroll.minimumZoomScale + 0.01 { return false }
+                target = current.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, enabled else { return false }
+            let v = pan.velocity(in: view)
+            return edge ? v.x > abs(v.y) : v.y > 1.4 * abs(v.x)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+
+        @objc private func handle(_ pan: UIPanGestureRecognizer) {
+            guard enabled, pan.state == .ended else { return }
+            let p = pan.translation(in: view), v = pan.velocity(in: view)
+            let distance = edge ? p.x : p.y
+            guard distance > abs(edge ? p.y : p.x) * 1.25,
+                  distance > (edge ? 64 : 96) || (distance > 36 && (edge ? v.x : v.y) > 800) else { return }
+            action()
         }
     }
 
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.restore() }
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.edge = edge
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.enabled = enabled
+        controller.action = action
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.detach() }
+}
+
+extension View {
+    func previewSwipeDismiss(enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        background { MoonSwipeBridge(edge: false, enabled: enabled, action: action) }
+    }
 }
 
 /// 标题优先居中，仅在两侧操作区宽度不一致且空间不足时偏移。
@@ -114,7 +172,7 @@ private struct MoonHeader<Leading: View, Trailing: View>: ViewModifier {
                 }
             }
             .background {
-                if back { MoonPopBridge().frame(width: 0, height: 0).allowsHitTesting(false) }
+                if back { MoonSwipeBridge(edge: true, enabled: true) { dismiss() } }
             }
     }
 }

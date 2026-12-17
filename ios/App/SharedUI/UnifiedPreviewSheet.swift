@@ -4,7 +4,12 @@ import Photos
 import QuickLook
 import SwiftUI
 
-/// 唯一全格式预览路由容器（B2-1/B2-2：支持同级左右滑动切换、图片缩放拖动/旋转/看原图、视频双源、Markdown富文本、压缩包目录钻取解压、Excel分页）
+private struct ZoomedPreviewKey: PreferenceKey {
+    static var defaultValue: Set<String> = []
+    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
+        value.formUnion(nextValue())
+    }
+}
 struct UnifiedPreviewSheet: View {
     let siblings: [DriveNode]
     var onMutated: (() -> Void)?
@@ -16,6 +21,12 @@ struct UnifiedPreviewSheet: View {
     @State private var savingFavorites: Set<String> = []
     @State private var controlsVisible = true
     @State private var showActions = false
+    @State private var zoomedPages: Set<String> = []
+
+    private var canSwipeDown: Bool {
+        if case .video = FileCategory.detect(node: activeNode), !activeNode.livePhoto { return false }
+        return !showActions && detailNode == nil && !zoomedPages.contains(currentId)
+    }
     @Environment(\.colorScheme) private var scheme
 
     private var immersive: Bool {
@@ -32,7 +43,8 @@ struct UnifiedPreviewSheet: View {
     }
 
     init(node: DriveNode, siblings: [DriveNode] = [], onMutated: (() -> Void)? = nil) {
-        let list = siblings.isEmpty ? [node] : siblings
+        var seen = Set<String>()
+        let list = siblings.filter { seen.insert($0.id).inserted }
         self.siblings = list.contains(where: { $0.id == node.id }) ? list : [node]
         self.onMutated = onMutated
         _currentId = State(initialValue: node.id)
@@ -70,6 +82,8 @@ struct UnifiedPreviewSheet: View {
                 }.accessibilityLabel("文件操作")
             })
             }
+            .onPreferenceChange(ZoomedPreviewKey.self) { zoomedPages = $0 }
+            .previewSwipeDismiss(enabled: canSwipeDown) { dismiss() }
             .statusBarHidden(immersive && !controlsVisible)
             .onChange(of: currentId) { _, _ in controlsVisible = true }
             .modifier(MoonDrawer(title: activeNode.name, presented: $showActions, menu: true) {
@@ -376,7 +390,7 @@ struct NativeImagePreviewView: View {
                                 }
                             }
                     )
-                    .simultaneousGesture(
+                    .gesture(
                         DragGesture()
                             .onChanged { value in
                                 guard scale > 1.05 else { return }
@@ -388,7 +402,8 @@ struct NativeImagePreviewView: View {
                             .onEnded { _ in
                                 guard scale > 1.05 else { return }
                                 lastOffset = offset
-                            }
+                            },
+                        including: scale > 1.05 ? .all : .subviews
                     )
                     .onTapGesture(count: 2) {
                         withAnimation(.spring(response: 0.25)) {
@@ -461,6 +476,7 @@ struct NativeImagePreviewView: View {
                 .padding(.bottom, 14)
             }
         }
+        .preference(key: ZoomedPreviewKey.self, value: scale > 1.05 ? [node.id] : [])
         .task { await loadImage(forceOriginal: false) }
     }
 
@@ -888,6 +904,7 @@ struct ArchivePreviewView: View {
                             Button("关闭") { extractedURL = nil }
                         })
                 }
+                .previewSwipeDismiss { extractedURL = nil }
             }
         }
         .task {
