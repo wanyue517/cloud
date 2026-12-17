@@ -84,6 +84,8 @@ final class FileBrowserViewModel {
     var isSelecting = false
     var selectedIds: Set<String> = []
     private var currentPage = 1
+    private var generation = 0
+    private var reloading = false
 
     init(source: FileListSource) {
         self.source = source
@@ -109,22 +111,29 @@ final class FileBrowserViewModel {
     }
 
     func reload(isRefresh: Bool = false) async {
-        currentPage = 1
-        if !isRefresh {
-            isLoading = true
-        }
+        generation += 1
+        let request = generation
+        reloading = true
+        isLoading = !isRefresh
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if generation == request {
+                reloading = false
+                isLoading = false
+            }
+        }
 
         // 先并行/异步刷新分类统计与面包屑，不阻塞主列表下拉刷新完成
         if case .directory(let spaceId, let parentId, _) = source {
             Task {
                 if let s = try? await DriveAPI.directoryStats(spaceId: spaceId, parentId: parentId, hidden: self.showHidden) {
+                    guard self.generation == request else { return }
                     self.stats = s
                 }
                 if parentId == "0" {
                     self.ancestors = []
                 } else if let anc = try? await DriveAPI.ancestors(spaceId: spaceId, nodeId: parentId) {
+                    guard self.generation == request else { return }
                     self.ancestors = anc
                 }
             }
@@ -133,7 +142,7 @@ final class FileBrowserViewModel {
     }
 
     func loadMoreIfNeeded(currentItem: DriveNode) async {
-        guard hasMore, !isLoadingMore, nodes.last?.id == currentItem.id else { return }
+        guard !reloading, hasMore, !isLoadingMore, nodes.last?.id == currentItem.id else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
         await fetch(page: currentPage + 1, append: true)
@@ -157,6 +166,7 @@ final class FileBrowserViewModel {
     }
 
     private func fetch(page: Int, append: Bool) async {
+        let request = generation
         do {
             let fetched: [DriveNode]
             var more = false
@@ -208,6 +218,7 @@ final class FileBrowserViewModel {
                 }
             }
 
+            guard generation == request else { return }
             currentPage = page
             hasMore = more
             if append {
@@ -217,6 +228,7 @@ final class FileBrowserViewModel {
                 nodes = fetched
             }
         } catch {
+            guard generation == request, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
