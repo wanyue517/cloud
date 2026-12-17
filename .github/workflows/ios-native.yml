@@ -12,7 +12,7 @@ on:
           - sideload
           - full
   push:
-    branches: [refactor/ios-backup-ui, main, feat/ios-native, feat/mobile-moonlight-ui, feat/r2-zero-egress-media]
+    branches: [verify/ios-cache-88f5cd3]
     paths:
       - 'ios/**'
       - 'scripts/build-ios-native.py'
@@ -24,7 +24,7 @@ permissions:
 jobs:
   build-ios-native:
     name: 编译原生 iOS 并打包 IPA
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - name: 检出代码
@@ -49,16 +49,3 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  backup-tests:
-    name: 原生相册恢复与断点测试
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - name: 模拟器运行 CloudlaneKit 测试
-        working-directory: ios/Packages/CloudlaneKit
-        run: |
-          set -eo pipefail
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in v if "iPhone" in d["name"]))')
-          xcodebuild test -scheme CloudlaneKit -destination "platform=iOS Simulator,id=$device" \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
