@@ -255,7 +255,17 @@ public final class SessionManager {
     }
 
     public private(set) var authState: AuthState = .needsServerConfig
-    public var currentUser: UserProfile?
+    public var currentUser: UserProfile? {
+        didSet {
+            if let uid = currentUser?.id, !uid.isEmpty {
+                CloudlaneConfig.sharedDefaults.set(uid, forKey: "cloudlane.lastUserId")
+            }
+        }
+    }
+    public var lastKnownUserId: String? {
+        let uid = CloudlaneConfig.sharedDefaults.string(forKey: "cloudlane.lastUserId")
+        return (uid?.isEmpty == false) ? uid : nil
+    }
     public var isVaultUnlocked: Bool = false
     public var isAppLocked: Bool = false
 
@@ -307,6 +317,7 @@ public final class SessionManager {
 
     public func markUnauthenticated() async {
         await TokenCoordinator.shared.clearAllTokens()
+        CloudlaneConfig.sharedDefaults.removeObject(forKey: "cloudlane.lastUserId")
         currentUser = nil
         isVaultUnlocked = false
         isAppLocked = false

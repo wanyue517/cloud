@@ -94,6 +94,8 @@ public final class PhotoBackupEngine {
     public private(set) var albums: [PhotoAlbumSummary] = []
     public private(set) var isOnWiFi = true
     public private(set) var isOnline = true
+    public private(set) var isInBackground = false
+    public private(set) var lastBackgroundScheduleStatus = ""
 
     private let configKey = "cloudlane.photoBackup.config.v2"
     private let legacyMigratedKey = "cloudlane.photoBackup.legacyMigrated.v2"
@@ -102,8 +104,13 @@ public final class PhotoBackupEngine {
     private let monitorQueue = DispatchQueue(label: "com.wanyue.cloudlane.backup.netmonitor")
     private var hasBootstrapped = false
     private var hasRegisteredBgTasks = false
+    private var networkMonitorReady = false
+    private var bgTaskExpired = false
     private var photoObserver: PhotoLibraryObserverBridge?
     private var failureBackoff: [String: (count: Int, nextRetryAt: Date)] = [:]
+    #if canImport(UIKit)
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     private init() {
         if let data = CloudlaneConfig.sharedDefaults.data(forKey: configKey),
@@ -128,6 +135,59 @@ public final class PhotoBackupEngine {
         guard config.enabled, !isRunning else { return }
         guard checkBackupConditions().allowed else { return }
         startManualBackup()
+    }
+
+    /// 回到前台：释放短时后台任务句柄并触发增量扫描
+    public func handleEnterForeground() {
+        isInBackground = false
+        endBackgroundTaskIfNeeded()
+        bootstrapIfNeeded()
+        triggerAutoBackupIfEnabled()
+    }
+
+    /// 切到后台：
+    /// 1. 预约系统 BGAppRefresh / BGProcessing 任务，供后续锁屏/空闲时继续增量备份
+    /// 2. 申请 UIApplication.beginBackgroundTask 延长窗口，让正在进行的上传继续跑完或立刻启动一轮后台托管备份
+    public func handleEnterBackground() {
+        isInBackground = true
+        bootstrapIfNeeded()
+        scheduleNextBackgroundRun()
+
+        guard config.enabled else { return }
+        guard checkBackupConditions().allowed else { return }
+
+        beginBackgroundTaskIfNeeded()
+
+        if !isRunning {
+            runningTask = Task { [weak self] in
+                guard let self else { return }
+                await APIClient.shared.keepSessionAliveIfNeeded()
+                _ = await self.runBackupPass(maxBatch: 20, inBackground: true)
+            }
+        }
+    }
+
+    private func beginBackgroundTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard backgroundTaskId == .invalid else { return }
+        backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "CloudlanePhotoBackup") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.stopBackup()
+                self.scheduleNextBackgroundRun()
+                self.endBackgroundTaskIfNeeded()
+            }
+        }
+        #endif
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard backgroundTaskId != .invalid else { return }
+        let id = backgroundTaskId
+        backgroundTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+        #endif
     }
 
     /// 切换「开启相册自动备份」「仅 Wi-Fi」「仅充电」等开关时立即联动启停
@@ -178,6 +238,7 @@ public final class PhotoBackupEngine {
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             Task { @MainActor in
                 let wasWiFi = self?.isOnWiFi ?? false
+                self?.networkMonitorReady = true
                 self?.isOnline = online
                 self?.isOnWiFi = wifi
                 if online && (wifi || !wasWiFi) {
@@ -208,7 +269,7 @@ public final class PhotoBackupEngine {
     }
 
     private func currentLedgerKey() -> String {
-        let uid = SessionManager.shared.currentUser?.id ?? "default"
+        let uid = SessionManager.shared.currentUser?.id ?? SessionManager.shared.lastKnownUserId ?? "default"
         return scopedLedgerKey(uid: uid)
     }
 
@@ -313,38 +374,79 @@ public final class PhotoBackupEngine {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupProcessingTaskId, using: nil) { task in
             guard let processing = task as? BGProcessingTask else { return }
             Task { @MainActor in
-                self.scheduleNextBackgroundRun()
-                processing.expirationHandler = {
-                    Task { @MainActor in self.stopBackup() }
-                }
-                let ok = await self.runBackupPass(maxBatch: 40)
-                processing.setTaskCompleted(success: ok)
+                await self.executeScheduledBackgroundTask(processing, maxBatch: 40)
             }
         }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupRefreshTaskId, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else { return }
             Task { @MainActor in
-                self.scheduleNextBackgroundRun()
-                refresh.expirationHandler = {
-                    Task { @MainActor in self.stopBackup() }
-                }
-                let ok = await self.runBackupPass(maxBatch: 8)
-                refresh.setTaskCompleted(success: ok)
+                await self.executeScheduledBackgroundTask(refresh, maxBatch: 8)
             }
         }
     }
 
+    private func executeScheduledBackgroundTask(_ task: BGTask, maxBatch: Int) async {
+        isInBackground = true
+        bgTaskExpired = false
+        bootstrapIfNeeded()
+        scheduleNextBackgroundRun()
+
+        task.expirationHandler = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.bgTaskExpired = true
+                self?.stopBackup()
+            }
+        }
+
+        // 冷启动时给 NWPathMonitor 最多 0.5 秒获取真实网络状态
+        if !networkMonitorReady {
+            for _ in 0..<5 {
+                if networkMonitorReady || bgTaskExpired { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+
+        guard !bgTaskExpired else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+
+        await APIClient.shared.keepSessionAliveIfNeeded()
+        let ok = await runBackupPass(maxBatch: maxBatch, inBackground: true)
+        task.setTaskCompleted(success: ok && !bgTaskExpired)
+    }
+
     public func scheduleNextBackgroundRun() {
-        guard config.enabled, !config.targetSpaceId.isEmpty else { return }
+        guard config.enabled, !config.targetSpaceId.isEmpty else {
+            lastBackgroundScheduleStatus = ""
+            return
+        }
+
+        var errors: [String] = []
+
         let refresh = BGAppRefreshTaskRequest(identifier: CloudlaneConfig.backupRefreshTaskId)
-        refresh.earliestBeginDate = Date(timeIntervalSinceNow: 20 * 60)
-        try? BGTaskScheduler.shared.submit(refresh)
+        refresh.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(refresh)
+        } catch {
+            errors.append("刷新任务: \(error.localizedDescription)")
+        }
 
         let processing = BGProcessingTaskRequest(identifier: CloudlaneConfig.backupProcessingTaskId)
         processing.requiresNetworkConnectivity = true
         processing.requiresExternalPower = config.chargingOnly
-        processing.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
-        try? BGTaskScheduler.shared.submit(processing)
+        processing.earliestBeginDate = Date(timeIntervalSinceNow: 10 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(processing)
+        } catch {
+            errors.append("处理任务: \(error.localizedDescription)")
+        }
+
+        if errors.isEmpty {
+            lastBackgroundScheduleStatus = "已预约后台备份（系统按电量与网络空闲调度）"
+        } else {
+            lastBackgroundScheduleStatus = "后台调度受限：\(errors.joined(separator: "；"))"
+        }
     }
 
     public func requestPermissionAndLoadAlbums() async -> PHAuthorizationStatus {
@@ -441,10 +543,12 @@ public final class PhotoBackupEngine {
     // MARK: - Three-Stage Concurrent Pipeline Backup Pass
 
     @discardableResult
-    public func runBackupPass(maxBatch: Int) async -> Bool {
+    public func runBackupPass(maxBatch: Int, inBackground: Bool = false) async -> Bool {
+        guard !isRunning else { return false }
         let check = checkBackupConditions()
         guard check.allowed else {
             statusText = check.reason
+            endBackgroundTaskIfNeeded()
             return false
         }
 
@@ -458,6 +562,7 @@ public final class PhotoBackupEngine {
             activeTaskName = ""
             activeTaskProgress = 0
             activeTasks = []
+            endBackgroundTaskIfNeeded()
         }
 
         var ledger = loadLedger()
@@ -532,6 +637,7 @@ public final class PhotoBackupEngine {
                 let item = pendingQueue[nextIndex]
                 nextIndex += 1
                 let displayName = item.name.isEmpty ? "相册项目" : item.name
+                let useBgSession = inBackground || self.isInBackground
                 activeTaskName = displayName
                 updateActiveTask(id: item.key, name: displayName, progress: 0.04, phase: "读取中")
                 statusText = "正在备份（\(activeTasks.count) 路并发）· \(batchCompleted)/\(batchTotal)"
@@ -549,6 +655,7 @@ public final class PhotoBackupEngine {
                                 spaceId: targetSpaceId,
                                 parentId: targetParentId,
                                 wifiOnly: wifiOnly,
+                                useBackgroundSession: useBgSession,
                                 onProgress: progressCallback
                             )
                         } else {
@@ -558,6 +665,7 @@ public final class PhotoBackupEngine {
                                 parentId: targetParentId,
                                 conflictPolicy: conflictPolicy,
                                 wifiOnly: wifiOnly,
+                                useBackgroundSession: useBgSession,
                                 onProgress: progressCallback
                             )
                             progressCallback(0.96, "保存中")
@@ -624,6 +732,7 @@ public final class PhotoBackupEngine {
         parentId: String,
         conflictPolicy: String,
         wifiOnly: Bool,
+        useBackgroundSession: Bool,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> TransferEngine.PipelineUploadReceipt {
         let resources = PHAssetResource.assetResources(for: asset)
@@ -647,6 +756,7 @@ public final class PhotoBackupEngine {
             displayName: (resource.originalFilename as NSString).lastPathComponent,
             backupConflict: conflictPolicy,
             wifiOnly: wifiOnly,
+            useBackgroundSession: useBackgroundSession,
             onProgress: onProgress
         )
     }
@@ -656,12 +766,13 @@ public final class PhotoBackupEngine {
         spaceId: String,
         parentId: String,
         wifiOnly: Bool,
+        useBackgroundSession: Bool,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let photoRes = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
               let videoRes = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
-            let receipt = try await uploadSingleAssetPipeline(asset: asset, spaceId: spaceId, parentId: parentId, conflictPolicy: "KEEP_BOTH", wifiOnly: wifiOnly, onProgress: onProgress)
+            let receipt = try await uploadSingleAssetPipeline(asset: asset, spaceId: spaceId, parentId: parentId, conflictPolicy: "KEEP_BOTH", wifiOnly: wifiOnly, useBackgroundSession: useBackgroundSession, onProgress: onProgress)
             _ = try await TransferEngine.finalizePipelineReceipt(receipt)
             return
         }
@@ -682,15 +793,15 @@ public final class PhotoBackupEngine {
         try? LivePhotoComposer.writePhoto(source: photoURL, destination: posterURL, identifier: nil, maxPixels: 2048)
 
         let photoReceipt = try await TransferEngine.uploadPartsForPipeline(
-            fileURL: photoURL, spaceId: spaceId, parentId: parentId, displayName: photoName, backupConflict: "LIVE", wifiOnly: wifiOnly
+            fileURL: photoURL, spaceId: spaceId, parentId: parentId, displayName: photoName, backupConflict: "LIVE", wifiOnly: wifiOnly, useBackgroundSession: useBackgroundSession
         ) { p, _ in onProgress?(0.10 + p * 0.40, "\(Int((0.10 + p * 0.40) * 100))%") }
         let videoReceipt = try await TransferEngine.uploadPartsForPipeline(
-            fileURL: videoURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem).mov", backupConflict: "LIVE", wifiOnly: wifiOnly
+            fileURL: videoURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem).mov", backupConflict: "LIVE", wifiOnly: wifiOnly, useBackgroundSession: useBackgroundSession
         ) { p, _ in onProgress?(0.50 + p * 0.35, "\(Int((0.50 + p * 0.35) * 100))%") }
         var posterReceipt: TransferEngine.PipelineUploadReceipt?
         if FileManager.default.fileExists(atPath: posterURL.path) {
             posterReceipt = try? await TransferEngine.uploadPartsForPipeline(
-                fileURL: posterURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem)_poster.jpg", backupConflict: "LIVE", wifiOnly: wifiOnly
+                fileURL: posterURL, spaceId: spaceId, parentId: parentId, displayName: "\(stem)_poster.jpg", backupConflict: "LIVE", wifiOnly: wifiOnly, useBackgroundSession: useBackgroundSession
             )
         }
 

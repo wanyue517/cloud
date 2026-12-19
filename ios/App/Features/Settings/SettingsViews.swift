@@ -82,6 +82,11 @@ struct PhotoBackupSettingsView: View {
                     Text("已备份 \(engine.backedUpCount) 项" + (engine.skippedCount > 0 ? " · 跳过 \(engine.skippedCount)" : ""))
                         .font(.caption.weight(.medium))
                 }
+                if !engine.lastBackgroundScheduleStatus.isEmpty {
+                    Text(engine.lastBackgroundScheduleStatus)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 if engine.isRunning && engine.batchTotal > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {

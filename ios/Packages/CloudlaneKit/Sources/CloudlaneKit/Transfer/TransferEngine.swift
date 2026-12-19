@@ -135,6 +135,7 @@ public final class TransferEngine {
         displayName: String,
         backupConflict: String?,
         wifiOnly: Bool,
+        useBackgroundSession: Bool = false,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> PipelineUploadReceipt {
         let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
@@ -197,7 +198,8 @@ public final class TransferEngine {
                         method: presigned.method ?? "PUT",
                         headers: presigned.headers,
                         fileURL: sliceURL,
-                        wifiOnly: wifiOnly
+                        wifiOnly: wifiOnly,
+                        useBackgroundSession: useBackgroundSession
                     ) { sent, expected in
                         let partFrac = expected > 0 ? min(1.0, Double(sent) / Double(expected)) : 0
                         let overall = 0.15 + 0.78 * ((Double(index) + partFrac) / Double(partCount))
