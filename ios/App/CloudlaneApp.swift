@@ -6,6 +6,14 @@ import UIKit
 final class CloudlaneAppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        PhotoBackupEngine.shared.registerBackgroundTasks()
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
@@ -45,14 +53,13 @@ struct CloudlaneApp: App {
                 if scenePhase == .active { PhotoBackupEngine.shared.triggerAutoBackupIfEnabled() }
             }
             .onChange(of: scenePhase) { _, phase in
-                PhotoBackupEngine.shared.inBackground = phase != .active
                 switch phase {
                 case .active:
                     showPrivacyBlur = false
-                    PhotoBackupEngine.shared.bootstrapIfNeeded()
-                    PhotoBackupEngine.shared.triggerAutoBackupIfEnabled()
+                    PhotoBackupEngine.shared.handleEnterForeground()
                     Task { await APIClient.shared.keepSessionAliveIfNeeded() }
                 case .inactive:
+                    PhotoBackupEngine.shared.inBackground = true
                     if SessionManager.shared.backgroundBlurEnabled && SessionManager.shared.authState == .authenticated {
                         showPrivacyBlur = true
                     }
@@ -60,7 +67,7 @@ struct CloudlaneApp: App {
                     if SessionManager.shared.backgroundBlurEnabled && SessionManager.shared.authState == .authenticated {
                         showPrivacyBlur = true
                     }
-                    PhotoBackupEngine.shared.scheduleNextBackgroundRun()
+                    PhotoBackupEngine.shared.handleEnterBackground()
                 @unknown default:
                     break
                 }

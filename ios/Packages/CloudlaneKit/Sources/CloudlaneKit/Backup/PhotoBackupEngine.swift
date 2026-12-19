@@ -78,6 +78,7 @@ public final class PhotoBackupEngine {
 
 
     public var inBackground = true
+    public private(set) var lastBackgroundScheduleStatus = ""
     public struct CheckItem: Identifiable {
         public let id, name, reason: String
     }
@@ -97,6 +98,10 @@ public final class PhotoBackupEngine {
     private var photoObserver: PhotoLibraryObserverBridge?
     private var changingAccount = false
     private var rescan = false
+    private var bgTaskExpired = false
+    #if canImport(UIKit)
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     private init() { config = PhotoBackupConfig() }
 
@@ -148,6 +153,66 @@ public final class PhotoBackupEngine {
         if isRunning { if !isPreview { rescan = true }; return }
         guard checkBackupConditions().allowed else { return }
         startManualBackup()
+    }
+
+    /// 回到前台：结束短时后台续命句柄并触发增量扫描
+    public func handleEnterForeground() {
+        inBackground = false
+        endBackgroundTaskIfNeeded()
+        bootstrapIfNeeded()
+        triggerAutoBackupIfEnabled()
+    }
+
+    /// 切到后台：
+    /// 1. 预约 BGAppRefresh / BGProcessing 任务供系统后续空闲唤醒
+    /// 2. 申请 UIApplication.beginBackgroundTask 延长执行窗口，保护正在进行的上传或在空闲时立刻拉起一轮后台备份
+    public func handleEnterBackground() {
+        inBackground = true
+        bootstrapIfNeeded()
+        scheduleNextBackgroundRun()
+
+        guard config.enabled, !owner.isEmpty, account == owner else { return }
+        guard checkBackupConditions().allowed else { return }
+
+        beginBackgroundTaskIfNeeded()
+
+        if !isRunning {
+            let id = scope
+            let settings = config
+            Task { [weak self] in
+                guard let self else { return }
+                await APIClient.shared.keepSessionAliveIfNeeded()
+                guard self.scope == id, self.config == settings, self.inBackground else {
+                    self.endBackgroundTaskIfNeeded()
+                    return
+                }
+                _ = await self.runBackupPass(maxBatch: 20)
+                self.endBackgroundTaskIfNeeded()
+            }
+        }
+    }
+
+    private func beginBackgroundTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard backgroundTaskId == .invalid else { return }
+        backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "CloudlanePhotoBackup") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.stopBackup()
+                self.scheduleNextBackgroundRun()
+                self.endBackgroundTaskIfNeeded()
+            }
+        }
+        #endif
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard backgroundTaskId != .invalid else { return }
+        let id = backgroundTaskId
+        backgroundTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+        #endif
     }
     private func handleConfigChanged(oldValue: PhotoBackupConfig, newValue: PhotoBackupConfig) {
         var previous = oldValue
@@ -237,6 +302,7 @@ public final class PhotoBackupEngine {
     // MARK: - Background Tasks & Albums
 
     private func prepareBackgroundAccount() async {
+        await APIClient.shared.keepSessionAliveIfNeeded()
         let session = SessionManager.shared
         let origin = ServerConfigStore.shared.serverBaseURL
         if session.authState == .authenticated, session.currentUser == nil,
@@ -257,42 +323,66 @@ public final class PhotoBackupEngine {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupProcessingTaskId, using: nil) { task in
             guard let processing = task as? BGProcessingTask else { return }
             Task { @MainActor in
-                await self.prepareBackgroundAccount()
-                guard self.config.enabled, !self.isRunning else { task.setTaskCompleted(success: false); return }
-                self.scheduleNextBackgroundRun()
-                processing.expirationHandler = {
-                    Task { @MainActor in self.stopBackup() }
-                }
-                let ok = await self.runBackupPass(maxBatch: 40)
-                processing.setTaskCompleted(success: ok)
+                await self.executeScheduledBackgroundTask(processing, maxBatch: 40)
             }
         }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CloudlaneConfig.backupRefreshTaskId, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else { return }
             Task { @MainActor in
-                await self.prepareBackgroundAccount()
-                guard self.config.enabled, !self.isRunning else { task.setTaskCompleted(success: false); return }
-                self.scheduleNextBackgroundRun()
-                refresh.expirationHandler = {
-                    Task { @MainActor in self.stopBackup() }
-                }
-                let ok = await self.runBackupPass(maxBatch: 8)
-                refresh.setTaskCompleted(success: ok)
+                await self.executeScheduledBackgroundTask(refresh, maxBatch: 8)
             }
         }
     }
 
+    private func executeScheduledBackgroundTask(_ task: BGTask, maxBatch: Int) async {
+        inBackground = true
+        bgTaskExpired = false
+        task.expirationHandler = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.bgTaskExpired = true
+                self?.stopBackup()
+            }
+        }
+        await prepareBackgroundAccount()
+        guard !bgTaskExpired, config.enabled, !isRunning else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+        scheduleNextBackgroundRun()
+        let ok = await runBackupPass(maxBatch: maxBatch)
+        task.setTaskCompleted(success: ok && !bgTaskExpired)
+    }
+
     public func scheduleNextBackgroundRun() {
-        guard config.enabled, !config.targetSpaceId.isEmpty else { return }
+        guard config.enabled, !config.targetSpaceId.isEmpty else {
+            lastBackgroundScheduleStatus = ""
+            return
+        }
+        var errors: [String] = []
+
         let refresh = BGAppRefreshTaskRequest(identifier: CloudlaneConfig.backupRefreshTaskId)
-        refresh.earliestBeginDate = Date(timeIntervalSinceNow: 20 * 60)
-        try? BGTaskScheduler.shared.submit(refresh)
+        refresh.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(refresh)
+        } catch {
+            errors.append("刷新任务：\(error.localizedDescription)")
+        }
 
         let processing = BGProcessingTaskRequest(identifier: CloudlaneConfig.backupProcessingTaskId)
         processing.requiresNetworkConnectivity = true
         processing.requiresExternalPower = config.chargingOnly
-        processing.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
-        try? BGTaskScheduler.shared.submit(processing)
+        processing.earliestBeginDate = Date(timeIntervalSinceNow: 10 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(processing)
+        } catch {
+            errors.append("处理任务：\(error.localizedDescription)")
+        }
+
+        if errors.isEmpty {
+            lastBackgroundScheduleStatus = "已预约后台备份（系统按电量与网络空闲调度）"
+        } else {
+            lastBackgroundScheduleStatus = "后台调度受限：\(errors.joined(separator: "；"))"
+        }
     }
 
     public func requestPermissionAndLoadAlbums() async -> PHAuthorizationStatus {
@@ -389,7 +479,8 @@ public final class PhotoBackupEngine {
         isPreview = false
         activeTasks = []
         activeTaskName = ""
-        if rescan { rescan = false; triggerAutoBackupIfEnabled() }
+        endBackgroundTaskIfNeeded()
+        if rescan && !inBackground { rescan = false; triggerAutoBackupIfEnabled() }
         return ok
     }
 

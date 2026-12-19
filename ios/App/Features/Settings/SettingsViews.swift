@@ -109,6 +109,11 @@ struct PhotoBackupSettingsView: View {
                             Text("\(engine.batchCompleted) / \(engine.batchTotal)").monospacedDigit()
                         }.font(.subheadline).foregroundStyle(.secondary)
                     }
+                    if !engine.lastBackgroundScheduleStatus.isEmpty {
+                        Text(engine.lastBackgroundScheduleStatus)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(engine.activeTasks) { task in
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
