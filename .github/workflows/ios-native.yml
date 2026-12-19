@@ -24,11 +24,20 @@ permissions:
 jobs:
   build-ios-native:
     name: 编译原生 iOS 并打包 IPA
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 35
     steps:
       - name: 检出代码
         uses: actions/checkout@v5
+
+      - name: 选择 Xcode 27.1 环境
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          if [ -d "/Applications/Xcode_27.1.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
